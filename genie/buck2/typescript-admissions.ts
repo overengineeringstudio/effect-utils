@@ -57,6 +57,8 @@ import { buck2TypeScriptAdmission as rpcDevtoolsAdmission } from '../../packages
 import { buck2TypeScriptAdmission as scgAuthorityAdmission } from '../../packages/@overeng/scg-authority/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as scgDiscordAdmission } from '../../packages/@overeng/scg-discord/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as scgProtocolAdmission } from '../../packages/@overeng/scg-protocol/BUCK.genie.ts'
+import { buck2TypeScriptAdmission as schemaCodegenSwiftAdmission } from '../../packages/@overeng/schema-codegen-swift/BUCK.genie.ts'
+import { buck2TypeScriptAdmission as schemaCodegenAdmission } from '../../packages/@overeng/schema-codegen/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as stylexTokensAdmission } from '../../packages/@overeng/stylex-tokens/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as tuiCoreAdmission } from '../../packages/@overeng/tui-core/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as tuiReactAdmission } from '../../packages/@overeng/tui-react/BUCK.genie.ts'
@@ -132,6 +134,8 @@ export const buck2TypeScriptAdmissions = {
   effectRpcTanstackBasic: effectRpcTanstackBasicAdmission,
   effectRust: effectRustAdmission,
   effectRustFixtureConsumer: effectRustFixtureConsumerAdmission,
+  schemaCodegen: schemaCodegenAdmission,
+  schemaCodegenSwift: schemaCodegenSwiftAdmission,
   effectSchemaForm: effectSchemaFormAdmission,
   effectSchemaFormAria: effectSchemaFormAriaAdmission,
   genie: genieAdmission,
