@@ -3,7 +3,11 @@
 
 # Generated file - DO NOT EDIT
 # Source: pnpm-lock.yaml
+<<<<<<< HEAD
 # Store fingerprint: sha256:8d559be4f7928e2848777b3a5e641bb3760466c81dc381030ea81a7a7f96bff8
+=======
+# Store fingerprint: sha256:a0a0a1d63c958776c36d43397e4902b2629cbbacb9d2f9aeacb8c3eafdb2b469
+>>>>>>> 403671ff (regen: refresh genie outputs and content-address contract after main merge)
 
 load("//buck2:materialization.bzl", "export_materialization_inputs")
 load("//buck2:static_checks.bzl", "static_source_set")
@@ -4691,6 +4695,7 @@ pnpm_package(
 )
 
 pnpm_package(
+<<<<<<< HEAD
     name = "package_capnweb_0_12_0_b4b132af5a5b",
     package_name = "capnweb",
     url = "https://registry.npmjs.org/capnweb/-/capnweb-0.12.0.tgz",
@@ -4722,6 +4727,8 @@ pnpm_package(
 )
 
 pnpm_package(
+=======
+>>>>>>> 403671ff (regen: refresh genie outputs and content-address contract after main merge)
     name = "package_chai_5_3_3_33e8dd2e32e0",
     package_name = "chai",
     url = "https://registry.npmjs.org/chai/-/chai-5.3.3.tgz",
@@ -12856,7 +12863,11 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
+<<<<<<< HEAD
     name = "entry_storybook_addon_a11y_10_6_0_storybook_10_6_0_types_react_dom_19_2_7_type_f2c7c20b4448",
+=======
+    name = "entry_storybook_addon_a11y_10_6_0_storybook_10_6_0_types_react_dom_19_2_7_type_61bfc9dff8df",
+>>>>>>> 403671ff (regen: refresh genie outputs and content-address contract after main merge)
     package = ":package_storybook_addon_a11y_10_6_0_65a02f63afd8",
     store_key = "@storybook+addon-a11y@10.6.0_storybook@10.6.0_@types+react-dom@19.2.7_@types+react@19.2.18_@types+react_279852f7b3361ccc",
     runtime = ":assemble-store.ts",
@@ -14159,7 +14170,11 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
+<<<<<<< HEAD
     name = "entry_vitejs_plugin_react_6_1_1_vite_8_3_8_types_node_26_5_0_esbuild_0_28_2_ji_c24cdc2e74ef",
+=======
+    name = "entry_vitejs_plugin_react_6_1_1_vite_8_2_2_types_node_26_5_0_esbuild_0_28_2_ji_5d0b50c5cdea",
+>>>>>>> 403671ff (regen: refresh genie outputs and content-address contract after main merge)
     package = ":package_vitejs_plugin_react_6_1_1_55c0eda85043",
     store_key = "@vitejs+plugin-react@6.1.1_vite@8.3.8_@types+node@26.5.0_esbuild@0.28.2_jiti@2.7.0_yaml@2.9.1",
     runtime = ":assemble-store.ts",
@@ -14766,6 +14781,7 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
+<<<<<<< HEAD
     name = "entry_capnweb_0_12_0_b4b132af5a5b",
     package = ":package_capnweb_0_12_0_b4b132af5a5b",
     store_key = "capnweb@0.12.0",
@@ -14812,6 +14828,8 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
+=======
+>>>>>>> 403671ff (regen: refresh genie outputs and content-address contract after main merge)
     name = "entry_chai_5_3_3_33e8dd2e32e0",
     package = ":package_chai_5_3_3_33e8dd2e32e0",
     store_key = "chai@5.3.3",
@@ -14913,6 +14931,7 @@ pnpm_store_entry(
     name = "entry_commander_15_0_0_d36df49098a7",
     package = ":package_commander_15_0_0_d36df49098a7",
     store_key = "commander@15.0.0",
+<<<<<<< HEAD
     runtime = ":assemble-store.ts",
     dependencies = {
     },
@@ -14923,6 +14942,8 @@ pnpm_store_entry(
     name = "entry_content_type_3_1_1_4502b13b4444",
     package = ":package_content_type_3_1_1_4502b13b4444",
     store_key = "content-type@3.1.1",
+=======
+>>>>>>> 403671ff (regen: refresh genie outputs and content-address contract after main merge)
     runtime = ":assemble-store.ts",
     dependencies = {
     },
@@ -17455,6 +17476,7 @@ pnpm_store_entry(
     name = "entry_punycode_2_3_1_3fe331f5536b",
     package = ":package_punycode_2_3_1_3fe331f5536b",
     store_key = "punycode@2.3.1",
+<<<<<<< HEAD
     runtime = ":assemble-store.ts",
     dependencies = {
     },
@@ -17465,6 +17487,8 @@ pnpm_store_entry(
     name = "entry_pure_rand_8_4_2_67da1f7bfbd4",
     package = ":package_pure_rand_8_4_2_67da1f7bfbd4",
     store_key = "pure-rand@8.4.2",
+=======
+>>>>>>> 403671ff (regen: refresh genie outputs and content-address contract after main merge)
     runtime = ":assemble-store.ts",
     dependencies = {
     },
@@ -90656,13 +90680,21 @@ pnpm_store_view(
         "@types/react": "@types+react@19.2.18",
         "@types/react-dom": "@types+react-dom@19.2.7_@types+react@19.2.18",
         "@types/react-reconciler": "@types+react-reconciler@0.33.0_@types+react@19.2.18",
+<<<<<<< HEAD
         "effect": "effect@4.1.0_patch_hash=69c00e9aaee14e07e25b19745b344724563c7e17bd744e9e41089b40e7435815",
+=======
+        "effect": "effect@4.0.3",
+>>>>>>> 403671ff (regen: refresh genie outputs and content-address contract after main merge)
         "happy-dom": "happy-dom@20.14.0",
         "katex": "katex@0.18.7",
         "react": "react@19.2.8",
         "react-dom": "react-dom@19.2.8_react@19.2.8",
         "react-reconciler": "react-reconciler@0.33.0_react@19.2.8",
+<<<<<<< HEAD
         "storybook": "storybook@10.6.0_@types+react-dom@19.2.7_@types+react@19.2.18_@types+react@19.2.18_prettier@3.9.6_react_bfa9bf977bb3572a",
+=======
+        "storybook": "storybook@10.6.0_@types+react-dom@19.2.7_@types+react@19.2.18_@types+react@19.2.18_prettier@3.9.6_react_da9aab27e30e1021",
+>>>>>>> 403671ff (regen: refresh genie outputs and content-address contract after main merge)
         "typescript": "typescript@7.0.2",
         "vite": "vite@8.3.8_@types+node@26.5.0_esbuild@0.28.2_jiti@2.7.0_yaml@2.9.1",
         "vitest": "vitest@5.0.3_@opentelemetry+api@1.9.1_@types+node@26.5.0_@vitest+browser-playwright@5.0.3_@vitest+ui@5._94c3d47349836366",
@@ -90714,7 +90746,11 @@ pnpm_store_view(
             "@opentui+core@0.5.11_typescript@7.0.2_web-tree-sitter@0.25.10": ":entry_opentui_core_0_5_11_typescript_7_0_2_web_tree_sitter_0_25_10_8aedbdcd6736",
             "@opentui+react@0.5.11_react-devtools-core@7.0.1_react@19.2.8_typescript@7.0.2_web-tree-sitter@0.25.10_ws@8.22.0": ":entry_opentui_react_0_5_11_react_devtools_core_7_0_1_react_19_2_8_typescript_7_7cae47766d61",
             "@oxc-project+types@0.127.0": ":entry_oxc_project_types_0_127_0_4a09c38db72c",
+<<<<<<< HEAD
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
+=======
+            "@oxc-project+types@0.148.0": ":entry_oxc_project_types_0_148_0_25bb4dfc3213",
+>>>>>>> 403671ff (regen: refresh genie outputs and content-address contract after main merge)
             "@pierre+highlights@0.2.0": ":entry_pierre_highlights_0_2_0_1cc9c4e4a073",
             "@playwright+test@1.64.1": ":entry_playwright_test_1_64_1_9d2d793ad530",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -90725,7 +90761,11 @@ pnpm_store_view(
             "@redis+time-series@6.2.1_@redis+client@6.2.1_@opentelemetry+api@1.9.1": ":entry_redis_time_series_6_2_1_redis_client_6_2_1_opentelemetry_api_1_9_1_e4d2523e153b",
             "@rolldown+pluginutils@1.0.1": ":entry_rolldown_pluginutils_1_0_1_3f649c36a41c",
             "@rollup+pluginutils@5.4.0": ":entry_rollup_pluginutils_5_4_0_62ef97c701af",
+<<<<<<< HEAD
             "@storybook+builder-vite@10.6.0_patch_hash=3ea63b6347343243dbebc21be698afb9635d47f3fd2a5c2bb7b10c002250d_9a12eedc4eb65a84": ":entry_storybook_builder_vite_10_6_0_patch_hash_3ea63b6347343243dbebc21be698afb_e1da92306b84",
+=======
+            "@storybook+builder-vite@10.6.0_patch_hash=3ea63b6347343243dbebc21be698afb9635d47f3fd2a5c2bb7b10c002250d_627b9302f264f878": ":entry_storybook_builder_vite_10_6_0_patch_hash_3ea63b6347343243dbebc21be698afb_a059c95f0fce",
+>>>>>>> 403671ff (regen: refresh genie outputs and content-address contract after main merge)
             "@storybook+global@5.0.0": ":entry_storybook_global_5_0_0_dcb2300bd620",
             "@storybook+icons@2.1.0_react@19.2.8": ":entry_storybook_icons_2_1_0_react_19_2_8_2cb669ffd922",
             "@storybook+react-dom-shim@10.6.0_@types+react-dom@19.2.7_@types+react@19.2.18_@types+react@19.2.18_reac_a5edd2ec2029a3d0": ":entry_storybook_react_dom_shim_10_6_0_types_react_dom_19_2_7_types_react_19_2__44c46302edf2",
