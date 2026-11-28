@@ -444,11 +444,11 @@ mod tests {
             worktree_holder_proc::scopes::qualify_object(&held).unwrap();
             assert_eq!(super::objects::identity(&actual).unwrap(), held.identity);
             assert_eq!(super::objects::mount_id(&actual).unwrap(), held.mount);
-            unsafe extern "C" { fn fcntl(fd: i32, command: i32, ...) -> i32; }
-            // SAFETY: F_GETFD queries the live descriptor without mutation.
-            let flags = unsafe { fcntl(actual.as_raw_fd(), 1) };
-            assert!(flags >= 0);
-            assert_eq!(flags & 1, 1);
+            let fdinfo = std::fs::read_to_string(
+                format!("/proc/self/fdinfo/{}", actual.as_raw_fd())).unwrap();
+            let flags = fdinfo.lines().find_map(|line| line.strip_prefix("flags:\t"))
+                .map(|flags| u64::from_str_radix(flags, 8).unwrap()).unwrap();
+            assert_ne!(flags & 0o2000000, 0, "native duplicate must be CLOEXEC");
             assert_eq!(linux::admit_request_fd(&process.pidfd, number)
                 .unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
             assert_eq!(super::objects::admit_request_fd(&process.pidfd, number)
