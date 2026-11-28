@@ -175,6 +175,7 @@ pub struct CandidateSet {
     mapping_proofs: RefCell<BTreeMap<usize, Vec<MappingProof>>>,
     mapping_proof_contexts: Cell<usize>,
     object_proofs: RefCell<BTreeMap<NativeObjectKey, NativeObjectProof>>,
+    fixed_native_mounts: RefCell<BTreeSet<(usize, u64)>>,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -353,6 +354,7 @@ impl CandidateSet {
             inherited_origins: RefCell::new(Vec::new()),
             descendant_devices: RefCell::new(NativeDescendants::default()),
             object_proofs: RefCell::new(BTreeMap::new()),
+            fixed_native_mounts: RefCell::new(BTreeSet::new()),
             mapping_proof_contexts: Cell::new(0) })
     }
 
@@ -783,7 +785,26 @@ impl CandidateSet {
             && metadata.nlink() > 0
             && !self.scope_ledger.borrow().contains(identity.dev)
         {
-            return Ok(MatchOutcome::Native(NativeMatches::Empty));
+            let key = (Rc::as_ptr(view) as usize, identity.mount_id);
+            if self.fixed_native_mounts.borrow().contains(&key) {
+                return Ok(MatchOutcome::Native(NativeMatches::Empty));
+            }
+            // Device disjointness does not attest an unknown or covered
+            // backing. Keep the existing origin proof when its mount is absent,
+            // and require a native, visible root before skipping a leaf reopen.
+            if let Some(mount) = view.view.mount(identity.mount_id) {
+                if self.fixed_native_mounts.borrow().len() < protocol::MAX_REFERENCES {
+                    let location = view.view.pin_mount_root(mount, deadline)?;
+                    if location.device != identity.dev || location.filesystem != filesystem {
+                        return Err(io::Error::other("fixed native backing changed"));
+                    }
+                    self.independent_native.borrow_mut().push(IndependentNative {
+                        view: Rc::clone(view), mount_id: identity.mount_id, location,
+                        scope: NativeExclusionScope::DisjointLedger });
+                    self.fixed_native_mounts.borrow_mut().insert(key);
+                    return Ok(MatchOutcome::Native(NativeMatches::Empty));
+                }
+            }
         }
         if matches!(kind, ReferenceKind::Fd | ReferenceKind::Map)
             && metadata.is_file() && metadata.nlink() == 0 && filesystem == shmem::TMPFS
@@ -977,6 +998,7 @@ pub mod owned_kernel_test_support {
             inherited_origins: RefCell::new(Vec::new()),
             descendant_devices: RefCell::new(NativeDescendants::default()),
             object_proofs: RefCell::new(BTreeMap::new()),
+            fixed_native_mounts: RefCell::new(BTreeSet::new()),
             mapping_proof_contexts: Cell::new(0) }
     }
 }

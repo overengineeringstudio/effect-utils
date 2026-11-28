@@ -250,6 +250,10 @@ impl NativeView {
         self.namespace.records().values()
     }
 
+    pub fn mount(&self, id: u64) -> Option<&super::namespace::NamespaceMount> {
+        self.namespace.records().get(&id)
+    }
+
     pub fn namespace_id(&self) -> u64 { self.namespace.id() }
 
     pub fn covered_mount(&self, id: u64, deadline: std::time::Instant) -> std::io::Result<bool> {
