@@ -542,9 +542,38 @@ a linked fixed regular FD/map/executable or FIFO on a device outside the complet
 scope ledger needs no leaf pathname location only after retaining its exact,
 listed, visible native mount root. That backing is indexed once per view/mount
 and freshly closed with the other independent native proofs. Missing origins
-and covered mounts keep their existing HOLD/proxy requirements. Directories,
-unlinked objects and proxy/opaque filesystems retain their existing proofs; new
-graph contributions and final frozen-ledger closure remain mandatory.
+and covered mounts keep their existing HOLD/proxy requirements. Unlinked objects
+and proxy/opaque filesystems retain their existing proofs; new graph contributions
+and final frozen-ledger closure remain mandatory.
+
+A namespace-negative directory shortcut additionally requires the complete native
+kernel mount graph to contain **no device in the entire scope ledger**, not just
+no candidate-root device. Its device inventory is derived once per pinned native
+namespace identity from the existing `NamespaceCache` snapshot; no task-relative
+`mountinfo` text or chroot-filtered table is used. The cached value is the positive
+device set, never a negative boolean: every use intersects the current growing
+ledger, and final closure repeats the frozen-ledger intersection. A linked
+directory FD, cwd or root can skip its leaf pathname location only when its exact
+held mount is listed and its visible native mount root is pinned in that task's
+full-root view. The retained backing receives fresh native location and complete
+namespace closure; task/root bindings, resource seals and independent dircap
+qualification are unchanged. Missing origins, foreign/detached directory mounts,
+covered roots and overlay/FUSE never gain an exclusion. A candidate bind anywhere
+in that complete namespace vetoes this directory shortcut. Fixed regular objects
+retain the narrower existing backing proof rather than acquiring a device-only
+exemption; d392's inherited-third-namespace missing-origin HOLD is unchanged.
+
+The ignored native control
+`candidates::tests::actual_namespace_negative_keeps_bind_and_scm_rights_authority`
+uses an x86_64 privileged Python keeper to pivot a receiver into a disjoint tmpfs
+namespace, then actually passes both a candidate file and a foreign off-ledger
+directory with a candidate descendant bind using `SCM_RIGHTS`. The candidate
+stays positive/HOLD and the foreign directory stays UNKNOWN/HOLD through fresh
+closing phases; a 64-file local cohort plus its directory skips expensive leaf
+locations only with the retained namespace/ledger proof. A second receiver with
+a candidate bind vetoes namespace-negative. This covers received capabilities,
+not adversarial capabilities still queued in a socket: the managed-cooperative
+lifetime boundary above is unchanged.
 
 FD closure may replace reopening/requalifying an unchanged fixed native regular
 file or FIFO with a current-slot metadata identity check when the candidate

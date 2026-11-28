@@ -198,7 +198,7 @@ struct NativeObjectProof {
     outcomes: [Option<NativeMatches>; 6],
 }
 
-enum NativeExclusionScope { DisjointLedger, AncestorOnly }
+enum NativeExclusionScope { DisjointLedger, AncestorOnly, NamespaceDisjointLedger }
 struct IndependentNative {
     view: Rc<CandidateView>,
     mount_id: u64,
@@ -393,6 +393,10 @@ impl CandidateSet {
             let disjoint = match scope {
                 NativeExclusionScope::DisjointLedger => !self.scope_ledger.borrow().contains(location.device),
                 NativeExclusionScope::AncestorOnly => self.nontraversing_device_disjoint(location.device, deadline)?,
+                NativeExclusionScope::NamespaceDisjointLedger => {
+                    let mut ledger = self.scope_ledger.borrow_mut();
+                    !ledger.contains(location.device) && ledger.namespace_disjoint(&view.view, deadline)?
+                }
             };
             if !disjoint
                 || objects::mount_id(location.object())? != *mount_id
@@ -776,6 +780,38 @@ impl CandidateSet {
     {
         bound(deadline)?;
         let NativeMatch { metadata, identity, effect, filesystem } = native;
+        // A directory can cross mounts and walk parents, unlike a fixed inode.
+        // Only a complete namespace with NO ledger device closes that route.
+        // Its own listed, visible native backing remains mandatory; inherited
+        // or detached directory authority never takes this shortcut. The proc
+        // collector still independently qualifies dircaps and all task seals.
+        if metadata.is_dir() && metadata.nlink() > 0
+            && matches!(kind, ReferenceKind::Fd | ReferenceKind::Root | ReferenceKind::Cwd)
+            && {
+                let mut ledger = self.scope_ledger.borrow_mut();
+                !ledger.contains(metadata.dev()) && ledger.namespace_disjoint(&view.view, deadline)?
+            }
+        {
+            if let Some(mount) = view.view.mount(identity.mount_id) {
+                let retained = self.independent_native.borrow();
+                let known = retained.iter().any(|proof|
+                    Rc::ptr_eq(&proof.view, view) && proof.mount_id == identity.mount_id
+                        && matches!(proof.scope, NativeExclusionScope::NamespaceDisjointLedger));
+                let capacity = retained.len() < protocol::MAX_REFERENCES;
+                drop(retained);
+                if known { return Ok(MatchOutcome::Native(NativeMatches::Empty)); }
+                if capacity {
+                    let location = view.view.pin_mount_root(mount, deadline)?;
+                    if location.device != identity.dev || location.filesystem != filesystem {
+                        return Err(io::Error::other("namespace-negative directory backing changed"));
+                    }
+                    self.independent_native.borrow_mut().push(IndependentNative {
+                        view: Rc::clone(view), mount_id: identity.mount_id, location,
+                        scope: NativeExclusionScope::NamespaceDisjointLedger });
+                    return Ok(MatchOutcome::Native(NativeMatches::Empty));
+                }
+            }
+        }
         // Native fixed inodes cannot traverse into another filesystem or carry
         // SCM_RIGHTS. Preparation already retained exact store positives and
         // refused proxy/opaque backing classes; the task view is registered
@@ -1014,6 +1050,124 @@ mod tests {
         let root = Path::new("/pool/worktree");
         assert!(Path::new("/pool/worktree/src/a").strip_prefix(root).is_ok());
         assert!(Path::new("/pool/worktree-other/src/a").strip_prefix(root).is_err());
+    }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    #[ignore = "isolated x86_64 guest root, python3, CAP_SYS_ADMIN and native mount queries; serial"]
+    fn actual_namespace_negative_keeps_bind_and_scm_rights_authority() {
+        use std::io::BufRead;
+        use std::process::{Child, Command, Stdio};
+        struct Keeper(Child);
+        impl Drop for Keeper {
+            fn drop(&mut self) { self.0.stdin.take(); let _ = self.0.wait(); }
+        }
+        // Open the candidate before unshare; then create a foreign tmpfs
+        // directory with a candidate bind below it. Receive BOTH capabilities
+        // only after pivoting to an otherwise mount-disjoint namespace.
+        let script = r#"
+import array, ctypes, os, socket, sys
+libc = ctypes.CDLL(None, use_errno=True)
+def call(name, *args):
+    if getattr(libc, name)(*args) != 0:
+        raise OSError(ctypes.get_errno(), name)
+def mount(source, target, kind=None, flags=0):
+    call('mount', source, os.fsencode(target), kind, flags, None)
+candidate, outside, root, bind = sys.argv[1:]
+positive = os.open(candidate + '/payload', os.O_RDONLY)
+call('unshare', 0x20000)
+mount(None, '/', None, 16384 | (1 << 18))
+mount(b'tmpfs', outside, b'tmpfs')
+os.mkdir(outside + '/candidate')
+mount(os.fsencode(candidate), outside + '/candidate', None, 4096)
+foreign = os.open(outside, os.O_RDONLY | os.O_DIRECTORY)
+a, b = socket.socketpair()
+a.settimeout(20)
+b.settimeout(20)
+pid = os.fork()
+if pid == 0:
+    a.close()
+    call('unshare', 0x20000)
+    mount(b'tmpfs', root, b'tmpfs')
+    os.mkdir(root + '/old')
+    os.close(positive)
+    os.close(foreign)
+    os.mkdir(root + '/bind')
+    if bind == 'yes':
+        mount(os.fsencode(candidate), root + '/bind', None, 4096)
+    os.chdir(root)
+    call('syscall', 155, b'.', b'old')
+    os.chdir('/')
+    call('umount2', b'/old', 2)
+    os.rmdir('/old')
+    os.mkdir('/cohort')
+    local = os.open('/cohort', os.O_RDONLY | os.O_DIRECTORY)
+    cohort = [os.open('/cohort/f' + str(i), os.O_CREAT | os.O_RDWR, 0o600) for i in range(64)]
+    b.send(b'ready')
+    _, control, _, _ = b.recvmsg(1, socket.CMSG_SPACE(2 * array.array('i').itemsize))
+    received = array.array('i')
+    for level, kind, data in control:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            received.frombytes(data)
+    assert len(received) == 2
+    print(os.getpid(), local, received[0], received[1], *cohort, flush=True)
+    b.recv(1)
+    os._exit(0)
+b.close()
+assert a.recv(5) == b'ready'
+a.sendmsg([b'x'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array('i', [positive, foreign]))])
+sys.stdin.buffer.read()
+a.send(b'x')
+_, status = os.waitpid(pid, 0)
+assert status == 0
+"#;
+        for bind in [false, true] {
+            let fixture = Fixture::new();
+            let candidate = fixture.0.join("candidate");
+            let outside = fixture.0.join("foreign");
+            let root = fixture.0.join("receiver");
+            for path in [&candidate, &outside, &root] { std::fs::create_dir(path).unwrap(); }
+            std::fs::write(candidate.join("payload"), b"received capability must HOLD").unwrap();
+            let set = fixture_set(std::slice::from_ref(&candidate));
+            let child = Command::new("python3").args(["-u", "-c", script])
+                .args([&candidate, &outside, &root]).arg(if bind { "yes" } else { "no" })
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut keeper = Keeper(child);
+            let mut line = String::new();
+            std::io::BufReader::new(keeper.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            let numbers: Vec<u32> = line.split_whitespace().map(|part| part.parse().unwrap()).collect();
+            assert_eq!(numbers.len(), 68, "receiver must publish actual retained FDs");
+            let task = objects::pin_magic(format!("/proc/{}", numbers[0])).unwrap();
+            let pin = |fd| objects::pin_magic(format!("/proc/{}/fd/{fd}", numbers[0])).unwrap();
+            let directory = pin(numbers[1]);
+            let positive = pin(numbers[2]);
+            let foreign = pin(numbers[3]);
+            let coverage = set.capture_mounts(&task, deadline()).unwrap();
+            assert_eq!(set.scope_ledger.borrow_mut().namespace_disjoint(&coverage.view.view,
+                deadline()).unwrap(), !bind, "candidate bind must veto namespace-negative");
+            for closing in [false, true] {
+                set.begin_mapping_proof_phase();
+                if closing { set.freeze_scope_devices(deadline()).unwrap(); }
+                let qualify = |file: &File| if closing {
+                    set.recheck_matches(file, &task, ReferenceKind::Fd, Some(&coverage), deadline())
+                } else {
+                    set.matches_with_coverage(file, &task, ReferenceKind::Fd, Some(&coverage), deadline())
+                };
+                qualify(&directory).unwrap().require_native_negative().unwrap();
+                for &fd in &numbers[4..] {
+                    qualify(&pin(fd)).unwrap().require_native_negative().unwrap();
+                }
+                assert_eq!(set.object_proofs.borrow().is_empty(), !bind,
+                    "disjoint local directory and fixed cohort skip expensive leaf locations");
+                let MatchOutcome::Native(matches) = qualify(&positive).unwrap()
+                    else { panic!("SCM_RIGHTS candidate requested proxy") };
+                assert_eq!(matches.len(), 1, "SCM_RIGHTS candidate remains positive/HOLD");
+                assert!(qualify(&foreign).is_err(),
+                    "foreign off-ledger directory with candidate descendant must HOLD");
+                coverage.recheck(&set, deadline()).unwrap();
+                set.recheck(deadline()).unwrap();
+            }
+        }
     }
 
     struct Fixture(PathBuf);

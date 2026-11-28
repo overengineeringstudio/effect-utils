@@ -1,5 +1,5 @@
 //! Conservative physical-source alias coverage; never an admission mechanism.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
@@ -113,12 +113,15 @@ pub(super) struct ScopeLedger {
     captured: usize,
     retained: usize,
     frozen: bool,
+    // Complete immutable kernel snapshots, shared by namespace identity. Never
+    // cache a ledger-relative boolean: newly registered devices must veto it.
+    namespace_devices: BTreeMap<u64, BTreeSet<u64>>,
 }
 
 impl ScopeLedger {
     pub fn new(mut devices: BTreeSet<u64>, enrolled: &CandidateView) -> Self {
         devices.extend(enrolled.devices.iter().copied());
-        Self { devices, captured: 0, retained: 0, frozen: false }
+        Self { devices, captured: 0, retained: 0, frozen: false, namespace_devices: BTreeMap::new() }
     }
 
     pub fn register(&mut self, view: &CandidateView) -> io::Result<()> {
@@ -162,6 +165,19 @@ impl ScopeLedger {
     }
 
     pub fn contains(&self, device: u64) -> bool { self.devices.contains(&device) }
+
+    pub fn namespace_disjoint(&mut self, view: &mounts::NativeView, deadline: Instant) -> io::Result<bool> {
+        if !self.namespace_devices.contains_key(&view.namespace_id()) {
+            let mut devices = BTreeSet::new();
+            for mount in view.mounts() {
+                bound(deadline)?;
+                devices.insert(mounts::device_number(mount.device_major, mount.device_minor));
+            }
+            self.namespace_devices.insert(view.namespace_id(), devices);
+        }
+        bound(deadline)?;
+        Ok(self.namespace_devices[&view.namespace_id()].is_disjoint(&self.devices))
+    }
 
     /// Devices only grow until freeze; cardinality therefore changes on every
     /// possible invalidation of an earlier scope-relative negative.
