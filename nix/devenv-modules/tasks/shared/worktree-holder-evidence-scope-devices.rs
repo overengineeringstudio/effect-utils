@@ -195,6 +195,7 @@ mod tests {
             captured: 0,
             retained: 0,
             frozen: true,
+            namespace_devices: BTreeMap::new(),
         };
         ledger.register_devices(&BTreeSet::from([11])).unwrap();
         assert_eq!(ledger.devices, BTreeSet::from([7, 11]));
@@ -211,7 +212,7 @@ mod tests {
     #[test]
     fn mapping_proof_revision_invalidates_growth_and_collection_to_closing() {
         let mut ledger = ScopeLedger { devices: BTreeSet::from([7]),
-            captured: 0, retained: 0, frozen: false };
+            captured: 0, retained: 0, frozen: false, namespace_devices: BTreeMap::new() };
         let first = ledger.mapping_proof_revision();
         ledger.register_devices(&BTreeSet::from([7])).unwrap();
         ledger.retain().unwrap();
