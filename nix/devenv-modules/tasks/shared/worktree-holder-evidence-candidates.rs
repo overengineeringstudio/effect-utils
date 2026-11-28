@@ -619,18 +619,30 @@ impl CandidateSet {
             self.index_descendant_devices(view, &mut index, deadline)?;
             index.views += 1;
         }
-        Ok(!index.devices.contains(&mounts::device_pair(device)))
+        let disjoint = !index.devices.contains(&mounts::device_pair(device));
+        bound(deadline)?;
+        Ok(disjoint)
     }
 
     fn index_descendant_devices(&self, view: &CandidateView, index: &mut NativeDescendants,
         deadline: Instant) -> io::Result<()> {
+        // These loops only derive paths/sets from immutable native records.
+        // Bound every 64 work items, never reset/extend the original deadline.
+        let mut remaining = 0u8;
+        let mut checkpoint = || -> io::Result<()> {
+            if remaining == 0 {
+                bound(deadline)?;
+                remaining = 63;
+            } else { remaining -= 1; }
+            Ok(())
+        };
         let mut aliases = BTreeSet::new();
         for mount in view.view.mounts() {
-            bound(deadline)?;
+            checkpoint()?;
             #[cfg(test)]
             { index.scanned_records += 1; }
             for scope in &self.scopes {
-                bound(deadline)?;
+                checkpoint()?;
                 if mounts::device_pair(scope.location.device) != (mount.device_major, mount.device_minor) {
                     continue;
                 }
@@ -649,11 +661,11 @@ impl CandidateSet {
             }
         }
         for mount in view.view.mounts() {
-            bound(deadline)?;
+            checkpoint()?;
             #[cfg(test)]
             { index.scanned_records += 1; }
             for alias in &aliases {
-                bound(deadline)?;
+                checkpoint()?;
                 if mount.point.starts_with(alias) {
                     // Partial progress on error only adds hazards; it cannot
                     // admit a negative, and the view stays unprocessed.
@@ -662,7 +674,7 @@ impl CandidateSet {
                 }
             }
         }
-        Ok(())
+        bound(deadline)
     }
 
     fn match_in_view(&self, file: &File, kind: ReferenceKind, native: NativeMatch,
@@ -1153,6 +1165,9 @@ wait "$child"
             }
             assert_eq!(indexed.descendant_devices.borrow().scanned_records, scans,
                 "repeated object lookups must not rescan immutable native graphs");
+            assert!(indexed.nontraversing_device_disjoint(device,
+                Instant::now() - std::time::Duration::from_secs(1)).is_err(),
+                "an indexed lookup never waives the original absolute deadline");
             let script = r#"
 set -eu
 mount --bind "$1" "$2"

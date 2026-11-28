@@ -184,6 +184,10 @@ admitting absence. Covered records remain hazards; native graph/root closure is
 still mandatory through emission. A real late foreign-namespace hidden bind
 extends the index and vetoes an earlier negative without changing the old graphs;
 repeated lookups perform no additional native graph scans.
+Pure graph/path/set loops sample that same deadline on the first and every 64th
+work item and at exit; entry/exit lookup checks and all native I/O/final seals
+remain. This bounds unchecked computational work without extending proof time,
+even on a host whose clock reads are slow. Indexed lookups reject expiry too.
 
 A linked regular FD, mapping or executable whose mount is absent from its current
 graph may recover coordinates from another actually retained origin graph.

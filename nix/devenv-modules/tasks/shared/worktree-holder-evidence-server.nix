@@ -12,28 +12,38 @@ let
   ipc = managed.ipc or { };
   # A non-null strict policy must explicitly enroll both immutable paths.
   # No inferred wrapper target, pkgs.docker default, or live metadata fallback.
-  daemon = if enabled then managed.daemon else { launcher = ""; executable = ""; };
-  daemonPairFixture = pkgs.runCommand "holder-evidence-daemon-pair-fixture" {
-    nativeBuildInputs = [ pkgs.stdenv.cc ];
-  } ''
-    mkdir -p "$out/bin" "$out/libexec/docker"
-    cat > actual.c <<'EOF'
-    #include <unistd.h>
-    int main(void) {
-      if (write(STDOUT_FILENO, "R", 1) != 1) return 1;
-      for (;;) pause();
-    }
-    EOF
-    cat > launcher.c <<'EOF'
-    #include <unistd.h>
-    int main(void) {
-      execl(ACTUAL, ACTUAL, (char *)0);
-      return 1;
-    }
-    EOF
-    $CC actual.c -o "$out/libexec/docker/dockerd"
-    $CC -DACTUAL="\"$out/libexec/docker/dockerd\"" launcher.c -o "$out/bin/dockerd"
-  '';
+  daemon =
+    if enabled then
+      managed.daemon
+    else
+      {
+        launcher = "";
+        executable = "";
+      };
+  daemonPairFixture =
+    pkgs.runCommand "holder-evidence-daemon-pair-fixture"
+      {
+        nativeBuildInputs = [ pkgs.stdenv.cc ];
+      }
+      ''
+        mkdir -p "$out/bin" "$out/libexec/docker"
+        cat > actual.c <<'EOF'
+        #include <unistd.h>
+        int main(void) {
+          if (write(STDOUT_FILENO, "R", 1) != 1) return 1;
+          for (;;) pause();
+        }
+        EOF
+        cat > launcher.c <<'EOF'
+        #include <unistd.h>
+        int main(void) {
+          execl(ACTUAL, ACTUAL, (char *)0);
+          return 1;
+        }
+        EOF
+        $CC actual.c -o "$out/libexec/docker/dockerd"
+        $CC -DACTUAL="\"$out/libexec/docker/dockerd\"" launcher.c -o "$out/bin/dockerd"
+      '';
   policyId = builtins.hashString "sha256" (
     builtins.toJSON {
       inherit allowedRoots ownerUid managedPolicy;
@@ -136,11 +146,13 @@ let
 in
 assert builtins.isInt ownerUid && ownerUid > 0 && ownerUid <= 4294967295;
 assert builtins.isList allowedRoots && builtins.all builtins.isString allowedRoots;
-assert !enabled || (
-  builtins.isAttrs daemon
-  && builtins.isString daemon.launcher
-  && builtins.isString daemon.executable
-  && lib.hasPrefix "/nix/store/" daemon.launcher
-  && lib.hasPrefix "/nix/store/" daemon.executable
-);
+assert
+  !enabled
+  || (
+    builtins.isAttrs daemon
+    && builtins.isString daemon.launcher
+    && builtins.isString daemon.executable
+    && lib.hasPrefix "/nix/store/" daemon.launcher
+    && lib.hasPrefix "/nix/store/" daemon.executable
+  );
 evidence
