@@ -456,7 +456,14 @@ Native daemon descriptor inspection accepts standard descriptors too, then
 independently qualifies their native socket/object identity. It is separate
 from request root/lease admission, which still rejects descriptors 0, 1 and 2
 both initially and on recheck. Inspectability alone grants neither listener
-admission nor request authority.
+admission nor request authority. Activation listener discovery uses one bounded
+opening/closing FD census per process. An unread opening slot may disappear only
+if closing proves its absence; retained listener positives cannot disappear.
+All observed socket OFDs are pinned and compared with helper-local KCMP, and
+fixed bindings still require SIOCUNIXFILE. New numbers (including listener
+duplicates), changed/reused sockets, continuing churn, or changed process seals
+yield UNKNOWN. Native ignored controls exercise real child-owned FD closure,
+slot reuse, listener duplication, new sockets, and process departure.
 
 A process failure does not terminate the survey of other processes. Unproven or
 unvisited processes and any failed global process-set/root/final seal keep the

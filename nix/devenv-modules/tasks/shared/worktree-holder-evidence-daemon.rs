@@ -174,20 +174,100 @@ fn socket_path() -> io::Result<File> {
     }
     Ok(path)
 }
-fn fixed_listeners(process: &HeldProcess, deadline: Instant) -> io::Result<Vec<(i32, File, listener::Listener)>> {
+type FixedListener = (i32, File, listener::Listener);
+struct ListenerSlot {
+    target: std::path::PathBuf,
+    socket: Option<File>,
+    bound: Option<listener::Listener>,
+}
+fn fixed_listeners(process: &HeldProcess, deadline: Instant) -> io::Result<Vec<FixedListener>> {
+    fixed_listeners_bracket(process, deadline, |_| Ok(()))
+}
+fn fixed_listeners_bracket(
+    process: &HeldProcess, deadline: Instant,
+    mut after_enumeration: impl FnMut(usize) -> io::Result<()>,
+) -> io::Result<Vec<FixedListener>> {
+    // One opening and one closing census, never an unbounded retry. Missing
+    // opening slots authorize nothing: only their closing absence can discharge
+    // them. Keep every socket OFD, not just positives, to detect socket reuse.
+    process.recheck()?;
+    let mut scans = [None, None];
+    for pass in 0..2 {
+        let numbers = descriptor_numbers(process.process.pid, deadline)?;
+        after_enumeration(pass)?;
+        let mut slots = BTreeMap::new();
+        for &number in &numbers {
+            due(deadline)?;
+            let target = match fs::read_link(format!("/proc/{}/fd/{number}", process.process.pid)) {
+                Ok(target) => target,
+                Err(error) if pass == 0 && error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            // Text is only a candidate filter. Actual socket identity remains
+            // pidfd_getfd plus helper-local KCMP, and binding is SIOCUNIXFILE.
+            let socket = if target.as_os_str().as_encoded_bytes().starts_with(b"socket:[") {
+                match process.inspect_fd(number) {
+                    Ok(socket) => Some(socket),
+                    Err(error) if pass == 0 && error.raw_os_error() == Some(9) => continue,
+                    Err(error) => return Err(error),
+                }
+            } else { None };
+            let bound = socket.as_ref().map(listener::query).transpose()?.flatten();
+            slots.insert(number, ListenerSlot { target, socket, bound });
+        }
+        process.recheck()?;
+        scans[pass] = Some((numbers, slots));
+    }
+    let (opening_numbers, opening) = scans[0].take().expect("opening census");
+    let (closing_numbers, closing) = scans[1].take().expect("closing census");
+    // A missing opening read must still be absent. New numbers, including
+    // aliases of a retained listener, are churn rather than negative evidence.
+    for number in &closing_numbers {
+        if opening_numbers.binary_search(number).is_err() || !opening.contains_key(number) {
+            return Err(invalid("activation descriptor appeared during closing"));
+        }
+    }
     let mut result = Vec::new();
-    for number in descriptor_numbers(process.process.pid, deadline)? {
-        due(deadline)?;
-        // This is only a cheap candidate filter. No pathname or sockfs inode
-        // text authorizes identity: SIOCUNIXFILE and helper-local kcmp do that.
-        let target = fs::read_link(format!("/proc/{}/fd/{number}", process.process.pid))?;
-        if !target.as_os_str().as_encoded_bytes().starts_with(b"socket:[") { continue; }
-        let socket = process.inspect_fd(number)?;
-        if let Some(bound) = listener::query(&socket)? {
+    for (number, before) in opening {
+        let Some(after) = closing.get(&number) else {
+            if before.bound.is_some() { return Err(invalid("activation listener disappeared")); }
+            continue;
+        };
+        if before.target != after.target || before.bound.is_some() != after.bound.is_some() {
+            return Err(invalid("activation descriptor changed during closing"));
+        }
+        match (&before.socket, &after.socket) {
+            (Some(left), Some(right)) if linux::same_open_file(left, right)? => (),
+            (None, None) => (),
+            _ => return Err(invalid("activation socket OFD changed during closing")),
+        }
+        if let (Some(socket), Some(bound)) = (before.socket, before.bound) {
             if result.len() >= 256 { return Err(invalid("fixed listener bound")); }
+            bound.recheck(&socket)?;
             result.push((number, socket, bound));
         }
     }
+    // No third attempt: continuing churn, generation changes, and listeners
+    // added after the closing reads all fail closed. Retained positives survive
+    // until their original slots have been natively checked again.
+    if descriptor_numbers(process.process.pid, deadline)? != closing_numbers {
+        return Err(invalid("activation descriptor census did not close"));
+    }
+    for (number, slot) in &closing {
+        due(deadline)?;
+        if fs::read_link(format!("/proc/{}/fd/{number}", process.process.pid))? != slot.target {
+            return Err(invalid("activation closing slot changed"));
+        }
+        if let Some(socket) = &slot.socket {
+            let actual = process.inspect_fd(*number)?;
+            if !linux::same_open_file(socket, &actual)?
+                || listener::query(&actual)?.is_some() != slot.bound.is_some() {
+                return Err(invalid("activation closing socket changed"));
+            }
+            if let Some(bound) = &slot.bound { bound.recheck(&actual)?; }
+        }
+    }
+    process.recheck()?;
     Ok(result)
 }
 fn descriptor_numbers(pid: u32, deadline: Instant) -> io::Result<Vec<i32>> {
@@ -403,6 +483,159 @@ fn identifier(value: &str, image: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{decode_response, identifier};
+
+    // Hooks schedule real mutations in an owned native child; no descriptor,
+    // process, or listener evidence is mocked.
+    static ACTIVATION_FD_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct OwnedChild {
+        child: std::process::Child,
+        input: std::process::ChildStdin,
+        output: std::io::BufReader<std::process::ChildStdout>,
+    }
+    impl OwnedChild {
+        fn spawn() -> Self {
+            use std::process::{Command, Stdio};
+            let module = module_path!().split_once("::").unwrap().1;
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("{module}::activation_fd_native_child"), "--ignored", "--nocapture"])
+                .env("HOLDER_ACTIVATION_FD_CHILD", "1")
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
+                .spawn().unwrap();
+            let input = child.stdin.take().unwrap();
+            let output = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut owned = Self { child, input, output };
+            owned.marker("READY");
+            owned
+        }
+        fn marker(&mut self, expected: &str) {
+            use std::io::BufRead;
+            loop {
+                let mut line = String::new();
+                assert_ne!(self.output.read_line(&mut line).unwrap(), 0, "native child exited before {expected}");
+                if line.trim() == expected { return; }
+            }
+        }
+        fn change(&mut self, command: u8) -> std::io::Result<()> {
+            use std::io::Write;
+            self.input.write_all(&[command])?;
+            self.input.flush()?;
+            if command == b'X' { self.child.wait()?; } else { self.marker("ACK"); }
+            Ok(())
+        }
+    }
+    impl Drop for OwnedChild {
+        fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
+    }
+
+    #[test]
+    #[ignore = "child entrypoint for isolated native activation FD controls"]
+    fn activation_fd_native_child() {
+        use std::io::{Read, Write};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::{UnixListener, UnixStream};
+        if std::env::var_os("HOLDER_ACTIVATION_FD_CHILD").is_none() { return; }
+        let mut unrelated = Some(std::fs::File::open("/dev/null").unwrap());
+        let number = unrelated.as_ref().unwrap().as_raw_fd();
+        // Bind must create this path: never remove an existing daemon socket.
+        // Unlink only our new path; SIOCUNIXFILE retains the native bound object.
+        let mut listener = Some(UnixListener::bind(super::SOCKET).unwrap());
+        std::fs::remove_file(super::SOCKET).unwrap();
+        let mut duplicates = Vec::new();
+        let mut sockets = Vec::new();
+        println!("\nREADY");
+        std::io::stdout().flush().unwrap();
+        loop {
+            let mut command = [0];
+            if std::io::stdin().read_exact(&mut command).is_err() { return; }
+            match command[0] {
+                b'C' => { unrelated.take(); }
+                b'R' => {
+                    unrelated.take();
+                    let duplicate = listener.as_ref().unwrap().try_clone().unwrap();
+                    assert_eq!(duplicate.as_raw_fd(), number, "real lowest-free-slot reuse");
+                    duplicates.push(duplicate);
+                }
+                b'D' => {
+                    duplicates.push(listener.as_ref().unwrap().try_clone().unwrap());
+                    listener.take();
+                }
+                b'N' => { sockets.push(UnixStream::pair().unwrap()); }
+                b'X' => return,
+                _ => panic!("unadmitted native child command"),
+            }
+            println!("\nACK");
+            std::io::stdout().flush().unwrap();
+        }
+    }
+
+    fn activation_fd_control(command: u8, pass: usize) -> std::io::Result<Vec<super::FixedListener>> {
+        let mut child = OwnedChild::spawn();
+        let process = super::HeldProcess::pin(child.child.id()).unwrap();
+        super::fixed_listeners_bracket(&process,
+            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            |at| if at == pass { child.change(command) } else { Ok(()) })
+    }
+
+    fn activation_fd_unknown(command: u8) {
+        let error = activation_fd_control(command, 1).err().expect("native churn must veto activation");
+        let request = super::super::Request {
+            version: 2, nonce: "0123456789abcdef0123456789abcdef".into(),
+            kind: super::super::Kind::Worktree,
+            paths: vec!["/var/lib/holder-fixture/worktree".into()], store: None,
+        };
+        let observation = super::super::unknown(&request, &error);
+        assert!(!observation.complete);
+        let root = &observation.roots[0];
+        assert_eq!(root.status, super::super::Status::Unknown);
+        assert!(!root.complete && !root.references_complete);
+    }
+
+    #[test]
+    #[ignore = "requires isolated Linux root with native pidfd_getfd, kcmp and SIOCUNIXFILE"]
+    fn activation_unrelated_fd_disappearance_closes_with_retained_listener() {
+        let _guard = ACTIVATION_FD_FIXTURE.lock().unwrap();
+        let listeners = activation_fd_control(b'C', 0).unwrap();
+        assert_eq!(listeners.len(), 1);
+        listeners[0].2.recheck(&listeners[0].1).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires isolated Linux root with native pidfd_getfd, kcmp and SIOCUNIXFILE"]
+    fn activation_reused_opening_slot_retains_listener_positive() {
+        let _guard = ACTIVATION_FD_FIXTURE.lock().unwrap();
+        let listeners = activation_fd_control(b'R', 0).unwrap();
+        assert_eq!(listeners.len(), 2);
+        assert!(super::linux::same_open_file(&listeners[0].1, &listeners[1].1).unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires isolated Linux root with native pidfd_getfd, kcmp and SIOCUNIXFILE"]
+    fn activation_closing_slot_reuse_cannot_hide_listener() {
+        let _guard = ACTIVATION_FD_FIXTURE.lock().unwrap();
+        activation_fd_unknown(b'R');
+    }
+
+    #[test]
+    #[ignore = "requires isolated Linux root with native pidfd_getfd, kcmp and SIOCUNIXFILE"]
+    fn activation_listener_dup_to_new_slot_while_original_closes_vetoes() {
+        let _guard = ACTIVATION_FD_FIXTURE.lock().unwrap();
+        activation_fd_unknown(b'D');
+    }
+
+    #[test]
+    #[ignore = "requires isolated Linux root with native pidfd_getfd, kcmp and SIOCUNIXFILE"]
+    fn activation_new_socket_and_persistent_closing_churn_are_unknown() {
+        let _guard = ACTIVATION_FD_FIXTURE.lock().unwrap();
+        activation_fd_unknown(b'N');
+        activation_fd_unknown(b'C');
+    }
+
+    #[test]
+    #[ignore = "requires isolated Linux root with native pidfd_getfd, kcmp and SIOCUNIXFILE"]
+    fn activation_process_generation_cannot_hide_behind_closing_absence() {
+        let _guard = ACTIVATION_FD_FIXTURE.lock().unwrap();
+        activation_fd_unknown(b'X');
+    }
 
     #[test]
     #[ignore = "requires isolated Linux root with native pidfd_getfd and kcmp privileges"]
