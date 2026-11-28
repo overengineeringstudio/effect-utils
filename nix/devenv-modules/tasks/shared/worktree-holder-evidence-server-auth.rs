@@ -274,8 +274,8 @@ impl Client {
         }
         let pidfd = linux::pin_process(owner.pid)?;
         live(&owner, &pidfd, expected_uid)?;
-        let root = objects::duplicate_client_fd(&pidfd, request.root_fd)?;
-        let lease = objects::duplicate_client_fd(&pidfd, request.lease_fd)?;
+        let root = objects::admit_request_fd(&pidfd, request.root_fd)?;
+        let lease = objects::admit_request_fd(&pidfd, request.lease_fd)?;
         let metadata = root.metadata()?;
         if !metadata.is_dir() || metadata.uid() != expected_uid
             || (metadata.dev(), metadata.ino()) != (request.device, request.inode)
@@ -301,7 +301,7 @@ impl Client {
         }
         require_existing_exclusive_lease(&self.lease)?;
         for (number, expected) in [(request.root_fd, &self.root), (request.lease_fd, &self.lease)] {
-            let current = objects::duplicate_client_fd(&self.pidfd, number)?;
+            let current = objects::admit_request_fd(&self.pidfd, number)?;
             if !same_object(&current, expected)?
                 || !linux::same_open_file(&current, expected)?
             {

@@ -7,6 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Instant;
 
 use super::{linux, mounts, objects, protocol};
@@ -56,7 +57,7 @@ impl MatchOutcome {
 }
 
 pub struct MountCoverage {
-    view: CandidateView,
+    view: Rc<CandidateView>,
     locations: Vec<mounts::NativeLocation>,
     references: Vec<MatchedReference>,
 }
@@ -132,9 +133,11 @@ pub struct CandidateSet {
     namespace_cache: super::namespace::NamespaceCache,
     scope_ledger: RefCell<ScopeLedger>,
     witness: RefCell<Option<ShmemWitness>>,
-    // Captured once per task, then moved into its retained MountCoverage.
-    native_view: RefCell<Option<CandidateView>>,
-    failed_views: RefCell<Vec<CandidateView>>,
+    // The ledger owns every registered view for the whole transaction, even
+    // if mount matching or a diagnostic fails after taking the task cache.
+    native_view: RefCell<Option<Rc<CandidateView>>>,
+    retained_views: RefCell<Vec<Rc<CandidateView>>>,
+    failed_coverages: RefCell<Vec<MountCoverage>>,
 }
 
 fn bound(deadline: Instant) -> io::Result<()> {
@@ -249,16 +252,12 @@ impl CandidateSet {
         let scope_ledger = RefCell::new(ScopeLedger::new(devices.clone(), &enrolled_view));
         Ok(Self { kind: request.kind, uid, roots, scopes, devices, enrolled_view, namespace_cache, scope_ledger,
             witness: RefCell::new(None), store_inventory: RefCell::new(None), native_view: RefCell::new(None),
-            failed_views: RefCell::new(Vec::new()) })
+            retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()) })
     }
 
-    /// Preserve, rather than silently discard, an interrupted task's registered
-    /// view while the fail-closed census surveys the remaining processes.
+    /// End an interrupted task's cache ownership; its graph stays retained.
     pub fn retain_failed_task_view(&self) -> io::Result<()> {
-        if let Some(view) = self.native_view.borrow_mut().take() {
-            self.failed_views.borrow_mut().push(view);
-            self.scope_ledger.borrow_mut().retain()?;
-        }
+        self.native_view.borrow_mut().take();
         Ok(())
     }
 
@@ -278,8 +277,11 @@ impl CandidateSet {
         self.namespace_cache.recheck_all(deadline)?;
         self.enrolled_view.recheck(deadline)?;
         if let Some(witness) = self.witness.borrow().as_ref() { witness.recheck()?; }
-        if let Some(view) = self.native_view.borrow().as_ref() { view.recheck(deadline)?; }
-        for view in self.failed_views.borrow().iter() { view.recheck(deadline)?; }
+        // Graph ownership is not a second live-task seal: census owns generation,
+        // departure and live MountCoverage rechecks. Retained checks must not
+        // reopen a departed task's proc entries.
+        for view in self.retained_views.borrow().iter() { view.recheck_retained(deadline)?; }
+        for coverage in self.failed_coverages.borrow().iter() { coverage.recheck_retained(self, deadline)?; }
         let self_task = objects::pin_magic("/proc/self")?;
         for (root, scope) in self.roots.iter().zip(&self.scopes) {
             bound(deadline)?;
@@ -319,30 +321,37 @@ impl CandidateSet {
             None => self.pin_task_view(task_scope, deadline)?,
         };
         let mut coverage = MountCoverage { view, locations: Vec::new(), references: Vec::new() };
+        let captured = (|| {
         for mount in coverage.view.view.mounts() {
             bound(deadline)?;
             if !self.scopes.iter().any(|scope|
                 mounts::device_pair(scope.location.device) == (mount.device_major, mount.device_minor)
                     && mount.root.path().is_ok_and(|root| root.starts_with(&scope.location.path)))
             { continue; }
-            let location = coverage.view.view.pin_mount_root(mount, deadline)?;
+            coverage.locations.push(coverage.view.view.pin_mount_root(mount, deadline)?);
+            let location = coverage.locations.last().ok_or_else(|| io::Error::other("missing mounted source"))?;
             let identity = object_identity(location.object())?;
-            let matched = self.matches_native(&location, &identity, ReferenceEffect::InUse, deadline)?;
+            let matched = self.matches_native(location, &identity, ReferenceEffect::InUse, deadline)?;
             if matched.is_empty() { return Err(io::Error::other("mounted source lost candidate bridge")); }
-            if coverage.references.len() + matched.len() > protocol::MAX_REFERENCES {
+            coverage.references.extend(matched);
+            if coverage.references.len() > protocol::MAX_REFERENCES {
                 return Err(io::Error::other("mounted reference capacity"));
             }
-            coverage.references.extend(matched);
-            coverage.locations.push(location);
         }
-        coverage.recheck(self, deadline)?;
-        self.scope_ledger.borrow_mut().retain()?;
+        coverage.recheck(self, deadline)
+        })();
+        if let Err(error) = captured {
+            self.failed_coverages.borrow_mut().push(coverage);
+            return Err(error);
+        }
         Ok(coverage)
     }
 
-    fn pin_task_view(&self, task_scope: &File, deadline: Instant) -> io::Result<CandidateView> {
-        let view = CandidateView::capture(task_scope, &self.scopes, &self.namespace_cache, deadline)?;
+    fn pin_task_view(&self, task_scope: &File, deadline: Instant) -> io::Result<Rc<CandidateView>> {
+        let view = Rc::new(CandidateView::capture(task_scope, &self.scopes, &self.namespace_cache, deadline)?);
         self.scope_ledger.borrow_mut().register(&view)?;
+        self.retained_views.borrow_mut().push(Rc::clone(&view));
+        self.scope_ledger.borrow_mut().retain()?;
         Ok(view)
     }
 
@@ -548,7 +557,7 @@ mod tests {
         CandidateSet { kind: Kind::Worktree, uid: roots[0].root.metadata().unwrap().uid(),
             roots, scopes, devices, enrolled_view, namespace_cache, scope_ledger, witness: RefCell::new(None),
             store_inventory: RefCell::new(None), native_view: RefCell::new(None),
-            failed_views: RefCell::new(Vec::new()) }
+            retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()) }
     }
 
     #[test]
@@ -913,6 +922,72 @@ mod tests {
         assert_eq!(relative_text(Path::new("src/a.rs")).unwrap(), "src/a.rs");
         assert!(relative_text(Path::new("bad\nname")).is_err());
         assert!(relative_text(Path::new(&"a".repeat(4097))).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires isolated Linux root with native filesystem and process resource visibility"]
+    fn interrupted_capture_retains_inventory_before_full_capture_and_late_task_closure() {
+        use worktree_holder_proc::scopes::ProcessScope;
+        use std::process::{Child, Command, Stdio};
+        struct Worker(Child);
+        impl Drop for Worker {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        // Start before collector pins exist; never fabricate a resource negative.
+        let worker = Worker(Command::new("sleep").arg("60")
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let fixture = Fixture::new();
+        let set = fixture_set(std::slice::from_ref(&fixture.0));
+        let own_task = objects::pin_magic("/proc/self").unwrap();
+        let process = ProcessScope::discover(worker.0.id(), deadline()).unwrap();
+        let index = process.tasks.iter().position(|task| task.identity.pid == worker.0.id()).unwrap();
+        let task = &process.tasks[index];
+        let MatchOutcome::Native(positive) = set.matches(&set.get(0).root, &own_task,
+            ReferenceKind::Cwd, deadline()).unwrap() else { panic!("lost actual candidate") };
+        assert_eq!(positive.len(), 1);
+        assert!(set.freeze_scope_devices(deadline()).is_err(), "collection cache still owns a view");
+        // A real different task fails after taking the registered cache. Previously
+        // this dropped its view without retaining the ledger contribution forever.
+        assert_eq!(set.capture_mounts(&task.scope, deadline()).err().unwrap().to_string(),
+            "candidate scope cache task changed");
+        assert_eq!(set.retained_views.borrow().len(), 1);
+
+        let mounted = set.capture_mounts(&task.scope, deadline()).unwrap();
+        let resources = process.collect_resources(index, deadline(), None).unwrap().unwrap();
+        for held in resources.root.iter().chain(resources.cwd.iter()).chain(resources.exe.iter())
+            .chain(resources.descriptors.iter().map(|(_, held)| held))
+            .chain(resources.mappings.iter().map(|(_, held)| held)) {
+            worktree_holder_proc::scopes::qualify_object(held).unwrap();
+        }
+        process.recheck_resources(index, &resources, deadline(), None).unwrap();
+        mounted.recheck(&set, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        let executable = resources.exe.as_ref().expect("sleep has an actual executable");
+        set.recheck_matches(&executable.file, &task.scope, ReferenceKind::Exe,
+            Some(&mounted), deadline()).unwrap().require_native_negative().unwrap();
+
+        let (ready, receive) = std::sync::mpsc::sync_channel(0);
+        let (stop, wait) = std::sync::mpsc::sync_channel::<()>(0);
+        let thread = std::thread::spawn(move || {
+            let task = objects::pin_magic("/proc/thread-self").unwrap();
+            ready.send(task).unwrap();
+            wait.recv().unwrap();
+        });
+        let late_task = receive.recv().unwrap();
+        let late = set.capture_mounts(&late_task, deadline()).unwrap();
+        assert!(late.view.devices.is_subset(&mounted.view.devices));
+        let MatchOutcome::Native(positive) = set.recheck_matches(&set.get(0).root, &late_task,
+            ReferenceKind::Cwd, Some(&late), deadline()).unwrap() else { panic!("lost late positive") };
+        assert_eq!(positive.len(), 1);
+        late.recheck(&set, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        set.recheck(deadline()).unwrap();
+        stop.send(()).unwrap();
+        thread.join().unwrap();
+        // Joining this owned thread proves its departure; retained namespace
+        // pins still close without treating its vanished proc entry as live.
+        late.recheck_retained(&set, deadline()).unwrap();
+        set.recheck(deadline()).unwrap();
     }
 
     #[test]

@@ -80,6 +80,12 @@ impl HeldProcess {
         }
         Ok(())
     }
+    fn inspect_fd(&self, number: i32) -> io::Result<File> {
+        self.recheck()?;
+        let descriptor = File::from(linux::inspect_process_fd(&self.pidfd, number)?);
+        self.recheck()?;
+        Ok(descriptor)
+    }
 }
 
 pub struct Activation {
@@ -176,7 +182,7 @@ fn fixed_listeners(process: &HeldProcess, deadline: Instant) -> io::Result<Vec<(
         // text authorizes identity: SIOCUNIXFILE and helper-local kcmp do that.
         let target = fs::read_link(format!("/proc/{}/fd/{number}", process.process.pid))?;
         if !target.as_os_str().as_encoded_bytes().starts_with(b"socket:[") { continue; }
-        let socket = File::from(linux::duplicate_process_fd(&process.pidfd, number)?);
+        let socket = process.inspect_fd(number)?;
         if let Some(bound) = listener::query(&socket)? {
             if result.len() >= 256 { return Err(invalid("fixed listener bound")); }
             result.push((number, socket, bound));
@@ -288,7 +294,7 @@ impl Activation {
                 (&self.daemon, held.daemon_number, &held.daemon_socket),
                 (&self.systemd, held.manager_number, &held.manager_socket),
             ] {
-                let actual = File::from(linux::duplicate_process_fd(&process.pidfd, number)?);
+                let actual = process.inspect_fd(number)?;
                 if !linux::same_open_file(&actual, socket)? {
                     return Err(invalid("Docker activation listener descriptor changed"));
                 }
@@ -397,6 +403,88 @@ fn identifier(value: &str, image: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{decode_response, identifier};
+
+    #[test]
+    #[ignore = "requires isolated Linux root with native pidfd_getfd and kcmp privileges"]
+    fn standard_socket_inspection_is_not_request_or_listener_admission() {
+        use std::io::Read;
+        use std::os::fd::{AsRawFd, OwnedFd};
+        use std::os::unix::fs::FileTypeExt;
+        use std::os::unix::net::UnixStream;
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        use super::{HeldProcess, fixed_listeners, linux, listener};
+
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let (mut reader, socket) = UnixStream::pair().unwrap();
+        reader.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        // The real fixture exec writes R on stdout and waits. All three child
+        // standard streams are this socket; the test runner's streams stay intact.
+        let child = Child(Command::new(concat!(
+            env!("HOLDER_EVIDENCE_DAEMON_PAIR_FIXTURE"), "/bin/dockerd"))
+            .stdin(Stdio::from(OwnedFd::from(socket.try_clone().unwrap())))
+            .stdout(Stdio::from(OwnedFd::from(socket.try_clone().unwrap())))
+            .stderr(Stdio::from(OwnedFd::from(socket.try_clone().unwrap())))
+            .spawn().unwrap());
+        let mut ready = [0; 1];
+        reader.read_exact(&mut ready).unwrap();
+        assert_eq!(ready, [b'R']);
+        let process = HeldProcess::pin(child.0.id()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for number in 0..3 {
+            let actual = process.inspect_fd(number).unwrap();
+            assert!(actual.metadata().unwrap().file_type().is_socket());
+            assert_eq!(linux::filesystem_type(&actual).unwrap(), 0x534f434b);
+            assert!(linux::same_open_file(&actual, &socket).unwrap());
+            let held = worktree_holder_proc::scopes::Held::pin(
+                format!("/proc/{}/fd/{number}", child.0.id()), deadline).unwrap();
+            worktree_holder_proc::scopes::qualify_object(&held).unwrap();
+            assert_eq!(super::objects::identity(&actual).unwrap(), held.identity);
+            assert_eq!(super::objects::mount_id(&actual).unwrap(), held.mount);
+            unsafe extern "C" { fn fcntl(fd: i32, command: i32, ...) -> i32; }
+            // SAFETY: F_GETFD queries the live descriptor without mutation.
+            let flags = unsafe { fcntl(actual.as_raw_fd(), 1) };
+            assert!(flags >= 0);
+            assert_eq!(flags & 1, 1);
+            assert_eq!(linux::admit_request_fd(&process.pidfd, number)
+                .unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+            assert_eq!(super::objects::admit_request_fd(&process.pidfd, number)
+                .unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+            // An inspectable native socket is not the configured Docker
+            // listener, and cannot authorize absence or activation by itself.
+            assert!(listener::query(&actual).unwrap().is_none());
+        }
+        assert!(fixed_listeners(&process, deadline).unwrap().is_empty());
+        assert_eq!(linux::inspect_process_fd(&process.pidfd, -1)
+            .unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        // Wrong ancestry still vetoes inspection even though the retained
+        // pidfd and standard sockets remain valid. A socket whose kernel peer
+        // UID is not enrolled must also fail before executable admission.
+        let mut wrong = HeldProcess::pin(child.0.id()).unwrap();
+        wrong.process.parent = wrong.process.parent.checked_add(1).unwrap();
+        let peer_socket = std::fs::File::from(OwnedFd::from(socket.try_clone().unwrap()));
+        let peer_error = match super::client::Peer::attest(&peer_socket, 1, deadline) {
+            Ok(_) => panic!("root socket peer must not satisfy UID 1 enrollment"),
+            Err(error) => error,
+        };
+        assert_eq!(peer_error.to_string(), "unconfigured socket peer");
+        let errors = [wrong.inspect_fd(2).unwrap_err(), peer_error];
+        let request = super::super::Request {
+            version: 2, nonce: "0123456789abcdef0123456789abcdef".into(),
+            kind: super::super::Kind::Worktree,
+            paths: vec!["/var/lib/holder-fixture/worktree".into()], store: None,
+        };
+        for error in errors {
+            let observation = super::super::unknown(&request, &error);
+            assert!(!observation.complete);
+            let root = &observation.roots[0];
+            assert_eq!(root.status, super::super::Status::Unknown);
+            assert!(!root.complete && !root.references_complete);
+        }
+    }
 
     #[test]
     #[ignore = "requires isolated Linux root and native immutable-store ownership"]

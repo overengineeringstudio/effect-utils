@@ -90,8 +90,15 @@ pub fn contained_directory(directory: &File, root: &File, deadline: Instant) -> 
     Err(io::Error::other("directory ancestry depth bound"))
 }
 
-pub fn duplicate_client_fd(process: &OwnedFd, number: i32) -> io::Result<File> {
-    linux::duplicate_process_fd(process, number).map(File::from)
+/// Native inspection is not request capability admission; attest the pinned
+/// process/task generation and independently qualify the returned object.
+pub fn inspect_process_fd(process: &OwnedFd, number: i32) -> io::Result<File> {
+    linux::inspect_process_fd(process, number).map(File::from)
+}
+
+/// Request roots/leases retain the strict non-standard-descriptor boundary.
+pub fn admit_request_fd(process: &OwnedFd, number: i32) -> io::Result<File> {
+    linux::admit_request_fd(process, number).map(File::from)
 }
 
 #[cfg(test)]

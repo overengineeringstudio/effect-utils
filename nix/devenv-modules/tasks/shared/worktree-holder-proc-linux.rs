@@ -89,13 +89,27 @@ pub fn internal_shmem_witness() -> io::Result<OwnedFd> {
     })
 }
 
-pub fn duplicate_process_fd(process: &OwnedFd, fd: i32) -> io::Result<OwnedFd> {
+/// Inspect any nonnegative native descriptor, including standard streams.
+/// The caller must attest the retained process/task generation around the call;
+/// inspection alone never admits request roots, leases, ancestry or sockets.
+pub fn inspect_process_fd(process: &OwnedFd, fd: i32) -> io::Result<OwnedFd> {
+    if fd < 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "negative process descriptor"));
+    }
+    // SAFETY: the attested pidfd remains live, fd is a nonnegative scalar,
+    // flags are exactly zero. pidfd_getfd returns a fresh CLOEXEC descriptor;
+    // descriptor transfers its sole closing ownership to OwnedFd.
+    descriptor(unsafe { syscall(SYS_PIDFD_GETFD, process.as_raw_fd(), fd, 0 as c_int) })
+}
+
+/// Admit a request-selected lease/root only after actual client attestation.
+/// Standard descriptors are never request capabilities, even when inspecting
+/// the same native object through inspect_process_fd would be legitimate.
+pub fn admit_request_fd(process: &OwnedFd, fd: i32) -> io::Result<OwnedFd> {
     if fd < 3 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "standard descriptor is not an admitted lease/root"));
     }
-    // SAFETY: pidfd remains live, fd is a scalar descriptor number, flags must
-    // be zero. The caller must already have attested the actual client ancestry.
-    descriptor(unsafe { syscall(SYS_PIDFD_GETFD, process.as_raw_fd(), fd, 0 as c_int) })
+    inspect_process_fd(process, fd)
 }
 
 pub fn open_path(directory: c_int, path: &CStr, flags: u64, resolve: u64) -> io::Result<OwnedFd> {

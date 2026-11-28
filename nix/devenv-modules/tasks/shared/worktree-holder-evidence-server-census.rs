@@ -293,7 +293,7 @@ impl LeaderFdAlias {
         if !live_generation(leader, &current_leader) || !live_generation(&task.identity, &current_task) {
             return Err(io::Error::other("alias generation changed during pin"));
         }
-        let descriptor = objects::duplicate_client_fd(&task_pin, i32::try_from(number)
+        let descriptor = objects::inspect_process_fd(&task_pin, i32::try_from(number)
             .map_err(|_| io::Error::other("alias descriptor out of range"))?)?;
         if objects::identity(&descriptor)? != held.identity || objects::mount_id(&descriptor)? != held.mount {
             return Err(io::Error::other("alias descriptor differs from observed reference"));
@@ -322,7 +322,7 @@ impl LeaderFdAlias {
         if !linux::same_task_descriptor_table(self.leader.pid, self.task.pid)?
             || !linux::same_task_descriptor(self.leader.pid, self.task.pid, self.number)?
         { return Err(io::Error::other("leader alias table or OFD differs")); }
-        let current = objects::duplicate_client_fd(&self.task_pin, i32::try_from(self.number)
+        let current = objects::inspect_process_fd(&self.task_pin, i32::try_from(self.number)
             .map_err(|_| io::Error::other("alias descriptor out of range"))?)?;
         if !linux::same_open_file(&self.descriptor, &current)? {
             return Err(io::Error::other("retained leader alias OFD changed"));
@@ -400,7 +400,7 @@ fn exempt_descriptor(client: Option<&Client>, request: &protocol::Request, pid: 
     // The true thread's table may differ from the leader's. Authenticate this
     // numeric slot using a thread pidfd and helper-owned kcmp, not inode equality.
     let thread = linux::pin_task(task.identity.pid)?;
-    let current = objects::duplicate_client_fd(&thread, i32::try_from(number)
+    let current = objects::inspect_process_fd(&thread, i32::try_from(number)
         .map_err(|_| io::Error::other("management descriptor out of range"))?)?;
     if !client::process(task.identity.pid)?.same_identity(&task.identity)
         || !linux::same_open_file(&current, expected)?
@@ -826,11 +826,14 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 roots, receipt: Vec::new() } };
         census.reconcile_global(candidates, store_client, deadline)?;
         // Final reference closure may not grow this transaction's scope devices.
-        if candidates.freeze_scope_devices(deadline).is_err() {
-            survey.borrow_mut().global_failure = true;
-            survey.borrow_mut().phase = "scope-freeze";
+        if let Err(error) = candidates.freeze_scope_devices(deadline) {
+            survey.borrow_mut().mark_global_failure("scope-freeze");
+            // No closing native negative is meaningful with an incomplete
+            // backing inventory. Keep UNKNOWN; do not misclassify every later
+            // process as independently failing the frozen prerequisite.
+            return Err(error);
         }
-        else { census.scope_frozen = true; }
+        census.scope_frozen = true;
         census.recheck(candidates, store_client, deadline)?;
         census.observation.receipt = format!(
             "all-uid-all-task-root-scoped-census-v1 processes={} tasks={} self_role=immutable-server-bootstrap self_tgid={} self_start={} peer_tgid={} peer_start={}\n",

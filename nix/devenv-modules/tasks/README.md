@@ -356,6 +356,20 @@ magic; never foreign paths or contents. Missing mounts, partial roots,
 identity/seal differences, deadlines and failed coordinate reopens remain
 errors; these diagnostic facts do not prove backing disjointness.
 
+Registered candidate views are immediately owned by the transaction, including
+views and partially acquired coverage interrupted before task completion.
+The collection cache and successful coverage share those native pins rather
+than copying them. Retained-only graph checks preserve departed task views;
+each successful task still requires its existing live or native-departure
+closure. An inventory that cannot freeze returns global UNKNOWN before any
+closing negative is attempted; no counter-only ownership repair is accepted.
+
+Native daemon descriptor inspection accepts standard descriptors too, then
+independently qualifies their native socket/object identity. It is separate
+from request root/lease admission, which still rejects descriptors 0, 1 and 2
+both initially and on recheck. Inspectability alone grants neither listener
+admission nor request authority.
+
 A process failure does not terminate the survey of other processes. Unproven or
 unvisited processes and any failed global process-set/root/final seal keep the
 entire result UNKNOWN; no partial negative authorizes removal. Private bounded
