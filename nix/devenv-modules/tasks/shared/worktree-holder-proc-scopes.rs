@@ -293,8 +293,8 @@ pub struct ProcessScope {
     task_indices: HashMap<u32, usize>,
     file_classes: Vec<FileClass>,
     task_file_class: Vec<usize>,
-    resource_epoch: Cell<u64>,
-    resource_phase_active: Cell<bool>,
+    resource_epoch: Rc<Cell<u64>>,
+    resource_phase_active: Rc<Cell<bool>>,
     closing_passes: Cell<usize>,
     fd_repair_passes: Cell<usize>,
     mapping_passes: Rc<Cell<usize>>,
@@ -546,6 +546,9 @@ struct MemoryMember {
     pidfd: OwnedFd,
     task_pin: Option<Rc<OwnedFd>>,
     group: File,
+    resource_epoch: Rc<Cell<u64>>,
+    resource_phase_active: Rc<Cell<bool>>,
+    generation_epoch: Cell<u64>,
 }
 impl MemoryMember {
     fn departed(&self, deadline: Instant) -> io::Result<bool> {
@@ -564,7 +567,16 @@ impl MemoryMember {
             if linux::pidfd_terminated(&**pin)? { return Ok(false); }
         }
         if linux::pidfd_terminated(&self.pidfd)? { return Ok(false); }
+        // The retained thread pidfd binds this exact start-time generation.
+        // Cache only proc-generation/dir seals within its owner's active pass;
+        // credentials, namespaces, class comparisons and both pidfd polls stay
+        // fresh. Older kernels without PIDFD_THREAD never use this shortcut.
+        if self.task_pin.is_some() && self.resource_phase_active.get()
+            && self.generation_epoch.get() == self.resource_epoch.get()
+        { return Ok(true); }
         let checked: io::Result<()> = (|| {
+            #[cfg(test)]
+            MEMORY_MEMBER_GENERATION_WORK.with(|work| work.set(work.get() + 1));
             if !process::process(self.identity.pid)?.same_identity(&self.identity) {
                 return Err(io::Error::other("memory member generation changed"));
             }
@@ -577,7 +589,12 @@ impl MemoryMember {
             Ok(())
         })();
         match checked {
-            Ok(()) => Ok(true),
+            Ok(()) => {
+                if self.task_pin.is_some() && self.resource_phase_active.get() {
+                    self.generation_epoch.set(self.resource_epoch.get());
+                }
+                Ok(true)
+            },
             Err(error) if process_lifecycle_error(&error)
                 && self.departed(deadline)? => Ok(false),
             Err(error) => Err(error),
@@ -644,6 +661,7 @@ impl MemoryClass {
 
     /// Full member closure belongs only to complete class/phase boundaries.
     fn recheck(&self, deadline: Instant) -> io::Result<()> {
+        for member in self.members.borrow().iter() { member.generation_epoch.set(0); }
         let count = self.members.borrow().len();
         for index in 0..count { self.recheck_alias(index, deadline)?; }
         Ok(())
@@ -661,6 +679,7 @@ fn compare_memory(first: u32, second: u32) -> io::Result<bool> {
 #[cfg(test)]
 thread_local! {
     static MEMORY_CLASS_WORK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static MEMORY_MEMBER_GENERATION_WORK: Cell<usize> = const { Cell::new(0) };
     static MAPPING_QUALIFICATION_WORK: Cell<usize> = const { Cell::new(0) };
 }
 /// Actual retained-member validations and native KCMP_VM calls, not timing.
@@ -1024,6 +1043,9 @@ impl ProcessScope {
             leader: self.recheck_leader(deadline)?, pidfd: self.pidfd.try_clone()?,
             task_pin: task.task_pin.clone(),
             group: self.scope.try_clone()?,
+            resource_epoch: Rc::clone(&self.resource_epoch),
+            resource_phase_active: Rc::clone(&self.resource_phase_active),
+            generation_epoch: Cell::new(0),
         };
         task.recheck(deadline)?;
         let class = match shared {
@@ -1102,7 +1124,7 @@ impl ProcessScope {
         let task_indices = tasks.iter().enumerate().map(|(index, task)| (task.identity.pid, index)).collect();
         let mut captured = Self { identity, pidfd, scope, tasks, task_indices,
             file_classes: Vec::new(), task_file_class: Vec::new(),
-            resource_epoch: Cell::new(0), resource_phase_active: Cell::new(false),
+            resource_epoch: Rc::new(Cell::new(0)), resource_phase_active: Rc::new(Cell::new(false)),
             closing_passes: Cell::new(0), fd_repair_passes: Cell::new(0), membership_passes: 0,
             mapping_passes: Rc::new(Cell::new(0)), memory_classes: MemoryClasses::new(),
             task_memory_class: RefCell::new(Vec::new()), preferred_memory_class: RefCell::new(None) };
@@ -1469,7 +1491,12 @@ impl ProcessScope {
     pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
         self.recheck_task_scopes(deadline)?;
         self.recheck_file_classes(deadline)?;
-        self.recheck_memory_aliases(deadline)?;
+        // Complete process closure cannot consume an interior pass memo.
+        // Temporarily suspend it even when the caller still owns its phase.
+        let active = self.resource_phase_active.replace(false);
+        let checked = self.recheck_memory_aliases(deadline);
+        self.resource_phase_active.set(active);
+        checked?;
         self.recheck_leader(deadline).map(|_| ())
     }
 
@@ -2245,5 +2272,68 @@ mod fixed_descriptor_tests {
         assert_eq!(objects::identity(&held.file).unwrap(), held.identity);
         assert_eq!(held.recheck_fixed_descriptor(&slot).unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert_eq!(objects::identity(&original).unwrap(), objects::identity(&candidate).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod member_generation_memo_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires real-root native pidfd and proc inspection"]
+    fn actual_member_generation_memo_expires_and_keeps_native_exit_witness() {
+        struct Owned(std::process::Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let mut child = Owned(std::process::Command::new("sleep").arg("30").spawn().unwrap());
+        let pid = child.0.id();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let group = objects::pin_magic(format!("/proc/{pid}")).unwrap();
+        let task = TaskScope::capture(pid, pid, &group, deadline).unwrap();
+        assert!(task.task_pin.is_some(), "native PIDFD_THREAD proof required");
+        let active = Rc::new(Cell::new(true));
+        let epoch = Rc::new(Cell::new(1));
+        let member = MemoryMember {
+            identity: process::process(pid).unwrap(), tgid: pid,
+            scope: task.scope.try_clone().unwrap(),
+            mapping_scope: task.mapping_scope.try_clone().unwrap(),
+            leader: process::process(pid).unwrap(), pidfd: linux::pin_process(pid).unwrap(),
+            task_pin: task.task_pin.clone(), group,
+            resource_epoch: Rc::clone(&epoch), resource_phase_active: Rc::clone(&active),
+            generation_epoch: Cell::new(0),
+        };
+        MEMORY_MEMBER_GENERATION_WORK.with(|work| work.set(0));
+        for _ in 0..8 { assert!(member.present(deadline).unwrap()); }
+        assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 1);
+        active.set(false);
+        for _ in 0..2 { assert!(member.present(deadline).unwrap()); }
+        assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 3);
+        epoch.set(2);
+        active.set(true);
+        for _ in 0..8 { assert!(member.present(deadline).unwrap()); }
+        assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 4);
+        let class = MemoryClass {
+            members: RefCell::new(vec![member]), representative: Cell::new(Some(0)),
+            initial: RefCell::new(None), repairs: RefCell::new(Vec::new()),
+            incomplete: Cell::new(false), passes: Rc::new(Cell::new(0)),
+            budget: Rc::new(MappingBudget { count: Rc::new(Cell::new(0)), limit: 16 }),
+            sealed_epoch: Cell::new(0),
+        };
+        class.recheck(deadline).unwrap();
+        assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 5);
+        class.recheck(deadline).unwrap();
+        assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 6);
+        // No task pin means no memo, even with a matching epoch.
+        {
+            let mut members = class.members.borrow_mut();
+            let pin = members[0].task_pin.take();
+            for _ in 0..2 { assert!(members[0].present(deadline).unwrap()); }
+            assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 8);
+            members[0].task_pin = pin;
+        }
+        // The native exit witness must veto a hot generation memo.
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        assert!(!class.members.borrow()[0].present(deadline).unwrap());
     }
 }

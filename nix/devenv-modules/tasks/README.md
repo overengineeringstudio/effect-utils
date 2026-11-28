@@ -505,7 +505,16 @@ descendant-mount hazard precede this proof. Both FD-table membership observation
 and task/class seals remain mandatory; changed/missing slots take the full repair
 path, so closing an excluded FD and reusing its number for a candidate still
 HOLDs. Directories, proxy filesystems and path-bearing kernel objects keep full
-seals. This does not cache process metadata or weaken whole-process closure.
+seals. This does not weaken whole-process closure.
+
+Within one owning process resource pass, memory-class member generation/directory
+seals may be memoized only after their native check, against that retained
+PIDFD_THREAD/start-time enrollment and the pass epoch. Every use still polls both
+thread and group pidfds; task credentials, namespaces and native class comparisons
+remain fresh. Complete process closure suspends the memo; complete class closure
+invalidates every member seal. A later pass, foreign inactive owner, or kernel
+without PIDFD_THREAD repeats the full proc proof. Exited members cannot consume a
+hot memo. No seal escapes its retained native witnesses or resource pass.
 
 
 New live tasks are reconciled append-only in at most three task passes. Each
