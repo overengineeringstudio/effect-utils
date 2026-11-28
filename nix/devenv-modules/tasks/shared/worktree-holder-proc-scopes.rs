@@ -39,6 +39,8 @@ const PROCESS_CLOSING_PASSES: usize = 3;
 pub enum ResourceKind { Root, Cwd, Exe, Fd, Map }
 
 /// `fresh` charges a newly retained pin to the transaction-wide budget.
+/// Mapping pins reserve that same budget before transaction retention, so
+/// their native classification always receives `fresh = false`.
 /// Success means authenticated native negative, never unknown or positive.
 /// None requests the strict snapshot contract, with no closing repair.
 pub type NativeNegativeProof<'a> =
@@ -270,7 +272,8 @@ pub struct ProcessScope {
     fd_repair_passes: Cell<usize>,
     mapping_passes: Rc<Cell<usize>>,
     memory_classes: Rc<MemoryClasses>,
-    task_memory_class: RefCell<Vec<Option<Rc<MemoryClass>>>>,
+    task_memory_class: RefCell<Vec<Option<MemoryAlias>>>,
+    preferred_memory_class: RefCell<Option<Rc<MemoryClass>>>,
     membership_passes: usize,
 }
 
@@ -291,7 +294,7 @@ pub struct References {
     pub exe: Option<Held>,
     pub descriptors: Rc<DescriptorSnapshot>,
     pub mappings: Rc<MappingSnapshot>,
-    memory: Rc<MemoryClass>,
+    memory: MemoryAlias,
     table: Rc<DescriptorTable>,
     /// Full-process follow-up pins remain alive with the selected snapshot.
     closing_witness: RefCell<Vec<(usize, References)>>,
@@ -343,39 +346,65 @@ pub struct MemoryClasses {
     epoch: Cell<u64>,
     members: Cell<usize>,
     comparison_available: Cell<bool>,
+    budget: Rc<MappingBudget>,
 }
 impl MemoryClasses {
     pub fn new() -> Rc<Self> {
+        Self::with_budget(Rc::new(Cell::new(0)), OBJECT_LIMIT)
+    }
+
+    /// Share the census's cumulative physical-pin authority, including pins
+    /// retained by failed captures and by post-emission alias closure.
+    pub fn with_budget(count: Rc<Cell<usize>>, limit: usize) -> Rc<Self> {
         Rc::new(Self { classes: RefCell::new(Vec::new()), epoch: Cell::new(0),
-            members: Cell::new(0), comparison_available: Cell::new(true) })
+            members: Cell::new(0), comparison_available: Cell::new(true),
+            budget: Rc::new(MappingBudget { count, limit }) })
+    }
+}
+
+struct MappingBudget {
+    count: Rc<Cell<usize>>,
+    limit: usize,
+}
+impl MappingBudget {
+    fn reserve(&self, pins: usize) -> io::Result<()> {
+        let total = self.count.get().checked_add(pins)
+            .ok_or_else(|| io::Error::other("object count overflow"))?;
+        if total > self.limit { return Err(io::Error::other("object census capacity")); }
+        self.count.set(total);
+        Ok(())
     }
 }
 
 pub struct MappingSnapshot {
     pins: Vec<(String, Held)>,
-    charged: Cell<bool>,
 }
 impl Deref for MappingSnapshot {
     type Target = Vec<(String, Held)>;
     fn deref(&self) -> &Self::Target { &self.pins }
 }
 impl MappingSnapshot {
-    fn new(pins: Vec<(String, Held)>) -> Rc<Self> {
-        Rc::new(Self { pins, charged: Cell::new(false) })
+    fn new(pins: Vec<(String, Held)>, budget: &MappingBudget) -> io::Result<Rc<Self>> {
+        // Reservation precedes transaction ownership, not successful caller
+        // classification. Failure drops these local, uncommitted pins.
+        budget.reserve(pins.len())?;
+        Ok(Rc::new(Self { pins }))
     }
-    fn claim_charge(&self) -> bool { !self.charged.replace(true) }
-    fn prove(&self, task: &TaskScope, repair: &mut Option<&mut NativeNegativeProof<'_>>,
-        fresh: bool) -> io::Result<()> {
-        let charge = fresh && self.claim_charge();
-        prove_mappings(&self.pins, task, repair, charge)
+    fn prove(&self, task: &TaskScope, repair: &mut Option<&mut NativeNegativeProof<'_>>)
+        -> io::Result<()> {
+        // Every physical mapping pin was reserved before retention. Native
+        // proof is still required in each logical task view, never recharged.
+        prove_mappings(&self.pins, task, repair, false)
     }
 }
 struct MemoryClass {
     members: RefCell<Vec<MemoryMember>>,
+    representative: Cell<Option<usize>>,
     initial: RefCell<Option<Rc<MappingSnapshot>>>,
     repairs: RefCell<Vec<Rc<MappingSnapshot>>>,
     incomplete: Cell<bool>,
     passes: Rc<Cell<usize>>,
+    budget: Rc<MappingBudget>,
     sealed_epoch: Cell<u64>,
 }
 /// Independent pins let a cross-TGID class outlive its original representative.
@@ -392,6 +421,9 @@ struct MemoryMember {
 impl MemoryMember {
     fn present(&self, deadline: Instant) -> io::Result<bool> {
         deadline_check(deadline)?;
+        #[cfg(test)]
+        MEMORY_CLASS_WORK.with(|work| { let (members, comparisons) = work.get();
+            work.set((members + 1, comparisons)); });
         if linux::pidfd_terminated(&self.pidfd)? { return Ok(false); }
         let checked: io::Result<()> = (|| {
             if !process::process(self.identity.pid)?.same_identity(&self.identity) {
@@ -414,25 +446,77 @@ impl MemoryMember {
         }
     }
 }
-impl MemoryClass {
+/// The append-only member index authenticates one logical alias in O(1).
+#[derive(Clone)]
+struct MemoryAlias {
+    class: Rc<MemoryClass>,
+    member: usize,
+}
+impl Deref for MemoryAlias {
+    type Target = MemoryClass;
+    fn deref(&self) -> &Self::Target { &self.class }
+}
+impl MemoryAlias {
     fn recheck(&self, deadline: Instant) -> io::Result<()> {
+        self.class.recheck_alias(self.member, deadline)
+    }
+}
+impl MemoryClass {
+    fn live_representative(&self, members: &[MemoryMember], deadline: Instant)
+        -> io::Result<Option<usize>> {
+        let Some(index) = self.representative.get() else { return Ok(None); };
+        if members[index].present(deadline)? { return Ok(Some(index)); }
+        // Only a native-proven departure permits handoff. Each scan happens
+        // after the cached representative departs, never on ordinary aliases.
+        for (next, member) in members.iter().enumerate().skip(index + 1) {
+            if member.present(deadline)? {
+                self.representative.set(Some(next));
+                return Ok(Some(next));
+            }
+        }
+        self.representative.set(None);
+        Ok(None)
+    }
+
+    fn recheck_alias(&self, index: usize, deadline: Instant) -> io::Result<()> {
         let members = self.members.borrow();
-        let mut representative: Option<&MemoryMember> = None;
-        for member in members.iter() {
-            if !member.present(deadline)? { continue; }
-            if let Some(first) = representative {
-                // Both numeric arguments are bracketed by retained-generation
-                // and proc-inode seals; an error is UNKNOWN, never sharing.
-                if !linux::same_memory_space(first.identity.pid, member.identity.pid)? {
-                    return Err(io::Error::other("memory class membership changed"));
-                }
-                if !first.present(deadline)? || !member.present(deadline)? {
-                    return Err(io::Error::other("memory class changed during native proof"));
-                }
-            } else { representative = Some(member); }
+        let member = &members[index];
+        if !member.present(deadline)? { return Ok(()); }
+        let representative = self.live_representative(&members, deadline)?
+            .ok_or_else(|| io::Error::other("live memory alias lacks representative"))?;
+        if representative == index { return Ok(()); }
+        let first = &members[representative];
+        if !compare_memory(first.identity.pid, member.identity.pid)? {
+            return Err(io::Error::other("memory class membership changed"));
+        }
+        if !first.present(deadline)? || !member.present(deadline)? {
+            return Err(io::Error::other("memory class changed during native proof"));
         }
         Ok(())
     }
+
+    /// Full member closure belongs only to complete class/phase boundaries.
+    fn recheck(&self, deadline: Instant) -> io::Result<()> {
+        let count = self.members.borrow().len();
+        for index in 0..count { self.recheck_alias(index, deadline)?; }
+        Ok(())
+    }
+}
+
+fn compare_memory(first: u32, second: u32) -> io::Result<bool> {
+    #[cfg(test)]
+    MEMORY_CLASS_WORK.with(|work| { let (members, comparisons) = work.get();
+        work.set((members, comparisons + 1)); });
+    linux::same_memory_space(first, second)
+}
+#[cfg(test)]
+thread_local! {
+    static MEMORY_CLASS_WORK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+/// Actual retained-member validations and native KCMP_VM calls, not timing.
+#[cfg(test)]
+pub(crate) fn memory_class_work(reset: bool) -> (usize, usize) {
+    MEMORY_CLASS_WORK.with(|work| if reset { work.replace((0, 0)) } else { work.get() })
 }
 /// One collection/closure phase. Outside a batch the public per-task APIs
 /// create their own phase, so a later direct recheck never reuses an old seal.
@@ -734,10 +818,10 @@ impl ProcessScope {
         Ok(())
     }
 
-    fn memory_class(&self, index: usize, deadline: Instant) -> io::Result<Rc<MemoryClass>> {
-        if let Some(Some(class)) = self.task_memory_class.borrow().get(index) {
-            class.recheck(deadline)?;
-            return Ok(Rc::clone(class));
+    fn memory_class(&self, index: usize, deadline: Instant) -> io::Result<MemoryAlias> {
+        if let Some(Some(alias)) = self.task_memory_class.borrow().get(index) {
+            alias.recheck(deadline)?;
+            return Ok(alias.clone());
         }
         if self.memory_classes.members.get() >= TASK_LIMIT {
             return Err(io::Error::other("memory class task capacity"));
@@ -745,33 +829,33 @@ impl ProcessScope {
         let task = &self.tasks[index];
         task.recheck(deadline)?;
         let mut shared = None;
-        for class in self.memory_classes.classes.borrow().iter() {
+        // A TGID-local hint is only ordering, never sharing authority. The
+        // native comparison remains mandatory, including CLONE_VM outsiders.
+        let preferred = self.preferred_memory_class.borrow().clone();
+        let classes = self.memory_classes.classes.borrow();
+        for class in preferred.iter().chain(classes.iter().filter(|class|
+            preferred.as_ref().is_none_or(|hint| !Rc::ptr_eq(hint, class)))) {
             if !self.memory_classes.comparison_available.get() { break; }
-            class.recheck(deadline)?;
             let members = class.members.borrow();
-            for member in members.iter() {
-                if !member.present(deadline)? { continue; }
-                task.recheck(deadline)?;
-                let same = match linux::same_memory_space(member.identity.pid, task.identity.pid) {
-                    Ok(same) => same,
-                    // Optional optimization denied: acquire independent pins
-                    // and a complete independent native closing proof instead.
-                    // Never turn an unavailable comparison into a shared seal.
-                    Err(error) if matches!(error.raw_os_error(), Some(1 | 13 | 38 | 95)) => {
-                        self.memory_classes.comparison_available.set(false);
-                        false
-                    }
-                    Err(error) => return Err(error),
-                };
-                if !member.present(deadline)? {
-                    return Err(io::Error::other("memory representative departed during admission"));
+            let Some(representative) = class.live_representative(&members, deadline)? else { continue; };
+            let member = &members[representative];
+            task.recheck(deadline)?;
+            let same = match compare_memory(member.identity.pid, task.identity.pid) {
+                Ok(same) => same,
+                // Denied optimization requires independent full capture.
+                Err(error) if matches!(error.raw_os_error(), Some(1 | 13 | 38 | 95)) => {
+                    self.memory_classes.comparison_available.set(false);
+                    false
                 }
-                task.recheck(deadline)?;
-                if same { shared = Some(Rc::clone(class)); }
-                break;
+                Err(error) => return Err(error),
+            };
+            if !member.present(deadline)? {
+                return Err(io::Error::other("memory representative departed during admission"));
             }
-            if shared.is_some() { break; }
+            task.recheck(deadline)?;
+            if same { shared = Some(Rc::clone(class)); break; }
         }
+        drop(classes);
         let member = MemoryMember {
             identity: process::process(task.identity.pid)?, tgid: task.tgid,
             scope: task.scope.try_clone()?, mapping_scope: task.mapping_scope.try_clone()?,
@@ -783,26 +867,31 @@ impl ProcessScope {
             Some(class) => class,
             None => {
                 let class = Rc::new(MemoryClass { members: RefCell::new(Vec::new()),
+                    representative: Cell::new(Some(0)),
                     initial: RefCell::new(None), repairs: RefCell::new(Vec::new()),
                     incomplete: Cell::new(false), passes: Rc::clone(&self.mapping_passes),
+                    budget: Rc::clone(&self.memory_classes.budget),
                     sealed_epoch: Cell::new(0) });
                 self.memory_classes.classes.borrow_mut().push(Rc::clone(&class));
                 class
             }
         };
+        let member_index = class.members.borrow().len();
         class.members.borrow_mut().push(member);
         self.memory_classes.members.set(self.memory_classes.members.get() + 1);
-        class.recheck(deadline)?;
+        let alias = MemoryAlias { class: Rc::clone(&class), member: member_index };
+        alias.recheck(deadline)?;
+        *self.preferred_memory_class.borrow_mut() = Some(class);
         let mut slots = self.task_memory_class.borrow_mut();
         slots.resize_with(self.tasks.len(), || None);
-        slots[index] = Some(Rc::clone(&class));
-        Ok(class)
+        slots[index] = Some(alias.clone());
+        Ok(alias)
     }
 
     fn recheck_memory_classes(&self, deadline: Instant) -> io::Result<()> {
         let mut seen = BTreeSet::new();
         for class in self.task_memory_class.borrow().iter().flatten() {
-            if seen.insert(Rc::as_ptr(class) as usize) { class.recheck(deadline)?; }
+            if seen.insert(Rc::as_ptr(&class.class) as usize) { class.class.recheck(deadline)?; }
         }
         Ok(())
     }
@@ -849,7 +938,7 @@ impl ProcessScope {
             resource_epoch: Cell::new(0), resource_phase_active: Cell::new(false),
             closing_passes: Cell::new(0), fd_repair_passes: Cell::new(0), membership_passes: 0,
             mapping_passes: Rc::new(Cell::new(0)), memory_classes: MemoryClasses::new(),
-            task_memory_class: RefCell::new(Vec::new()) };
+            task_memory_class: RefCell::new(Vec::new()), preferred_memory_class: RefCell::new(None) };
         captured.close_discovery_membership(deadline)?;
         captured.file_classes.clear();
         captured.task_file_class.clear();
@@ -1036,7 +1125,7 @@ impl ProcessScope {
         let mut seen = BTreeSet::new();
         for (index, references) in resources.clone() {
             if !self.task_present(index, deadline)?
-                || !seen.insert(Rc::as_ptr(&references.memory) as usize) { continue; }
+                || !seen.insert(Rc::as_ptr(&references.memory.class) as usize) { continue; }
             references.memory.sealed_epoch.set(0);
             references.recheck_mappings(&self.tasks[index], deadline, proof, self.resource_epoch.get())
                 .map_err(descriptor_proof_error)?;
@@ -1454,7 +1543,7 @@ impl DescriptorTable {
 impl References {
     fn collect(task: &TaskScope, all_terminal: bool, deadline: Instant,
         _repair: &mut Option<&mut NativeNegativeProof<'_>>,
-        prior: Option<Rc<DescriptorTable>>, memory: Rc<MemoryClass>) -> io::Result<Self> {
+        prior: Option<Rc<DescriptorTable>>, memory: MemoryAlias) -> io::Result<Self> {
         let base = scope_path(&task.scope);
         let no_mm = no_mm_role(task, all_terminal, deadline)?;
         let root = pin_optional(format!("{base}/root"), no_mm, deadline)?;
@@ -1468,8 +1557,10 @@ impl References {
         memory.recheck(deadline)?;
         if memory.initial.borrow().is_none() {
             let (pins, incomplete) = capture_mappings(task, deadline).map_err(descriptor_proof_error)?;
-            *memory.initial.borrow_mut() = Some(MappingSnapshot::new(pins));
+            *memory.initial.borrow_mut() = Some(MappingSnapshot::new(pins, &memory.budget)?);
             memory.incomplete.set(incomplete);
+            #[cfg(test)]
+            descriptor_capture_step(DescriptorCaptureStage::MappingRetained(task.identity.pid));
             memory.recheck(deadline)?;
         }
         let mappings = Rc::clone(memory.initial.borrow().as_ref().unwrap());
@@ -1522,7 +1613,7 @@ impl References {
             qualify_object(held)?;
             (**proof)(task, held, kind, fresh).map_err(descriptor_proof_error)?;
         }
-        self.mappings.prove(task, repair, fresh)?;
+        self.mappings.prove(task, repair)?;
         self.prove_mapping_repairs(task, repair)?;
         self.table.prove(task, repair, fresh)?;
         Ok(())
@@ -1592,9 +1683,6 @@ impl References {
                     + snapshot.closing_non_descriptor_pin_count()).sum::<usize>()
     }
 
-    pub fn uncharged_mapping_pin_count(&self) -> usize {
-        if self.mappings.claim_charge() { self.mappings.len() } else { 0 }
-    }
 
     /// Count physical mapping pins across all logical aliases and witnesses.
     pub fn unique_mapping_pin_count(&self, seen: &mut BTreeSet<usize>) -> usize {
@@ -1621,7 +1709,7 @@ impl References {
     fn prove_mapping_repairs(&self, task: &TaskScope,
         repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
         for snapshot in self.memory.repairs.borrow().iter() {
-            snapshot.prove(task, repair, false)?;
+            snapshot.prove(task, repair)?;
         }
         Ok(())
     }
@@ -1642,10 +1730,10 @@ impl References {
                 } else { check_mappings(latest, task, deadline, &mut changed) }
             };
             if !changed.is_empty() {
-                let snapshot = MappingSnapshot::new(changed);
+                let snapshot = MappingSnapshot::new(changed, &self.memory.budget)?;
                 self.memory.repairs.borrow_mut().push(Rc::clone(&snapshot));
                 self.memory.incomplete.set(true);
-                if repair.is_some() { snapshot.prove(task, repair, true)?; }
+                if repair.is_some() { snapshot.prove(task, repair)?; }
             }
             match checked {
                 Ok(()) => {
@@ -1659,7 +1747,7 @@ impl References {
                 Err(error) => return Err(error),
             }
             // Every old/replacement pin survives and must be native negative.
-            self.mappings.prove(task, repair, false)?;
+            self.mappings.prove(task, repair)?;
             self.prove_mapping_repairs(task, repair)?;
             if self.memory.passes.get() >= PROCESS_CLOSING_PASSES {
                 return Err(io::Error::other("process mapping closing passes exhausted"));
@@ -1668,10 +1756,10 @@ impl References {
             self.memory.recheck(deadline)?;
             task.recheck(deadline)?;
             let (pins, incomplete) = capture_mappings(task, deadline)?;
-            let snapshot = MappingSnapshot::new(pins);
+            let snapshot = MappingSnapshot::new(pins, &self.memory.budget)?;
             self.memory.repairs.borrow_mut().push(Rc::clone(&snapshot));
             self.memory.incomplete.set(incomplete);
-            snapshot.prove(task, repair, true)?;
+            snapshot.prove(task, repair)?;
         }
     }
 
@@ -1754,6 +1842,7 @@ pub(crate) enum DescriptorCaptureStage {
     BeforePin(u32, u32), Missing(u32, u32), Complete(u32), BeforeSeal(u32),
     FilesComparison(u32, u32), TaskMembership(u32), TaskValidated(u32),
     MapPinned(u32, Identity),
+    MappingRetained(u32),
 }
 #[cfg(test)]
 thread_local! {

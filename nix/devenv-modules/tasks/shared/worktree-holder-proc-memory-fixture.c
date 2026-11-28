@@ -18,6 +18,7 @@
 
 static pid_t owner;
 static const size_t stack_size = 65536;
+static void *candidate_mapping;
 
 static void fail(const char *what) { perror(what); exit(1); }
 
@@ -26,6 +27,7 @@ static void map_candidate(const char *path) {
     if (fd < 0) fail("open candidate");
     void *mapping = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0);
     if (mapping == MAP_FAILED) fail("mmap candidate");
+    candidate_mapping = mapping;
     if (close(fd)) fail("close candidate");
 }
 
@@ -42,11 +44,20 @@ static int child_ready(void *unused) {
     if (length <= 0 || (size_t)length >= sizeof(line) ||
         syscall(SYS_write, STDOUT_FILENO, line, (size_t)length) != length)
         syscall(SYS_exit, 4);
-    char byte;
-    long result;
-    do { result = syscall(SYS_read, STDIN_FILENO, &byte, 1); }
-    while (result < 0 && errno == EINTR);
-    syscall(SYS_exit, result == 0 ? 0 : 5);
+    for (;;) {
+        char byte;
+        long result;
+        do { result = syscall(SYS_read, STDIN_FILENO, &byte, 1); }
+        while (result < 0 && errno == EINTR);
+        if (result == 0) syscall(SYS_exit, 0);
+        if (result != 1 || byte != 'r') syscall(SYS_exit, 5);
+        /* Replace only our owned candidate range. A strict map seal must fail. */
+        long replacement = syscall(SYS_mmap, candidate_mapping, 4096, PROT_READ,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        if ((void *)replacement != candidate_mapping) syscall(SYS_exit, 9);
+        if (syscall(SYS_write, STDOUT_FILENO, "REMAPPED\n", 9) != 9)
+            syscall(SYS_exit, 10);
+    }
     return 5;
 }
 
@@ -66,9 +77,10 @@ int main(int argc, char **argv) {
     }
     owner = getpid();
     map_candidate(argv[2]);
-    if (!strcmp(argv[1], "threads")) {
+    if (!strcmp(argv[1], "threads") || !strcmp(argv[1], "large-threads")) {
         pid_t last = 0;
-        for (int index = 0; index < 8; ++index) {
+        int count = !strcmp(argv[1], "large-threads") ? 128 : 8;
+        for (int index = 0; index < count; ++index) {
             void *stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
             if (stack == MAP_FAILED) fail("thread stack");

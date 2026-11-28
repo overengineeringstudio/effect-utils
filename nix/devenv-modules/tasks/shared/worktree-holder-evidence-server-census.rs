@@ -220,7 +220,7 @@ pub struct Census<'a, 'nonce> {
     request: &'a protocol::Request,
     observation: protocol::Observation,
     aliases: AliasSeal,
-    object_count: Cell<usize>,
+    object_count: std::rc::Rc<Cell<usize>>,
     survey: &'a RefCell<ProcessSurvey<'nonce>>,
 }
 struct ObservedProcess {
@@ -258,7 +258,7 @@ pub struct AliasSeal {
     retained_processes: Vec<ObservedProcess>,
     retained_witnesses: Vec<ProcessWitness>,
     retained_runtime: Option<Runtime>,
-    retained_object_count: Cell<usize>,
+    retained_object_count: std::rc::Rc<Cell<usize>>,
 }
 struct LeaderFdAlias {
     leader: Process,
@@ -673,7 +673,9 @@ impl ObservedProcess {
                             Pins::Management(pins) => pins.descriptors.len(),
                         };
                         let mappings = match &references.pins {
-                            Pins::Ordinary(pins) => pins.uncharged_mapping_pin_count(),
+                            // Ordinary class pins reserve this same budget
+                            // before retention, even if task capture fails.
+                            Pins::Ordinary(_) => 0,
                             Pins::Management(pins) => pins.mappings.len(),
                         };
                         charge_objects(object_count, references.pins.root().iter().count()
@@ -830,10 +832,14 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 complete: true, status: Status::NoCurrentReference, references_complete: true,
                 references: Vec::new(), unknown_reasons: Vec::new() });
         }
+        let object_count = std::rc::Rc::new(Cell::new(0));
         let mut census = Self { runtime: None, processes: Vec::new(), self_role, request,
-            witnesses: Vec::new(), memory_classes: MemoryClasses::new(),
+            witnesses: Vec::new(),
+            memory_classes: MemoryClasses::with_budget(std::rc::Rc::clone(&object_count), OBJECT_LIMIT),
             seen: Default::default(), total_tasks: 0, reference_count: 0,
-            scope_frozen: false, aliases: AliasSeal::default(), object_count: Cell::new(0), survey,
+            scope_frozen: false, aliases: AliasSeal {
+                retained_object_count: std::rc::Rc::clone(&object_count), ..AliasSeal::default()
+            }, object_count, survey,
             observation: protocol::Observation { complete: true, process_count: 0, task_count: 0,
                 roots, receipt: Vec::new() } };
         census.reconcile_global(candidates, store_client, deadline)?;

@@ -1328,7 +1328,9 @@ fn mapping_reuse_case(initial: &str, replacement: &'static str, expect_hold: boo
     worker.borrow_mut().ack();
     let pid = worker.borrow().child.id();
     let deadline = Instant::now() + Duration::from_secs(30);
-    let process = scopes::ProcessScope::discover(pid, deadline).unwrap();
+    let charged = Rc::new(Cell::new(0usize));
+    let mut process = scopes::ProcessScope::discover(pid, deadline).unwrap();
+    process.use_memory_classes(scopes::MemoryClasses::with_budget(Rc::clone(&charged), 1048576)).unwrap();
     let index = process.tasks.iter().position(|task| task.identity.pid == pid).unwrap();
     let fired = Rc::new(Cell::new(false));
     let hook_fired = Rc::clone(&fired);
@@ -1341,13 +1343,12 @@ fn mapping_reuse_case(initial: &str, replacement: &'static str, expect_hold: boo
     })));
     let _hook = Hook;
     let seen = RefCell::new(std::collections::BTreeSet::new());
-    let charged = Cell::new(0usize);
     let mut negative = |_: &scopes::TaskScope, held: &scopes::Held,
         kind: scopes::ResourceKind, fresh: bool| {
         scopes::qualify_object(held)?;
         if matches!(kind, scopes::ResourceKind::Map) {
             seen.borrow_mut().insert(held.identity);
-            if fresh { charged.set(charged.get() + 1); }
+            assert!(!fresh, "mapping pins are reserved before repair proof callbacks");
             if held.identity == candidate { return Err(std::io::Error::other("candidate map veto")); }
         }
         Ok(())
@@ -1366,7 +1367,8 @@ fn mapping_reuse_case(initial: &str, replacement: &'static str, expect_hold: boo
             "old pin survives even though its range now points to another native object");
         assert!(seen.borrow().contains(&replacement_identity));
         assert!(charged.get() > 0, "new retained pins use cumulative native budget");
-        assert_eq!(charged.get(), references.closing_non_descriptor_pin_count());
+        assert!(charged.get() >= references.mappings.len(),
+            "initial and repair map snapshots reserve cumulative physical pins");
         let before = charged.get();
         process.recheck_resources(index, &references, deadline, Some(&mut negative)).unwrap();
         assert_eq!(charged.get(), before, "a sealed witness must not be charged again");
@@ -1399,6 +1401,7 @@ fn actual_mapping_range_reuse_cannot_hide_new_holder_positive() {
 struct MemoryFixture {
     child: std::process::Child,
     input: Option<std::process::ChildStdin>,
+    output: std::io::BufReader<std::process::ChildStdout>,
     root: std::path::PathBuf,
     parent: u32,
     member: u32,
@@ -1424,10 +1427,10 @@ impl MemoryFixture {
         let output = child.stdout.take().unwrap();
         // Install ownership before any protocol assertions can unwind. Closing
         // stdin releases clone/vfork children; their owner waits/reaps them.
-        let mut fixture = Self { child, input, root, parent: 0, member: 0,
-            generations: Vec::new(), pidfds: Vec::new() };
+        let mut fixture = Self { child, input, output: std::io::BufReader::new(output),
+            root, parent: 0, member: 0, generations: Vec::new(), pidfds: Vec::new() };
         let mut line = String::new();
-        assert_ne!(std::io::BufReader::new(output).read_line(&mut line).unwrap(), 0);
+        assert_ne!(fixture.output.read_line(&mut line).unwrap(), 0);
         let fields = line.split_whitespace().collect::<Vec<_>>();
         assert_eq!(fields.len(), 3, "{line}");
         assert_eq!(fields[0], "READY");
@@ -1437,7 +1440,7 @@ impl MemoryFixture {
         assert_ne!(fixture.parent, fixture.member);
         for pid in [fixture.parent, fixture.member] {
             let generation = process::process(pid).unwrap();
-            let pidfd = if mode == "threads" && pid == fixture.member {
+            let pidfd = if matches!(mode, "threads" | "large-threads") && pid == fixture.member {
                 linux::pin_task(pid).unwrap()
             } else { linux::pin_process(pid).unwrap() };
             assert!(process::process(pid).unwrap().same_identity(&generation));
@@ -1459,6 +1462,15 @@ impl MemoryFixture {
         assert_eq!(linux::same_memory_space(self.parent, self.member).unwrap(), expected);
         assert_eq!(linux::same_memory_space(self.member, self.parent).unwrap(), expected);
         self.seal();
+    }
+
+    fn replace_mapping(&mut self) {
+        use std::io::{BufRead, Write};
+        self.input.as_mut().unwrap().write_all(b"r").unwrap();
+        self.input.as_mut().unwrap().flush().unwrap();
+        let mut line = String::new();
+        assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
+        assert_eq!(line, "REMAPPED\n");
     }
 
     fn finish(mut self) {
@@ -1501,22 +1513,31 @@ fn memory_class_case(mode: &str, shared: bool) {
     let candidate = std::fs::metadata(fixture.root.join("candidate")).unwrap();
     let identity = (candidate.dev(), candidate.ino());
     let deadline = Instant::now() + Duration::from_secs(30);
-    let classes = scopes::MemoryClasses::new();
+    scopes::memory_class_work(true);
+    let charged = Rc::new(std::cell::Cell::new(0usize));
+    let classes = scopes::MemoryClasses::with_budget(Rc::clone(&charged), 1048576);
     let mut parent = scopes::ProcessScope::discover(fixture.parent, deadline).unwrap();
     parent.use_memory_classes(Rc::clone(&classes)).unwrap();
     let mut processes = vec![parent];
-    if mode != "threads" {
+    if !matches!(mode, "threads" | "large-threads") {
         let mut member = scopes::ProcessScope::discover(fixture.member, deadline).unwrap();
         member.use_memory_classes(classes).unwrap();
         processes.push(member);
     } else {
-        assert_eq!(processes[0].tasks.len(), 9, "all eight owned native threads must be discovered");
+        let expected = if mode == "large-threads" { 129 } else { 9 };
+        assert_eq!(processes[0].tasks.len(), expected, "all owned native threads must be discovered");
     }
+    let phases = processes.iter().map(|process| process.resource_phase(deadline).unwrap())
+        .collect::<Vec<_>>();
     let mut references = Vec::new();
     for process in &processes {
         for index in 0..process.tasks.len() {
+            let before = charged.get();
             let captured = process.collect_resources(index, deadline, None).unwrap()
                 .expect("ready owned task cannot be silently absent");
+            let delta = charged.get() - before;
+            assert_eq!(delta, if shared && !references.is_empty() { 0 } else { captured.mappings.len() },
+                "capture reserves physical mapping pins once, before classification");
             assert!(captured.mappings.iter().any(|(_, held)| held.identity == identity),
                 "every task context must retain the candidate mapping, including shared aliases");
             // This is the collector's initial-map classification surface: stable
@@ -1534,23 +1555,32 @@ fn memory_class_case(mode: &str, shared: bool) {
     }
     assert!(references.len() >= 2);
     let first = &references[0].2;
-    let first_charge = first.uncharged_mapping_pin_count();
-    assert_eq!(first_charge, first.mappings.len());
-    assert!(first_charge > 0);
     for (_, _, captured) in references.iter().skip(1) {
         assert_eq!(Rc::ptr_eq(&first.mappings, &captured.mappings), shared,
             "native mm identity alone decides physical snapshot reuse");
-        let charged = captured.uncharged_mapping_pin_count();
-        assert_eq!(charged, if shared { 0 } else { captured.mappings.len() },
-            "physical mapping pins are charged once, not once per task alias");
     }
     for (process, index, captured) in &references {
         assert!(process.task_present(*index, deadline).unwrap());
         process.recheck_resources(*index, captured, deadline, None).unwrap();
         captured.qualify_retained(deadline).unwrap();
     }
+    for process in &processes {
+        process.finish_resource_phase(references.iter()
+            .filter(|(owner, _, _)| std::ptr::eq(*owner, process))
+            .map(|(_, index, captured)| (*index, captured)), deadline, None).unwrap();
+    }
+    if mode == "large-threads" {
+        let count = references.len();
+        let (members, comparisons) = scopes::memory_class_work(false);
+        assert!(members > 0 && comparisons > 0, "count actual native memory-class work");
+        assert!(members <= 80 * count,
+            "native membership work must be linear: tasks={count}, validations={members}");
+        assert!(comparisons <= 30 * count,
+            "native KCMP_VM work must be linear: tasks={count}, comparisons={comparisons}");
+    }
     fixture.seal();
     drop(references);
+    drop(phases);
     drop(processes);
     fixture.finish();
 }
@@ -1567,4 +1597,59 @@ fn actual_memory_classes_share_clone_vfork_but_not_fork_or_exec() {
 #[ignore = "isolated host-root Linux: KCMP_VM/KCMP_FILES, pidfs, pidfd_getfd, map_files; 60s/512M/2048 tasks/NOFILE 524288; serial"]
 fn actual_memory_class_threads_capture_once_keep_every_candidate_context() {
     memory_class_case("threads", true);
+}
+
+#[test]
+#[ignore = "isolated host-root Linux: KCMP_VM/KCMP_FILES, pidfs, pidfd_getfd, map_files; 60s/512M/2048 tasks/NOFILE 524288; serial"]
+fn actual_large_memory_class_native_membership_work_is_linear() {
+    memory_class_case("large-threads", true);
+}
+
+#[test]
+#[ignore = "isolated host-root Linux: KCMP_VM/KCMP_FILES, pidfs, pidfd_getfd, map_files; 60s/512M/2048 tasks/NOFILE 524288; serial"]
+fn actual_failed_mapping_capture_keeps_transaction_budget_reserved() {
+    use std::{cell::{Cell, RefCell}, rc::Rc, time::{Duration, Instant}};
+    struct Hook;
+    impl Drop for Hook {
+        fn drop(&mut self) { scopes::descriptor_capture_hook(None); }
+    }
+    let fixture = Rc::new(RefCell::new(MemoryFixture::start("clone")));
+    let other = MemoryFixture::start("fork");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let charged = Rc::new(Cell::new(0usize));
+    let pid = fixture.borrow().parent;
+    let mut process = scopes::ProcessScope::discover(pid, deadline).unwrap();
+    process.use_memory_classes(scopes::MemoryClasses::with_budget(Rc::clone(&charged), 1048576)).unwrap();
+    let index = process.tasks.iter().position(|task| task.identity.pid == pid).unwrap();
+    let fired = Rc::new(Cell::new(false));
+    let hook_fired = Rc::clone(&fired);
+    let hook_fixture = Rc::clone(&fixture);
+    let hook_charged = Rc::clone(&charged);
+    scopes::descriptor_capture_hook(Some(Box::new(move |stage| {
+        if matches!(stage, scopes::DescriptorCaptureStage::MappingRetained(tid) if tid == pid)
+            && !hook_fired.replace(true) {
+            assert!(hook_charged.get() > 0, "reserve map pins before publishing retained snapshot");
+            hook_fixture.borrow_mut().replace_mapping();
+        }
+    })));
+    let hook = Hook;
+    assert!(process.collect_resources(index, deadline, None).is_err(),
+        "strict capture must reject actual candidate-range replacement after initial retention");
+    assert!(fired.get());
+    let retained_charge = charged.get();
+    assert!(retained_charge > 0, "failed References construction cannot refund retained native pins");
+    drop(hook);
+    let mut independent = scopes::ProcessScope::discover(other.parent, deadline).unwrap();
+    independent.use_memory_classes(scopes::MemoryClasses::with_budget(
+        Rc::clone(&charged), retained_charge)).unwrap();
+    let index = independent.tasks.iter().position(|task| task.identity.pid == other.parent).unwrap();
+    assert!(independent.collect_resources(index, deadline, None).is_err(),
+        "independent mm cannot retain another map pin past the same transaction budget");
+    assert_eq!(charged.get(), retained_charge, "budget rejection must not over-reserve");
+    fixture.borrow().seal();
+    other.seal();
+    drop(independent);
+    drop(process);
+    Rc::try_unwrap(fixture).ok().unwrap().into_inner().finish();
+    other.finish();
 }

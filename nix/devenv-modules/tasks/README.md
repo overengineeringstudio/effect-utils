@@ -164,13 +164,14 @@ store-inode membership wins before this exclusion. Detached/unlisted tmpfs
 objects, detached directories and tmpfs mounted inside a candidate stay
 protective; matching only the candidate root's device is insufficient.
 
-A separate mounted-tmpfs proof may qualify an unlinked regular FD or mapping
-only through its actual listed, pinned native mount root: device, filesystem
-and mount identity must match, the complete conservative scope ledger must be
-disjoint, and retained namespace/mount coordinates must close again. Later
-ledger expansion vetoes an earlier negative. This is not a generic deleted-file,
-FIFO, device-inequality or detached-mount exemption; exact store positives and
-overlay/FUSE protection still precede it.
+A separate listed-native-mount proof may qualify an unlinked regular FD or
+mapping only through its actual pinned mount root. Both objects must meet the
+existing native-filesystem allowlist, device/filesystem/mount identity must
+match, the complete conservative scope ledger must be disjoint, and retained
+namespace/mount coordinates must close again. Later ledger expansion vetoes an
+earlier negative. This is not a generic deleted-file, FIFO, device-inequality or
+detached-mount exemption; exact store positives and overlay/FUSE protection
+still precede it. The EROFS block-device requirement remains unchanged.
 
 Text mount roots share the native `NamespaceRoot` type. Valid nsfs namespace
 object names are not pathnames and cannot produce backing coordinates; actual
