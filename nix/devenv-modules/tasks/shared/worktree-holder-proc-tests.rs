@@ -1225,3 +1225,169 @@ fn actual_task_born_during_discovery_is_captured_with_its_private_candidate() {
 fn actual_exit_during_discovery_has_generation_bound_native_witness() {
     missing_fd_case(MissingFdCase::ExitDuringDiscovery);
 }
+
+/// A real address-range replacement, not a synthetic directory/name fixture.
+#[test]
+#[ignore = "owned helper for isolated root mapping regressions"]
+fn actual_mapping_reuse_worker() {
+    use std::io::{BufRead, Write};
+    use std::os::fd::AsRawFd;
+    let Some(root) = std::env::var_os("HOLDER_MAPPING_ROOT") else { return; };
+    let root = std::path::PathBuf::from(root);
+    unsafe extern "C" {
+        fn mmap(address: *mut std::ffi::c_void, length: usize, protection: i32,
+            flags: i32, fd: i32, offset: i64) -> *mut std::ffi::c_void;
+        fn munmap(address: *mut std::ffi::c_void, length: usize) -> i32;
+    }
+    struct Mapping(*mut std::ffi::c_void);
+    impl Drop for Mapping {
+        fn drop(&mut self) {
+            // SAFETY: the owned helper exclusively owns this page.
+            assert_eq!(unsafe { munmap(self.0, 4096) }, 0);
+        }
+    }
+    let initial = std::env::var("HOLDER_MAPPING_INITIAL").unwrap();
+    let file = std::fs::File::open(root.join(initial)).unwrap();
+    // SAFETY: file-backed private read-only mapping; no dereference.
+    let address = unsafe { mmap(std::ptr::null_mut(), 4096, 1, 2, file.as_raw_fd(), 0) };
+    assert_ne!(address as isize, -1);
+    let mapping = Mapping(address);
+    drop(file);
+    println!("MAPPING-ACK");
+    std::io::stdout().flush().unwrap();
+    for command in std::io::stdin().lock().lines() {
+        let file = std::fs::File::open(root.join(command.unwrap())).unwrap();
+        // SAFETY: MAP_FIXED replaces ONLY this helper's exclusively owned
+        // mapping, at the identical range. The RAII guard keeps ownership.
+        let replacement = unsafe { mmap(mapping.0, 4096, 1, 2 | 0x10, file.as_raw_fd(), 0) };
+        assert_eq!(replacement, mapping.0);
+        drop(file);
+        println!("MAPPING-ACK");
+        std::io::stdout().flush().unwrap();
+    }
+}
+
+fn mapping_reuse_case(initial: &str, replacement: &'static str, expect_hold: bool) {
+    use std::io::{BufRead, Write};
+    use std::os::unix::fs::MetadataExt;
+    use std::{cell::{Cell, RefCell}, rc::Rc};
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::time::{Duration, Instant};
+    struct Root(std::path::PathBuf);
+    impl Drop for Root {
+        fn drop(&mut self) {
+            for name in ["outside", "replacement", "candidate"] {
+                let _ = std::fs::remove_file(self.0.join(name));
+            }
+            let _ = std::fs::remove_dir(&self.0);
+        }
+    }
+    struct Worker { child: Child, input: Option<ChildStdin>, output: std::io::BufReader<ChildStdout> }
+    impl Worker {
+        fn ack(&mut self) {
+            loop {
+                let mut line = String::new();
+                assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
+                if line.trim() == "MAPPING-ACK" { break; }
+            }
+        }
+        fn replace(&mut self, name: &str) {
+            writeln!(self.input.as_mut().unwrap(), "{name}").unwrap();
+            self.input.as_mut().unwrap().flush().unwrap();
+            self.ack();
+        }
+    }
+    impl Drop for Worker {
+        fn drop(&mut self) { self.input.take(); let _ = self.child.wait(); }
+    }
+    struct Hook;
+    impl Drop for Hook {
+        fn drop(&mut self) { scopes::descriptor_capture_hook(None); }
+    }
+    let root = Root(std::env::temp_dir().join(format!("holder-mapping-{}-{}",
+        std::process::id(), linux::boot_time_ns().unwrap())));
+    std::fs::create_dir(&root.0).unwrap();
+    for name in ["outside", "replacement", "candidate"] {
+        std::fs::write(root.0.join(name), [0u8; 4096]).unwrap();
+    }
+    let identity = |name| {
+        let metadata = std::fs::metadata(root.0.join(name)).unwrap();
+        (metadata.dev(), metadata.ino())
+    };
+    let old = identity(initial);
+    let candidate = identity("candidate");
+    let replacement_identity = identity(replacement);
+    assert_ne!(old, replacement_identity);
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "tests::actual_mapping_reuse_worker", "--nocapture", "--test-threads=1"])
+        .env("HOLDER_MAPPING_ROOT", &root.0).env("HOLDER_MAPPING_INITIAL", initial)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let input = child.stdin.take();
+    let output = std::io::BufReader::new(child.stdout.take().unwrap());
+    let worker = Rc::new(RefCell::new(Worker { child, input, output }));
+    worker.borrow_mut().ack();
+    let pid = worker.borrow().child.id();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let process = scopes::ProcessScope::discover(pid, deadline).unwrap();
+    let index = process.tasks.iter().position(|task| task.identity.pid == pid).unwrap();
+    let fired = Rc::new(Cell::new(false));
+    let hook_fired = Rc::clone(&fired);
+    let hook_worker = Rc::clone(&worker);
+    scopes::descriptor_capture_hook(Some(Box::new(move |stage| {
+        if matches!(stage, scopes::DescriptorCaptureStage::MapPinned(tid, identity)
+            if tid == pid && identity == old) && !hook_fired.replace(true) {
+            hook_worker.borrow_mut().replace(replacement);
+        }
+    })));
+    let _hook = Hook;
+    let seen = RefCell::new(std::collections::BTreeSet::new());
+    let charged = Cell::new(0usize);
+    let mut negative = |_: &scopes::TaskScope, held: &scopes::Held,
+        kind: scopes::ResourceKind, fresh: bool| {
+        scopes::qualify_object(held)?;
+        if matches!(kind, scopes::ResourceKind::Map) {
+            seen.borrow_mut().insert(held.identity);
+            if fresh { charged.set(charged.get() + 1); }
+            if held.identity == candidate { return Err(std::io::Error::other("candidate map veto")); }
+        }
+        Ok(())
+    };
+    let captured = process.collect_resources(index, deadline, Some(&mut negative));
+    assert!(fired.get(), "actual old object must be pinned before native range replacement");
+    if !expect_hold || initial == "candidate" {
+        assert!(seen.borrow().contains(&old), "old pinned mapping must be proved before recapture");
+    }
+    if expect_hold {
+        assert!(captured.is_err(), "old or newly captured holder-positive must never become negative");
+        assert!(seen.borrow().contains(&candidate), "the native mapped candidate must cause the veto");
+    } else {
+        let references = captured.unwrap().unwrap();
+        assert!(references.mappings.iter().any(|(_, held)| held.identity == old),
+            "old pin survives even though its range now points to another native object");
+        assert!(seen.borrow().contains(&replacement_identity));
+        assert!(charged.get() > 0, "new retained pins use cumulative native budget");
+        assert_eq!(charged.get(), references.closing_non_descriptor_pin_count());
+        let before = charged.get();
+        process.recheck_resources(index, &references, deadline, Some(&mut negative)).unwrap();
+        assert_eq!(charged.get(), before, "a sealed witness must not be charged again");
+        references.qualify_retained(deadline).unwrap();
+    }
+}
+
+#[test]
+#[ignore = "requires isolated Linux root with native map_files visibility"]
+fn actual_same_mapping_range_reuse_closes_and_retains_both_objects() {
+    mapping_reuse_case("outside", "replacement", false);
+}
+
+#[test]
+#[ignore = "requires isolated Linux root with native map_files visibility"]
+fn actual_replaced_mapping_keeps_old_holder_positive() {
+    mapping_reuse_case("candidate", "replacement", true);
+}
+
+#[test]
+#[ignore = "requires isolated Linux root with native map_files visibility"]
+fn actual_mapping_range_reuse_cannot_hide_new_holder_positive() {
+    mapping_reuse_case("outside", "candidate", true);
+}

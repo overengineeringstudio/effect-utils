@@ -191,6 +191,12 @@ documents imprecise active queue counters, enumerates only the registered file
 table and exposes poll opcodes without file identity. Its trylock may omit ring
 details entirely; this is not complete, independently counted in-flight-file
 coverage with a closing seal. No fdinfo text-path or zero-counter waiver exists.
+Empty queues, empty registration tables and absence of io-wq workers also do
+not exclude already-consumed linked requests. An asynchronous READ can retain
+a linked OPENAT until completion after both SQEs have left the submission
+queue. The candidate descriptor does not exist yet for the FD census to find.
+Closed-descriptor proofs cover already-opened transient inode references, not
+such future path resolution; this class therefore remains protective UNKNOWN.
 The proc builder installs its compiled runner at
 `libexec/worktree-holder-proc-tests`; it does not execute ignored tests.
 The real `tests::actual_loaded_btf_is_nonpath` fixture loads BTF without a
@@ -317,6 +323,21 @@ across four group boundaries, independent of the logical TID count. Every actual
 task still receives native inode qualification and generation/credential/namespace
 checks. These are deterministic work counts, not timing assertions or higher caps.
 
+Ordinary mapping captures preserve duplicate map_files names and every pinned
+object as observations, not as a stable VMA snapshot. A changed or reused range
+requires a fresh native-negative mapping capture with before/after membership,
+inode/mount and task-generation seals. At most three recaptures are shared by
+the retained process across all tasks and phases. Old and replacement pins
+survive, and every newly retained object receives a cumulative budget charge;
+positive, UNKNOWN, permission and unsupported results cannot be repaired away.
+The ignored real MAP_FIXED fixtures cover native-negative replacement, an old
+candidate that remains protective after replacement, and a newly mapped candidate.
+
+Native backing-location failures retain fixed bounded phase labels and numeric
+errno only, never foreign paths or underlying display text. Missing mounts,
+partial roots, identity/seal differences, deadlines and failed coordinate
+reopens remain errors; these diagnostics do not relax backing proofs.
+
 A process failure does not terminate the survey of other processes. Unproven or
 unvisited processes and any failed global process-set/root/final seal keep the
 entire result UNKNOWN; no partial negative authorizes removal. Private bounded
@@ -419,6 +440,17 @@ resource pins, and closure rechecks belong to the proc library; root membership,
 original collector EX-FLOCK authentication, mounted-source vetoes, and managed
 runtime policy remain in the server assembly. The sole source-authenticated
 bootstrap role still classifies its actual root/cwd/exe/stdio and mappings.
+
+A non-null managed policy must explicitly provide
+`daemon = { launcher = "/nix/store/..."; executable = "/nix/store/..."; }`.
+The policy digest includes both immutable paths. Systemd ExecStart must name
+the declared launcher, while the actual held daemon executable must match the
+separately declared executable inode and mount. This supports a Nix ELF wrapper
+without treating arbitrary systemd metadata or the observed executable as
+enrollment. Both root-owned, non-writable native executable paths are retained
+and rechecked through closure; all daemon namespace, cgroup, listener and
+peer-credential checks remain mandatory. A mismatched pair yields incomplete
+UNKNOWN, never negative holder evidence.
 
 `HOLDER_EVIDENCE_PRODUCER_ID` is the final executable package's output placeholder,
 not any linked library's identity. Peer executable authentication remains bound

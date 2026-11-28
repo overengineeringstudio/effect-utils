@@ -4,6 +4,13 @@
 //! Five unpublished pair-repair passes belong to a process resource phase.
 //! Missing-before-pin or pair exhaustion invokes three bounded process-closing
 //! passes; every old pin remains qualified through final closure.
+//! map_files directory iteration is not a VMA snapshot. Repeated ranges,
+//! disappeared entries and changed native objects require a fresh pinned
+//! mapping set with a before/after membership and per-object identity seal.
+//! At most three mapping recaptures are shared by all tasks of this retained
+//! process (never reset by a resource phase). All old/new pins survive, and
+//! every repair requires native-negative proof with cumulative fresh charges.
+//! Permission/unsupported errors, positives, UNKNOWN and exhausted churn HOLD.
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::io;
@@ -258,6 +265,7 @@ pub struct ProcessScope {
     resource_phase_active: Cell<bool>,
     closing_passes: Cell<usize>,
     fd_repair_passes: Cell<usize>,
+    mapping_passes: Rc<Cell<usize>>,
     membership_passes: usize,
 }
 
@@ -278,6 +286,9 @@ pub struct References {
     pub exe: Option<Held>,
     pub descriptors: Rc<DescriptorSnapshot>,
     pub mappings: Vec<(String, Held)>,
+    mapping_repairs: RefCell<Vec<Vec<(String, Held)>>>,
+    mapping_incomplete: Cell<bool>,
+    mapping_passes: Rc<Cell<usize>>,
     table: Rc<DescriptorTable>,
     /// Full-process follow-up pins remain alive with the selected snapshot.
     closing_witness: RefCell<Vec<(usize, References)>>,
@@ -428,7 +439,7 @@ pub fn numbers(path: impl AsRef<Path>, deadline: Instant) -> io::Result<Vec<u32>
     Ok(values)
 }
 
-pub fn mapping_names(scope: &File, deadline: Instant) -> io::Result<Vec<String>> {
+fn mapping_observations(scope: &File, deadline: Instant) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(format!("{}/map_files", scope_path(scope)))? {
         deadline_check(deadline)?;
@@ -448,10 +459,87 @@ pub fn mapping_names(scope: &File, deadline: Instant) -> io::Result<Vec<String>>
         names.push(name);
     }
     names.sort_unstable();
+    // proc map_files readdir resumes by VMA position, not by stable name.
+    // A split/unmap/reuse between getdents calls may repeat an address range.
+    // Preserve observations; only a later native closing seal may repair them.
+    Ok(names)
+}
+
+pub fn mapping_names(scope: &File, deadline: Instant) -> io::Result<Vec<String>> {
+    let names = mapping_observations(scope, deadline)?;
     if names.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(io::Error::other("duplicate mapping range"));
     }
     Ok(names)
+}
+
+fn capture_mappings(task: &TaskScope, deadline: Instant)
+    -> io::Result<(Vec<(String, Held)>, bool)> {
+    let names = mapping_observations(&task.mapping_scope, deadline)?;
+    let mut incomplete = names.windows(2).any(|pair| pair[0] == pair[1]);
+    let mut pins = Vec::with_capacity(names.len());
+    let base = scope_path(&task.mapping_scope);
+    for name in names {
+        let held = match Held::pin(format!("{base}/map_files/{name}"), deadline) {
+            Ok(held) => held,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                incomplete = true;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        if !held.file.metadata()?.is_file() || linux::filesystem_type(&held.file)? == 0x09041934 {
+            return Err(io::Error::other("unqualified mapped kernel object"));
+        }
+        #[cfg(test)]
+        let identity = held.identity;
+        pins.push((name, held));
+        #[cfg(test)]
+        descriptor_capture_step(DescriptorCaptureStage::MapPinned(task.identity.pid, identity));
+    }
+    Ok((pins, incomplete))
+}
+
+fn check_mappings(pins: &[(String, Held)], task: &TaskScope, deadline: Instant,
+    changed: &mut Vec<(String, Held)>) -> io::Result<()> {
+    let names = mapping_observations(&task.mapping_scope, deadline)?;
+    if names.windows(2).any(|pair| pair[0] == pair[1])
+        || !names.iter().map(String::as_str).eq(pins.iter().map(|(name, _)| name.as_str()))
+    {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "task mapping membership changed"));
+    }
+    let base = scope_path(&task.mapping_scope);
+    for (name, held) in pins {
+        let actual = Held::pin(format!("{base}/map_files/{name}"), deadline)?;
+        if actual.identity != held.identity || actual.mount != held.mount
+            || actual.directory != held.directory {
+            // A closing read can itself pin a new holder. Retain and prove
+            // that object before recapture, even if it vanishes immediately.
+            changed.push((name.clone(), actual));
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "process mapping object changed"));
+        }
+        if objects::identity(&held.file)? != held.identity
+            || objects::mount_id(&held.file)? != held.mount {
+            return Err(io::Error::other("retained mapping identity changed"));
+        }
+    }
+    if mapping_observations(&task.mapping_scope, deadline)? != names {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "task mappings changed during closing seal"));
+    }
+    task.recheck(deadline)
+}
+
+fn prove_mappings(pins: &[(String, Held)], task: &TaskScope,
+    repair: &mut Option<&mut NativeNegativeProof<'_>>, fresh: bool) -> io::Result<()> {
+    let proof = repair.as_mut().ok_or_else(|| io::Error::other("missing native mapping proof"))?;
+    for (_, held) in pins {
+        if !held.file.metadata()?.is_file() || linux::filesystem_type(&held.file)? == 0x09041934 {
+            return Err(io::Error::other("unqualified mapped kernel object"));
+        }
+        qualify_object(held)?;
+        (**proof)(task, held, ResourceKind::Map, fresh).map_err(descriptor_proof_error)?;
+    }
+    Ok(())
 }
 
 impl Held {
@@ -575,7 +663,8 @@ impl ProcessScope {
         let mut captured = Self { identity, pidfd, scope, tasks,
             file_classes: Vec::new(), task_file_class: Vec::new(),
             resource_epoch: Cell::new(0), resource_phase_active: Cell::new(false),
-            closing_passes: Cell::new(0), fd_repair_passes: Cell::new(0), membership_passes: 0 };
+            closing_passes: Cell::new(0), fd_repair_passes: Cell::new(0), membership_passes: 0,
+            mapping_passes: Rc::new(Cell::new(0)) };
         captured.close_discovery_membership(deadline)?;
         captured.file_classes.clear();
         captured.task_file_class.clear();
@@ -931,7 +1020,8 @@ impl ProcessScope {
                 let prior = if class.collected_epoch.get() == self.resource_epoch.get() {
                     class.table.borrow().clone()
                 } else { None };
-                let references = References::collect(task, all_terminal, deadline, &mut repair, prior)?;
+                let references = References::collect(task, all_terminal, deadline, &mut repair, prior,
+                    Rc::clone(&self.mapping_passes))?;
                 *class.table.borrow_mut() = Some(Rc::clone(&references.table));
                 class.collected_epoch.set(self.resource_epoch.get());
                 if references.table.missing.get() {
@@ -1028,7 +1118,8 @@ impl ProcessScope {
             for (index, task) in self.tasks.iter().enumerate() {
                 if !self.task_present(index, deadline)? { continue; }
                 let class = self.task_file_class[index];
-                let snapshot = References::collect(task, all_terminal, deadline, repair, tables[class].clone())?;
+                let snapshot = References::collect(task, all_terminal, deadline, repair, tables[class].clone(),
+                    Rc::clone(&self.mapping_passes))?;
                 tables[class] = Some(Rc::clone(&snapshot.table));
                 snapshot.prove_resources(task, repair, true)?;
                 incomplete |= snapshot.table.missing.get();
@@ -1146,10 +1237,9 @@ impl DescriptorTable {
 
 impl References {
     fn collect(task: &TaskScope, all_terminal: bool, deadline: Instant,
-        repair: &mut Option<&mut NativeNegativeProof<'_>>,
-        prior: Option<Rc<DescriptorTable>>) -> io::Result<Self> {
+        _repair: &mut Option<&mut NativeNegativeProof<'_>>,
+        prior: Option<Rc<DescriptorTable>>, mapping_passes: Rc<Cell<usize>>) -> io::Result<Self> {
         let base = scope_path(&task.scope);
-        let mapping_base = scope_path(&task.mapping_scope);
         let no_mm = no_mm_role(task, all_terminal, deadline)?;
         let root = pin_optional(format!("{base}/root"), no_mm, deadline)?;
         let cwd = pin_optional(format!("{base}/cwd"), no_mm, deadline)?;
@@ -1159,30 +1249,15 @@ impl References {
         { return Err(io::Error::other("invalid task directory capability")); }
         let table = match prior { Some(table) => table, None => DescriptorTable::capture(task, deadline)? };
         let descriptors = Rc::clone(&table.initial);
-        let mut mappings = Vec::new();
-        let mapped: io::Result<()> = (|| {
-            for name in mapping_names(&task.mapping_scope, deadline)? {
-                let held = Held::pin(format!("{mapping_base}/map_files/{name}"), deadline)?;
-                if !held.file.metadata()?.is_file() || linux::filesystem_type(&held.file)? == 0x09041934 {
-                    return Err(io::Error::other("unqualified mapped kernel object"));
-                }
-                mappings.push((name, held));
-            }
-            Ok(())
-        })();
-        if let Err(error) = mapped {
-            if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Interrupted) {
-                if repair.is_some() { table.prove(task, repair, false)?; }
-            }
-            // An incomplete FD capture may not escape through a mapping retry.
-            return Err(if table.missing.get() { descriptor_proof_error(error) } else { error });
-        }
+        let (mappings, mapping_incomplete) = capture_mappings(task, deadline)
+            .map_err(descriptor_proof_error)?;
         if no_mm && (exe.is_some() || !descriptors.is_empty() || table.missing.get() || !mappings.is_empty()) {
             return Err(io::Error::other("resource-empty task gained user resources"));
         }
         for held in root.iter().chain(cwd.iter()).chain(exe.iter()) { qualify_object(held)?; }
         Ok(Self { root, cwd, exe, descriptors, mappings, no_mm, table,
-            closing_witness: RefCell::new(Vec::new()) })
+            mapping_repairs: RefCell::new(Vec::new()), mapping_incomplete: Cell::new(mapping_incomplete),
+            mapping_passes, closing_witness: RefCell::new(Vec::new()) })
     }
 
     fn recheck_task(&self, task: &TaskScope, all_terminal: bool, deadline: Instant,
@@ -1190,7 +1265,6 @@ impl References {
         let checked: io::Result<()> = (|| {
         task.recheck(deadline)?;
         let base = scope_path(&task.scope);
-        let mapping_base = scope_path(&task.mapping_scope);
         if no_mm_role(task, all_terminal, deadline)? != self.no_mm {
             return Err(io::Error::other("task mm resource role changed"));
         }
@@ -1203,14 +1277,11 @@ impl References {
             }
         }
         self.recheck_descriptors(task, deadline, repair, epoch, budget)?;
-        let names = mapping_names(&task.mapping_scope, deadline)?;
-        if !names.iter().map(String::as_str).eq(self.mappings.iter().map(|(name, _)| name.as_str())) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "task mapping membership changed"));
+        // Mapping failures cannot escape into whole-task recapture.
+        self.recheck_mappings(task, deadline, repair).map_err(descriptor_proof_error)?;
+        if no_mm_role(task, all_terminal, deadline)? != self.no_mm {
+            return Err(io::Error::other("task resources changed during recheck"));
         }
-        for (name, held) in &self.mappings { held.recheck(format!("{mapping_base}/map_files/{name}"), deadline)?; }
-        if mapping_names(&task.mapping_scope, deadline)? != names
-            || no_mm_role(task, all_terminal, deadline)? != self.no_mm
-        { return Err(io::Error::new(io::ErrorKind::Interrupted, "task resources changed during recheck")); }
         task.recheck(deadline)
         })();
         if let Err(error) = &checked {
@@ -1231,6 +1302,7 @@ impl References {
             qualify_object(held)?;
             (**proof)(task, held, kind, fresh).map_err(descriptor_proof_error)?;
         }
+        self.prove_mapping_repairs(task, repair)?;
         self.table.prove(task, repair, fresh)?;
         Ok(())
     }
@@ -1260,6 +1332,12 @@ impl References {
             deadline_check(deadline)?;
             qualify_object(held)?;
         }
+        for snapshot in self.mapping_repairs.borrow().iter() {
+            for (_, held) in snapshot {
+                deadline_check(deadline)?;
+                qualify_object(held)?;
+            }
+        }
         for snapshot in std::iter::once(&self.table.initial).chain(self.table.repairs.borrow().iter()) {
             for (_, held) in snapshot.iter() {
                 deadline_check(deadline)?;
@@ -1286,14 +1364,66 @@ impl References {
     }
 
     pub fn closing_non_descriptor_pin_count(&self) -> usize {
-        self.closing_witness.borrow().iter().map(|(_, snapshot)|
-            snapshot.root.iter().count() + snapshot.cwd.iter().count()
-                + snapshot.exe.iter().count() + snapshot.mappings.len()
-                + snapshot.closing_non_descriptor_pin_count()).sum()
+        self.mapping_repairs.borrow().iter().map(Vec::len).sum::<usize>()
+            + self.closing_witness.borrow().iter().map(|(_, snapshot)|
+                snapshot.root.iter().count() + snapshot.cwd.iter().count()
+                    + snapshot.exe.iter().count() + snapshot.mappings.len()
+                    + snapshot.closing_non_descriptor_pin_count()).sum::<usize>()
     }
 
     pub fn current_descriptor_count(&self) -> usize {
         self.table.latest().len()
+    }
+
+    fn prove_mapping_repairs(&self, task: &TaskScope,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        for snapshot in self.mapping_repairs.borrow().iter() {
+            prove_mappings(snapshot, task, repair, false)?;
+        }
+        Ok(())
+    }
+
+    fn recheck_mappings(&self, task: &TaskScope, deadline: Instant,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        loop {
+            let mut changed = Vec::new();
+            let checked = {
+                let snapshots = self.mapping_repairs.borrow();
+                let latest = snapshots.last().unwrap_or(&self.mappings);
+                if self.mapping_incomplete.get() {
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "incomplete mapping capture"))
+                } else { check_mappings(latest, task, deadline, &mut changed) }
+            };
+            if !changed.is_empty() {
+                self.mapping_repairs.borrow_mut().push(changed);
+                self.mapping_incomplete.set(true);
+                if repair.is_some() {
+                    let snapshots = self.mapping_repairs.borrow();
+                    prove_mappings(snapshots.last().unwrap(), task, repair, true)?;
+                }
+            }
+            match checked {
+                Ok(()) => return self.prove_mapping_repairs(task, repair),
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Interrupted)
+                    && repair.is_some() => (),
+                Err(error) => return Err(error),
+            }
+            // Same-range/different-object observations remain separate pins.
+            // A positive or UNKNOWN in ANY old snapshot prevents repair.
+            prove_mappings(&self.mappings, task, repair, false)?;
+            self.prove_mapping_repairs(task, repair)?;
+            if self.mapping_passes.get() >= PROCESS_CLOSING_PASSES {
+                return Err(io::Error::other("process mapping closing passes exhausted"));
+            }
+            self.mapping_passes.set(self.mapping_passes.get() + 1);
+            task.recheck(deadline)?;
+            let (pins, incomplete) = capture_mappings(task, deadline)?;
+            self.mapping_repairs.borrow_mut().push(pins);
+            self.mapping_incomplete.set(incomplete);
+            // Charge each new retained pin exactly once, before proceeding.
+            let snapshots = self.mapping_repairs.borrow();
+            prove_mappings(snapshots.last().unwrap(), task, repair, true)?;
+        }
     }
 
     fn recheck_descriptors(&self, task: &TaskScope, deadline: Instant,
@@ -1374,6 +1504,7 @@ mod descriptor_failure_tests {
 pub(crate) enum DescriptorCaptureStage {
     BeforePin(u32, u32), Missing(u32, u32), Complete(u32), BeforeSeal(u32),
     FilesComparison(u32, u32), TaskMembership(u32), TaskValidated(u32),
+    MapPinned(u32, Identity),
 }
 #[cfg(test)]
 thread_local! {

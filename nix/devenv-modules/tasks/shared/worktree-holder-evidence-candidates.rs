@@ -978,8 +978,20 @@ mod tests {
             deadline()).unwrap() else { panic!("linked candidate lost") };
         assert_eq!(matches.len(), 1);
         assert_eq!(matches[0].relative_path, "payload");
+        let view = mounts::NativeView::capture(&task, deadline()).unwrap();
+        let location = view.location(&file, deadline()).unwrap();
+        assert_eq!(location.device, file.metadata().unwrap().dev());
+        let expired = view.location(&file, Instant::now()).err().expect("expired native location");
+        assert_eq!(expired.to_string(),
+            "native mount backing unobservable or changed: phase=deadline");
         std::fs::remove_file(path).unwrap();
         assert_eq!(file.metadata().unwrap().nlink(), 0);
+        // Exercise the actual native reopen failure, not a fabricated phase.
+        // Neither this foreign path nor underlying error text is diagnostic data.
+        let error = view.location(&file, deadline()).err().expect("unlinked native location");
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(error.to_string(),
+            "native mount backing unobservable or changed: phase=no-reopenable-coordinate first=held-spelling-reopen errno=Some(2)");
         assert!(set.matches(&file, &task, ReferenceKind::Fd, deadline()).is_err());
         assert!(set.witness.borrow().is_none());
     }
@@ -1232,8 +1244,10 @@ mod tests {
         let inside = objects::pin_magic(format!("/proc/{tid}/fd/{inside_fd}")).unwrap();
         let exe = objects::pin_magic(format!("/proc/{tid}/fd/{exe_fd}")).unwrap();
         let view = mounts::NativeView::capture(&task, deadline()).unwrap();
-        assert!(view.location(&inside, deadline()).is_err(),
-            "the retained original mount must not be listed in the cloned task namespace");
+        let error = view.location(&inside, deadline()).err()
+            .expect("retained original mount must not be listed in cloned task namespace");
+        assert_eq!(error.to_string(),
+            "native mount backing unobservable or changed: phase=held-mount-not-listed");
         for (file, kind, expected) in [(&inside, ReferenceKind::Fd, 1), (&exe, ReferenceKind::Exe, 0)] {
             let MatchOutcome::Native(matches) = set.matches(file, &task, kind, deadline()).unwrap()
                 else { panic!("retained native mount requested proxy") };

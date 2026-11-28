@@ -287,33 +287,40 @@ impl NativeView {
     use std::io;
     use std::os::fd::AsRawFd;
     use super::{linux, objects};
-    let unknown = |_stage: &'static str| {
+    // Fixed phase labels only: never expose a foreign pathname or an underlying
+    // error's Display text. These errors remain failures in production too.
+    let unknown = |stage: &'static str| {
         #[cfg(holder_owned_vm_class_diagnostics)]
-        eprintln!("worktree-holder-native-location-owned-vm reason={_stage}");
-        io::Error::other("native mount backing unobservable or changed")
+        eprintln!("worktree-holder-native-location-owned-vm reason={stage}");
+        io::Error::other(format!("native mount backing unobservable or changed: phase={stage}"))
     };
     if !self.full_root { return Err(unknown("partial-task-root")); }
-    if std::time::Instant::now() >= deadline || !objects::native_filesystem(file)? {
-        return Err(unknown("deadline-or-nonnative-filesystem"));
+    if std::time::Instant::now() >= deadline { return Err(unknown("deadline")); }
+    if !objects::native_filesystem(file)? {
+        return Err(unknown("nonnative-filesystem"));
     }
     let held_mount = objects::mount_id(file)?;
     let mount = self.namespace.records().get(&held_mount).ok_or_else(|| unknown("held-mount-not-listed"))?;
     let root = mount.root.path()?;
-    if !canonical(root) || !canonical(&mount.point) {
-        return Err(unknown("noncanonical-mount-coordinate"));
-    }
+    if !canonical(root) { return Err(unknown("noncanonical-mount-root")); }
+    if !canonical(&mount.point) { return Err(unknown("noncanonical-mount-point")); }
     let task_root = &self.root;
     let point_relative = mount.point.strip_prefix("/").map_err(|_| unknown("mount-point-relative"))?;
     let point = objects::pin_beneath(task_root,
         if point_relative.as_os_str().is_empty() { std::ffi::OsStr::new(".") }
         else { point_relative.as_os_str() })?;
     let held_identity = objects::identity(file)?;
-    if objects::mount_id(&point)? != held_mount
-        || objects::identity(&point)?.0 != held_identity.0
-        || device_pair(held_identity.0) != (mount.device_major, mount.device_minor)
-        || linux::filesystem_type(&point)? != linux::filesystem_type(file)?
-    {
-        return Err(unknown("mount-point-identity"));
+    if objects::mount_id(&point)? != held_mount {
+        return Err(unknown("mount-point-mount-id"));
+    }
+    if objects::identity(&point)?.0 != held_identity.0 {
+        return Err(unknown("mount-point-device"));
+    }
+    if device_pair(held_identity.0) != (mount.device_major, mount.device_minor) {
+        return Err(unknown("mount-record-device"));
+    }
+    if linux::filesystem_type(&point)? != linux::filesystem_type(file)? {
+        return Err(unknown("mount-point-filesystem"));
     }
     let spelling = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
     let root_spelling = fs::read_link(format!("/proc/self/fd/{}", task_root.as_raw_fd()))?;
@@ -323,19 +330,37 @@ impl NativeView {
         if inside != spelling { spellings.push(inside); }
     }
     let mut coordinate = None;
+    // At most two spellings are considered. Preserve the first failed attempt
+    // only if neither succeeds; a failed spelling is not itself an exclusion.
+    let mut first_rejection: Option<(&'static str, Option<i32>)> = None;
     for spelling in spellings {
-        if !canonical(&spelling) { continue; }
-        let Ok(relative) = spelling.strip_prefix(&mount.point) else { continue };
+        if !canonical(&spelling) {
+            first_rejection.get_or_insert(("noncanonical-held-spelling", None));
+            continue;
+        }
+        let Ok(relative) = spelling.strip_prefix(&mount.point) else {
+            first_rejection.get_or_insert(("held-spelling-outside-mount-point", None));
+            continue;
+        };
         let root_relative = spelling.strip_prefix("/").map_err(|_| unknown("held-spelling-relative"))?;
         let reopened = match objects::pin_beneath(task_root,
             if root_relative.as_os_str().is_empty() { std::ffi::OsStr::new(".") }
             else { root_relative.as_os_str() })
         {
             Ok(value) => value,
-            Err(_) => continue,
+            Err(error) => {
+                first_rejection.get_or_insert(("held-spelling-reopen", error.raw_os_error()));
+                continue;
+            }
         };
-        if objects::identity(&reopened)? != held_identity
-            || objects::mount_id(&reopened)? != held_mount { continue; }
+        if objects::identity(&reopened)? != held_identity {
+            first_rejection.get_or_insert(("reopened-object-identity", None));
+            continue;
+        }
+        if objects::mount_id(&reopened)? != held_mount {
+            first_rejection.get_or_insert(("reopened-object-mount-id", None));
+            continue;
+        }
         let path = if relative.as_os_str().is_empty() { root.clone() }
             else { root.join(relative) };
         if !canonical(&path) { return Err(unknown("invalid-object-coordinate")); }
@@ -346,15 +371,21 @@ impl NativeView {
     }
     // The held name is rechecked per object; the complete task mount snapshot
     // is rechecked once at the task boundary, not parsed for every open FD.
-    if std::time::Instant::now() >= deadline
-        || objects::mount_id(file)? != held_mount
-        || fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))? != spelling
-    {
-        return Err(unknown("held-view-recheck"));
+    if std::time::Instant::now() >= deadline { return Err(unknown("recheck-deadline")); }
+    if objects::mount_id(file)? != held_mount {
+        return Err(unknown("recheck-held-mount-id"));
     }
+    if fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))? != spelling {
+        return Err(unknown("recheck-held-spelling"));
+    }
+    let coordinate = coordinate.ok_or_else(|| {
+        let (first, errno) = first_rejection.unwrap_or(("no-spelling", None));
+        io::Error::other(format!(
+            "native mount backing unobservable or changed: phase=no-reopenable-coordinate first={first} errno={errno:?}"))
+    })?;
     Ok(NativeLocation { device: held_identity.0,
         filesystem: linux::filesystem_type(file)?,
-        path: coordinate.ok_or_else(|| unknown("no-reopenable-coordinate"))?, _mountpoint: point })
+        path: coordinate, _mountpoint: point })
 }
 }
 

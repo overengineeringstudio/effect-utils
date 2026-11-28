@@ -56,7 +56,13 @@ fn host_identity(deadline: Instant) -> io::Result<(String,String)> {
     if boot.len()!=36 || !boot.bytes().enumerate().all(|(i,b)|if [8,13,18,23].contains(&i) {b==b'-'} else {b.is_ascii_digit()||(b'a'..=b'f').contains(&b)}) { return Err(io::Error::other("invalid boot identity")); }
     Ok((host,boot.to_owned()))
 }
-fn unknown(request: &Request, cause: UnknownReason) -> Observation {
+fn unknown(request: &Request, error: &io::Error) -> Observation {
+    let cause = match error.kind() {
+        io::ErrorKind::PermissionDenied => UnknownReason::Permission,
+        io::ErrorKind::Unsupported => UnknownReason::Unsupported,
+        io::ErrorKind::TimedOut => UnknownReason::Capacity,
+        _ => UnknownReason::ProcessIncomplete,
+    };
     Observation {complete:false,process_count:0,task_count:0,receipt:b"incomplete-holder-observation-v1\0".to_vec(),roots:request.paths.iter().map(|path|RootEvidence {path:path.clone(),identity:None,complete:false,status:Status::Unknown,references_complete:false,references:Vec::new(),unknown_reasons:vec![cause]}).collect()}
 }
 fn collect<'a, 'nonce>(request: &'a Request, peer: &client::Peer, role: &'a client::SelfRole,
@@ -128,7 +134,7 @@ fn serve_once(deadline: Instant) -> io::Result<()> {
             // Never return an absence after partial coverage. Do not leak
             // foreign argv/env or pseudo-file contents in diagnostics.
             eprintln!("worktree-holder-evidence: incomplete census ({:?})",error.kind());
-            (unknown(&request,match error.kind() {io::ErrorKind::PermissionDenied=>UnknownReason::Permission,io::ErrorKind::Unsupported=>UnknownReason::Unsupported,io::ErrorKind::TimedOut=>UnknownReason::Capacity,_=>UnknownReason::ProcessIncomplete}),None,None)
+            (unknown(&request,&error),None,None)
         },
     };
     if let Some(aliases)=&aliases { aliases.recheck(deadline)?; }

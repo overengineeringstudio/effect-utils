@@ -87,6 +87,7 @@ pub struct Activation {
     daemon_unit: BTreeMap<String, String>,
     systemd: HeldProcess,
     daemon: HeldProcess,
+    executables: ExecutablePair,
     path: File,
     listeners: Vec<ActivationListener>,
 }
@@ -96,6 +97,66 @@ struct ActivationListener {
     daemon_socket: File,
     manager_socket: File,
     bound: listener::Listener,
+}
+
+// The immutable launcher may exec a different immutable ELF (Nix's binary
+// wrapper). Neither systemd metadata nor /proc alone can enroll that pair.
+struct ExecutablePair {
+    launcher_path: &'static str,
+    executable_path: &'static str,
+    launcher: File,
+    executable: File,
+}
+fn store_executable_path(path: &str) -> bool {
+    path.strip_prefix("/nix/store/").is_some_and(|relative| {
+        relative.split('/').count() >= 2
+            && relative.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+            && !path.contains(|c: char| c.is_whitespace() || c == '\0')
+    })
+}
+fn immutable_executable(path: &str) -> io::Result<File> {
+    if !store_executable_path(path) || !store_executable_path(
+        fs::canonicalize(path)?.to_str().ok_or_else(|| invalid("non-text daemon executable"))?
+    ) { return Err(invalid("daemon executable outside immutable store")); }
+    let file = objects::pin_magic(path)?;
+    let stat = file.metadata()?;
+    if !stat.is_file() || stat.uid() != 0 || stat.mode() & 0o022 != 0
+        || stat.mode() & 0o111 == 0 || !objects::native_filesystem(&file)? {
+        return Err(invalid("unsafe daemon executable"));
+    }
+    Ok(file)
+}
+impl ExecutablePair {
+    fn pin(exec_start: &str, launcher_path: &'static str, executable_path: &'static str, live: &File) -> io::Result<Self> {
+        let mut paths = exec_start.split("path=");
+        paths.next();
+        let path = paths.next().and_then(|v| v.split(" ;").next())
+            .ok_or_else(|| invalid("missing daemon executable metadata"))?;
+        if path != launcher_path || paths.next().is_some() {
+            return Err(invalid("daemon launcher policy mismatch"));
+        }
+        let pair = Self {
+            launcher_path, executable_path,
+            launcher: immutable_executable(launcher_path)?,
+            executable: immutable_executable(executable_path)?,
+        };
+        pair.recheck(live)?;
+        Ok(pair)
+    }
+    fn recheck(&self, live: &File) -> io::Result<()> {
+        for (path, held) in [(self.launcher_path, &self.launcher), (self.executable_path, &self.executable)] {
+            let current = immutable_executable(path)?;
+            if objects::identity(&current)? != objects::identity(held)?
+                || objects::mount_id(&current)? != objects::mount_id(held)? {
+                return Err(invalid("daemon executable policy generation changed"));
+            }
+        }
+        if objects::identity(&self.executable)? != objects::identity(live)?
+            || objects::mount_id(&self.executable)? != objects::mount_id(live)? {
+            return Err(invalid("daemon executable identity mismatch"));
+        }
+        Ok(())
+    }
 }
 fn socket_path() -> io::Result<File> {
     // Unlike /var/run, this fixed initial-host path needs no symlinks.
@@ -158,17 +219,12 @@ impl Activation {
             || daemon_unit.get("ControlGroup").map(String::as_str) != Some("/system.slice/docker.service") {
             return Err(invalid("daemon cgroup mismatch"));
         }
-        // ExecStart is system-manager metadata, but its path must also name the
-        // actual immutable executable inode. Never execute this metadata.
+        // ExecStart is checked against the declared launcher; the kernel exe
+        // is checked independently against the declared post-wrapper ELF.
         let exec = daemon_unit.get("ExecStart").ok_or_else(|| invalid("missing daemon executable metadata"))?;
-        let exec_path = exec.split("path=").nth(1).and_then(|v| v.split(" ;").next())
-            .filter(|v| v.starts_with("/nix/store/") && v.ends_with("/bin/dockerd") && !v.contains(char::is_whitespace))
-            .ok_or_else(|| invalid("unsupported daemon executable"))?;
-        let expected_exe = objects::pin_magic(exec_path)?;
-        if expected_exe.metadata()?.uid() != 0 || expected_exe.metadata()?.mode() & 0o022 != 0
-            || objects::identity(&expected_exe)? != objects::identity(&daemon.executable)? {
-            return Err(invalid("daemon executable identity mismatch"));
-        }
+        let executables = ExecutablePair::pin(exec,
+            env!("HOLDER_EVIDENCE_DAEMON_LAUNCHER"),
+            env!("HOLDER_EVIDENCE_DAEMON_EXECUTABLE"), &daemon.executable)?;
         let path = socket_path()?;
         let managers = fixed_listeners(&systemd, deadline)?;
         let mut listeners = Vec::new();
@@ -206,7 +262,7 @@ impl Activation {
             }
         }
         if current != 1 { return Err(invalid("ambiguous or absent current Docker listener")); }
-        let proof = Self { socket_unit, daemon_unit, systemd, daemon, path, listeners };
+        let proof = Self { socket_unit, daemon_unit, systemd, daemon, executables, path, listeners };
         proof.recheck(deadline)?;
         Ok(proof)
     }
@@ -214,6 +270,7 @@ impl Activation {
         due(deadline)?;
         self.systemd.recheck()?;
         self.daemon.recheck()?;
+        self.executables.recheck(&self.daemon.executable)?;
         let path = socket_path()?;
         if unit("docker.socket", deadline)? != self.socket_unit || unit("docker.service", deadline)? != self.daemon_unit
             || objects::identity(&path)? != objects::identity(&self.path)?
@@ -321,6 +378,10 @@ pub(super) fn validate_policy() -> io::Result<()> {
     if !identifier(env!("HOLDER_EVIDENCE_MANAGED_CONTAINER"), false)
         || !identifier(env!("HOLDER_EVIDENCE_MANAGED_IMAGE"), true)
     { return Err(invalid("invalid compiled managed Docker identifier")); }
+    if !store_executable_path(env!("HOLDER_EVIDENCE_DAEMON_LAUNCHER"))
+        || !store_executable_path(env!("HOLDER_EVIDENCE_DAEMON_EXECUTABLE")) {
+        return Err(invalid("invalid compiled daemon executable pair"));
+    }
     Ok(())
 }
 
@@ -336,6 +397,51 @@ fn identifier(value: &str, image: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{decode_response, identifier};
+
+    #[test]
+    fn immutable_binary_wrapper_pair_binds_both_native_inodes() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        use super::{ExecutablePair, objects};
+        const LAUNCHER: &str = concat!(env!("HOLDER_EVIDENCE_DAEMON_PAIR_FIXTURE"), "/bin/dockerd");
+        const ACTUAL: &str = concat!(env!("HOLDER_EVIDENCE_DAEMON_PAIR_FIXTURE"), "/libexec/docker/dockerd");
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let mut child = Child(Command::new(LAUNCHER).stdout(Stdio::piped()).spawn().unwrap());
+        // Real exec boundary: the actual ELF signals readiness, not the launcher.
+        let mut ready = [0; 1];
+        child.0.stdout.take().unwrap().read_exact(&mut ready).unwrap();
+        assert_eq!(ready, [b'R']);
+        let live = objects::pin_magic(format!("/proc/{}/exe", child.0.id())).unwrap();
+        let launcher = super::immutable_executable(LAUNCHER).unwrap();
+        assert_ne!(objects::identity(&launcher).unwrap(), objects::identity(&live).unwrap());
+        let exec_start = format!("{{ path={LAUNCHER} ; argv[]={LAUNCHER} ; }}");
+        let pair = ExecutablePair::pin(&exec_start, LAUNCHER, ACTUAL, &live).unwrap();
+        pair.recheck(&live).unwrap();
+        // Exercise the production incomplete-census conversion with actual
+        // native mismatches: neither pair can emit negative evidence.
+        let request = super::super::Request {
+            version: 1, nonce: "0123456789abcdef0123456789abcdef".into(),
+            kind: super::super::Kind::Worktree,
+            paths: vec!["/var/lib/holder-fixture/worktree".into()], store: None,
+        };
+        for mismatch in [
+            ExecutablePair::pin(&exec_start, LAUNCHER, LAUNCHER, &live),
+            ExecutablePair::pin(&exec_start, ACTUAL, ACTUAL, &live),
+        ] {
+            let error = mismatch.err().expect("mismatched pair must fail closed");
+            let observation = super::super::unknown(&request, &error);
+            assert!(!observation.complete);
+            assert_eq!(observation.roots.len(), 1);
+            let root = &observation.roots[0];
+            assert_eq!(root.status, super::super::Status::Unknown);
+            assert!(!root.complete && !root.references_complete);
+            assert_eq!(root.unknown_reasons, vec![super::super::UnknownReason::ProcessIncomplete]);
+        }
+        assert!(pair.recheck(&launcher).is_err());
+    }
 
     #[test]
     fn policy_identifiers_cannot_inject_jq_or_http() {
