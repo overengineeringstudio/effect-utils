@@ -103,7 +103,7 @@ fn collect_once<'a, 'nonce>(request: &'a Request, peer: &client::Peer, role: &'a
     Ok((observation,candidates,store_client,peer_roots,aliases))
 }
 fn scope_receipt(response: &Response, receipt: &[u8]) -> Vec<u8> {
-    let mut out=b"holder-evidence-scope-v1\0".to_vec();
+    let mut out=b"holder-evidence-scope-v2\0".to_vec();
     for value in [response.producer_id.as_str(),response.policy_id.as_str(),response.scope.requested_paths_digest.as_str(),response.host_id.as_str(),response.boot_id.as_str(),&response.capture.started_boot_ns.to_string(),&response.capture.finished_boot_ns.to_string(),&response.capture.expires_boot_ns.to_string(),response.nonce.as_str(),match response.kind {Kind::Worktree=>"worktree",Kind::Store=>"store"}] {
         out.extend_from_slice(value.as_bytes()); out.push(0);
     }
@@ -159,12 +159,13 @@ fn serve_once(deadline: Instant) -> io::Result<()> {
     result
 }
 fn run() -> io::Result<()> {
-    linux::bound_helper_lifetime()?;
-    let deadline=Instant::now()+Duration::from_secs(25);
     let mut arguments=std::env::args_os().skip(1);
     let mode=arguments.next();
+    let lifetime=if mode.as_deref()==Some(OsStr::new("--serve-once")) { 90 } else { 110 };
+    linux::bound_helper_lifetime(lifetime)?;
+    let deadline=Instant::now()+Duration::from_secs(u64::from(lifetime));
     #[cfg(holder_evidence_clients)]
-    if mode.as_deref()==Some(OsStr::new("--pnpm-client-v1")) {
+    if mode.as_deref()==Some(OsStr::new("--pnpm-client-v2")) {
         return cli_client::store_client(deadline);
     }
     if arguments.next().is_some() {
@@ -173,7 +174,7 @@ fn run() -> io::Result<()> {
     match mode.as_deref() {
         Some(mode) if mode==OsStr::new("--serve-once")=>serve_once(deadline),
         #[cfg(holder_evidence_clients)]
-        Some(mode) if mode==OsStr::new("--client-v1")=>cli_client::worktree_client(deadline),
+        Some(mode) if mode==OsStr::new("--client-v2")=>cli_client::worktree_client(deadline),
         _=>Err(io::Error::other("unsupported holder-evidence mode")),
     }
 }

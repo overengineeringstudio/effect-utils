@@ -424,7 +424,7 @@ mod tests {
         // Exercise the production incomplete-census conversion with actual
         // native mismatches: neither pair can emit negative evidence.
         let request = super::super::Request {
-            version: 1, nonce: "0123456789abcdef0123456789abcdef".into(),
+            version: 2, nonce: "0123456789abcdef0123456789abcdef".into(),
             kind: super::super::Kind::Worktree,
             paths: vec!["/var/lib/holder-fixture/worktree".into()], store: None,
         };

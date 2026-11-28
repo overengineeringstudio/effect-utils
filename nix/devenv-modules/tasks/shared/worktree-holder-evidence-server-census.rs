@@ -180,6 +180,33 @@ fn diagnostic_cwd_maps(process: &ProcessScope, candidates: &CandidateSet,
     }
     (cwd, maps)
 }
+
+/// Each nonempty batch appends only newly witnessed generations to one census.
+/// Churn consumes the original deadline and cumulative native resource budgets,
+/// not a fixed number of all-host enumerations. Even an empty batch must close
+/// before that same deadline.
+fn reconcile_additions(deadline: Instant, mut admit: impl FnMut() -> io::Result<bool>) -> io::Result<()> {
+    loop {
+        deadline_check(deadline)?;
+        let added = admit()?;
+        deadline_check(deadline)?;
+        if !added { return Ok(()); }
+    }
+}
+
+fn pending_processes(witnesses: &[ProcessWitness], failed: &std::collections::BTreeSet<u32>,
+    pids: impl IntoIterator<Item = u32>, deadline: Instant) -> io::Result<Vec<u32>> {
+    let mut pending = Vec::new();
+    for pid in pids {
+        let mut covered = false;
+        for witness in witnesses.iter().filter(|witness| witness.pid == pid) {
+            if witness.covers_current(deadline)? { covered = true; break; }
+        }
+        if !covered && !failed.contains(&pid) { pending.push(pid); }
+    }
+    Ok(pending)
+}
+
 pub struct Census<'a, 'nonce> {
     runtime: Option<Runtime>,
     processes: Vec<ObservedProcess>,
@@ -187,7 +214,6 @@ pub struct Census<'a, 'nonce> {
     seen: std::collections::BTreeSet<u32>,
     total_tasks: usize,
     reference_count: usize,
-    membership_passes: usize,
     scope_frozen: bool,
     self_role: &'a SelfRole,
     request: &'a protocol::Request,
@@ -795,7 +821,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         }
         let mut census = Self { runtime: None, processes: Vec::new(), self_role, request,
             witnesses: Vec::new(), seen: Default::default(), total_tasks: 0, reference_count: 0,
-            membership_passes: 0, scope_frozen: false, aliases: AliasSeal::default(), object_count: Cell::new(0), survey,
+            scope_frozen: false, aliases: AliasSeal::default(), object_count: Cell::new(0), survey,
             observation: protocol::Observation { complete: true, process_count: 0, task_count: 0,
                 roots, receipt: Vec::new() } };
         census.reconcile_global(candidates, store_client, deadline)?;
@@ -818,20 +844,10 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
     /// proc inode capabilities remain retained; numeric reuse is a new admission.
     fn reconcile_global(&mut self, candidates: &CandidateSet, store_client: Option<&Client>,
         deadline: Instant) -> io::Result<()> {
-        loop {
-            let mut pending = Vec::new();
-            for pid in numbers("/proc", deadline)? {
-                let mut covered = false;
-                for witness in self.witnesses.iter().filter(|witness| witness.pid == pid) {
-                    if witness.covers_current(deadline)? { covered = true; break; }
-                }
-                if !covered && !self.survey.borrow().failed.contains(&pid) { pending.push(pid); }
-            }
-            if pending.is_empty() { break; }
-            if self.membership_passes >= 4 {
-                return Err(io::Error::other("global process reconciliation budget"));
-            }
-            self.membership_passes += 1;
+        reconcile_additions(deadline, || {
+            let pending = pending_processes(&self.witnesses, &self.survey.borrow().failed,
+                numbers("/proc", deadline)?, deadline)?;
+            if pending.is_empty() { return Ok(false); }
             for pid in pending {
                 self.seen.insert(pid);
                 self.survey.borrow_mut().discovered = Some(self.seen.len());
@@ -879,7 +895,8 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 }
                 self.processes.push(process);
             }
-        }
+            Ok(true)
+        })?;
         self.observation.process_count = u32::try_from(self.processes.len())
             .map_err(|_| io::Error::other("process count overflow"))?;
         self.observation.task_count = u32::try_from(self.total_tasks)
@@ -1032,6 +1049,102 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_admission_keeps_the_original_deadline_and_cumulative_object_budget() {
+        let mut calls = 0;
+        let expired = reconcile_additions(Instant::now(), || {
+            calls += 1;
+            Ok(false)
+        }).unwrap_err();
+        assert_eq!(expired.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(calls, 0, "an expired census cannot start a fresh admission window");
+
+        let count = Cell::new(OBJECT_LIMIT - 5);
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let exhausted = reconcile_additions(deadline, || {
+            calls += 1;
+            charge_objects(&count, 1)?;
+            Ok(true)
+        });
+        assert!(exhausted.is_err());
+        assert_eq!(calls, 6, "five admissions consume one shared budget, not five fresh budgets");
+        assert_eq!(count.get(), OBJECT_LIMIT);
+        let overflow = reconcile_additions(deadline, || {
+            charge_objects(&count, usize::MAX)?;
+            Ok(false)
+        });
+        assert!(overflow.is_err(), "accounting overflow cannot certify an empty pending set");
+        assert_eq!(count.get(), OBJECT_LIMIT);
+
+        // These are global closure failures, never native negative evidence.
+        for error in [expired, exhausted.unwrap_err(), overflow.unwrap_err()] {
+            let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+            survey.mark_global_failure("global-closing");
+            assert!(survey.global_failure && survey.incomplete(), "{error}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires isolated Linux root with native process scope visibility"]
+    fn actual_six_successive_native_admissions_retain_one_graph_without_recapture() {
+        use std::process::{Child, Command, Stdio};
+        use std::time::Duration;
+        struct Owned(Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut workers = Vec::new();
+        let mut witnesses: Vec<ProcessWitness> = Vec::new();
+        let mut scopes = Vec::new();
+        let mut generations = std::collections::BTreeSet::new();
+        let mut captures = std::collections::BTreeMap::new();
+        let mut enumerations = 0;
+        reconcile_additions(deadline, || {
+            // Each round creates one actual unique process, not a scripted PID
+            // or a mock negative. The seventh round is the first empty pending
+            // set. Restrict only enumeration to this test's owned processes;
+            // every generation is captured and discovered by the real library.
+            if workers.len() < 6 {
+                workers.push(Owned(Command::new("sleep").arg("60")
+                    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?));
+            }
+            enumerations += 1;
+            let pids = numbers("/proc", deadline)?.into_iter()
+                .filter(|pid| workers.iter().any(|worker| worker.0.id() == *pid));
+            let pending = pending_processes(&witnesses, &Default::default(), pids, deadline)?;
+            if pending.is_empty() { return Ok(false); }
+            assert_eq!(pending.len(), 1);
+            for pid in pending {
+                *captures.entry(pid).or_insert(0) += 1;
+                let witness = ProcessWitness::capture(pid, deadline)?
+                    .ok_or_else(|| io::Error::other("owned admission vanished"))?;
+                let scope = witness.discover(deadline)?;
+                assert!(generations.insert((scope.identity.pid, scope.identity.start)));
+                scope.recheck(deadline)?;
+                witnesses.push(witness);
+                scopes.push(scope);
+            }
+            Ok(true)
+        }).unwrap();
+        assert_eq!(enumerations, 7);
+        assert_eq!(generations.len(), 6);
+        assert_eq!(scopes.len(), 6);
+        assert_eq!(witnesses.len(), 6);
+        assert_eq!(captures.values().sum::<usize>(), 6);
+        assert!(captures.values().all(|count| *count == 1),
+            "later admissions must not recapture previously covered processes");
+        for scope in &scopes { scope.recheck(deadline).unwrap(); }
+        workers[0].0.kill().unwrap();
+        workers[0].0.wait().unwrap();
+        assert!(witnesses[0].terminated().unwrap());
+        assert_eq!(witnesses.len(), 6, "closed native witnesses remain retained");
+        assert_eq!(scopes.len(), 6, "closure never replaces the retained graph");
+        // Membership reconciliation alone grants no root-negative authority.
+        // Ordinary resource capture and every final alias/task seal still run
+        // in Census; this regression exercises only actual native admissions.
+    }
 
     #[test]
     fn repaired_descriptor_pins_share_the_existing_global_object_bound() {

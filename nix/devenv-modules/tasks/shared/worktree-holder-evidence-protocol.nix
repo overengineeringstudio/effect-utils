@@ -10,16 +10,16 @@ let
     "worktree-holder-evidence-codec.rs"
   ];
   fixture =
-    ../../../../. + "/packages/@overeng/megarepo/src/store/fixtures/worktree-holder-evidence-v1.jsonl";
+    ../../../../. + "/packages/@overeng/megarepo/src/store/fixtures/worktree-holder-evidence-v2.jsonl";
 in
-pkgs.runCommand "holder-evidence-protocol-v1"
+pkgs.runCommand "holder-evidence-protocol-v2"
   {
     nativeBuildInputs = [
       pkgs.rustc
       pkgs.stdenv.cc
     ];
     meta = {
-      description = "Inactive std-only holder-evidence v1 protocol library and codec qualification";
+      description = "Inactive std-only holder-evidence v2 protocol library and codec qualification";
       mainProgram = "holder-evidence-codec";
       platforms = lib.platforms.unix;
     };
@@ -27,7 +27,7 @@ pkgs.runCommand "holder-evidence-protocol-v1"
   ''
     mkdir -p source/nix/devenv-modules/tasks/shared
     mkdir -p source/packages/@overeng/megarepo/src/store/fixtures
-    cp ${fixture} source/packages/@overeng/megarepo/src/store/fixtures/worktree-holder-evidence-v1.jsonl
+    cp ${fixture} source/packages/@overeng/megarepo/src/store/fixtures/worktree-holder-evidence-v2.jsonl
     ${lib.concatMapStringsSep "\n" (
       name: "cp ${./. + "/${name}"} source/nix/devenv-modules/tasks/shared/${lib.escapeShellArg name}"
     ) sources}
@@ -44,9 +44,9 @@ pkgs.runCommand "holder-evidence-protocol-v1"
       worktree-holder-evidence-codec.rs -o "$out/bin/holder-evidence-codec"
 
     # Always exercise the real library/serializer through the linked executable.
-    "$out/bin/holder-evidence-codec" > actual-codec-fixtures-v1.jsonl
-    cmp ${fixture} actual-codec-fixtures-v1.jsonl
-    cp actual-codec-fixtures-v1.jsonl "$out/share/holder-evidence-protocol/worktree-holder-evidence-v1.jsonl"
+    "$out/bin/holder-evidence-codec" > actual-codec-fixtures-v2.jsonl
+    cmp ${fixture} actual-codec-fixtures-v2.jsonl
+    cp actual-codec-fixtures-v2.jsonl "$out/share/holder-evidence-protocol/worktree-holder-evidence-v2.jsonl"
     cp ${
       lib.concatMapStringsSep " " lib.escapeShellArg sources
     } "$out/share/holder-evidence-protocol/src/"

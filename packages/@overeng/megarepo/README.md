@@ -342,7 +342,7 @@ Centisecond uncertainty is conservative: captures must finish at or before the s
 bound, and evidence must remain unexpired beyond its upper bound.
 
 `readWorktreeHolderEvidence({ client, targets })` invokes the caller-qualified immutable Rust
-client's `--client-v1` route with an empty environment and scoped child lifetime. It bounds
+client's `--client-v2` route with an empty environment and scoped child lifetime. It bounds
 requests and output, requires successful exit and valid UTF-8, binds the complete response to
 its nonce, producer, policy, ordered canonical paths and exact directory identities, then
 rechecks freshness. Configuration must come from the normal qualified provider owner; path
@@ -418,11 +418,20 @@ protected only by the process veto; lease wrapping of activations is tracked in
 ### Native holder evidence wire contract
 
 `store-worktree-holder-codec.ts` exports the native Rust client's complete typed
-version-1 wire schema. Integer identities and boot times stay lossless decimal
+version-2 wire schema. Integer identities and boot times stay lossless decimal
 strings; unknown/incomplete evidence and retained-byte references remain explicit.
 This unbound schema is not an arbitrary JSON authenticator, request-bound decoder
 or live census. Schema validation grants neither freshness, absence nor removal
 authority; callers must separately bind the nonce, ordered roots, producer and policy.
+Capture duration is at most 90 seconds; expiry is exactly capture-start + 120 seconds.
+The authenticated same-binary Rust client has a 110-second invocation bound.
+Only v2 requests, observations and the v2 ordered-path digest namespace are
+accepted; `managed-cooperative-v1` remains the unchanged authority model.
+The synthetic `fixtures/worktree-holder-evidence-v2.jsonl` is emitted by the Rust
+codec generator described in `nix/devenv-modules/tasks/README.md`, not hand-edited.
+Expired v1 live proofs are disposable and regenerated from `/proc`, with explicit
+approval for no reader arm; durable histories and intents are not migrated.
+
 
 The request-bound `decodeWorktreeHolderEvidence` accepts only bounded stdout from
 the fixed trusted Rust client. It validates the complete wire schema and exact

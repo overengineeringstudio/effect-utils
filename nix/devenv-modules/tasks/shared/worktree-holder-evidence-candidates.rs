@@ -461,22 +461,14 @@ impl CandidateSet {
         // Missing task mounts may still be pinned in the enrolled namespace;
         // both paths require exact native reopen proofs, never a provider waiver.
         let result = view.view.location_with_enrolled(file, &self.enrolled_view.view, deadline);
-        #[cfg(holder_owned_vm_class_diagnostics)]
-        if result.is_err() {
-            let object = if metadata.is_file() { "file" }
-                else if metadata.is_dir() { "directory" } else { "other" };
-            let links = if metadata.nlink() == 0 { "unlinked" } else { "linked" };
-            let filesystem_class = match filesystem {
-                0xef53 => "ext4",
-                0x2fc12fc1 => "zfs",
-                0x9123683e => "btrfs",
-                0x58465342 => "xfs",
-                0x01021994 => "tmpfs",
-                0x858458f6 => "ramfs",
-                _ => "other",
-            };
-            eprintln!("worktree-holder-membership-owned-vm rejected-native-object reference={kind:?} object={object} links={links} filesystem={filesystem_class}");
-        }
+        // Failure-only metadata from the already pinned object: no foreign
+        // pathname, extra opens, or weaker native membership proof. Keep the
+        // NativeLocation phase/cause and error kind for the existing caller.
+        let result = result.map_err(|error| {
+            io::Error::new(error.kind(), format!(
+                "{error}; reference={kind:?} filetype={:#o} nlink={} st_dev={} mount_id={} fstype={filesystem:#x}",
+                metadata.mode() & 0o170000, metadata.nlink(), metadata.dev(), identity.mount_id))
+        });
         let location = membership_step("native-location", result)?;
         membership_step("native-candidate-match", self.matches_native(&location, &identity, effect, deadline))
             .map(MatchOutcome::Native)
@@ -992,7 +984,17 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::Other);
         assert_eq!(error.to_string(),
             "native mount backing unobservable or changed: phase=no-reopenable-coordinate first=held-spelling-reopen errno=Some(2)");
-        assert!(set.matches(&file, &task, ReferenceKind::Fd, deadline()).is_err());
+        for kind in [ReferenceKind::Fd, ReferenceKind::Map, ReferenceKind::Exe] {
+            let rejected = set.matches(&file, &task, kind, deadline()).err()
+                .expect("unlinked candidate must remain unknown, never native absence");
+            assert_eq!(rejected.kind(), error.kind());
+            let metadata = file.metadata().unwrap();
+            assert_eq!(rejected.to_string(), format!(
+                "{error}; reference={kind:?} filetype={:#o} nlink=0 st_dev={} mount_id={} fstype={:#x}",
+                metadata.mode() & 0o170000, metadata.dev(), objects::mount_id(&file).unwrap(),
+                linux::filesystem_type(&file).unwrap()));
+            assert!(!rejected.to_string().contains(fixture.0.to_str().unwrap()));
+        }
         assert!(set.witness.borrow().is_none());
     }
 

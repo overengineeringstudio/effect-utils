@@ -4,7 +4,7 @@ use std::time::Instant;
 use super::protocol;
 const MAX_LINE: usize = 4 * 1024 * 1024;
 pub(super) const MAX_HEADERS: usize = 1024;
-pub(super) const PREFIX: &[u8] = b"GET /v1/holders?request=";
+pub(super) const PREFIX: &[u8] = b"GET /v2/holders?request=";
 pub(super) const SUFFIX: &[u8] = b" HTTP/1.1\r\n";
 pub(super) const REQUEST_HEADERS: &[u8] = b"Host: localhost\r\nConnection: close\r\n\r\n";
 #[cfg(any(test, holder_evidence_clients))]
@@ -78,8 +78,8 @@ mod tests {
     #[test]
     fn exact_get_roundtrip_and_rejections() {
         let deadline=Instant::now()+Duration::from_secs(1);
-        let mut wire=PREFIX.to_vec(); wire.extend(base64(b"{\"version\":1}")); wire.extend(SUFFIX); wire.extend(REQUEST_HEADERS);
-        assert_eq!(read_request(Cursor::new(&wire),deadline).unwrap(),b"{\"version\":1}");
+        let mut wire=PREFIX.to_vec(); wire.extend(base64(b"{\"version\":2}")); wire.extend(SUFFIX); wire.extend(REQUEST_HEADERS);
+        assert_eq!(read_request(Cursor::new(&wire),deadline).unwrap(),b"{\"version\":2}");
         let mut body=wire.clone(); body.extend(b"body"); assert!(read_request(Cursor::new(body),deadline).is_err());
         let mut alternate=wire.clone(); alternate[0]=b'P'; assert!(read_request(Cursor::new(alternate),deadline).is_err());
         assert!(unbase64(b"Zh").is_err()); assert!(unbase64(b"Zg==").is_err());
