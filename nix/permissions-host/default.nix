@@ -57,14 +57,19 @@ let
   # the runtime policy cannot accidentally disagree through a policy override.
   policyData = consumerPolicy // {
     inherit enabledGrants automationTargets;
-    productOperations = lib.mapAttrs (_: operations: lib.mapAttrs (_: operation:
-      assert lib.assertMsg (lib.hasPrefix "${builtins.storeDir}/" (toString operation.executable))
-        "permissions-host: product executables must be immutable store paths";
-      {
-        executable = toString operation.executable;
-        requiredGrant = operation.requiredGrant;
-      }
-    ) operations) productOperations;
+    productOperations = lib.mapAttrs (
+      _: operations:
+      lib.mapAttrs (
+        _: operation:
+        assert lib.assertMsg (lib.hasPrefix "${builtins.storeDir}/" (
+          toString operation.executable
+        )) "permissions-host: product executables must be immutable store paths";
+        {
+          executable = toString operation.executable;
+          requiredGrant = operation.requiredGrant;
+        }
+      ) operations
+    ) productOperations;
     helperRequirements = helperAssembly.requirements;
     hostRequirement = requirement;
     jobProcessTypes = {
