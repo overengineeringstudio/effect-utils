@@ -575,6 +575,12 @@ a candidate bind vetoes namespace-negative. This covers received capabilities,
 not adversarial capabilities still queued in a socket: the managed-cooperative
 lifetime boundary above is unchanged.
 
+Native namespace-seal failures identify the pinned native namespace ID and the
+failed inventory, ordering, count or record invariant. Changed records name only
+the differing fields and native mount ID, never filesystem path contents.
+Closure distinguishes an elapsed local deadline from a changed snapshot, while
+native syscall errno/kind and every fail-closed check remain unchanged.
+
 FD closure may replace reopening/requalifying an unchanged fixed native regular
 file or FIFO with a current-slot metadata identity check when the candidate
 matcher proves its device disjoint. Exact store positives and every retained
