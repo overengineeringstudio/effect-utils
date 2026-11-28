@@ -285,6 +285,18 @@ pub fn same_files(left: u32, right: u32) -> io::Result<bool> {
     if answer < 0 { return Err(io::Error::last_os_error()); }
     Ok(answer == 0)
 }
+/// Compare actual mm_struct identity, including CLONE_VM outside a thread group.
+/// Callers must seal retained pidfds, task generations and credentials around
+/// these numeric PIDs/TIDs. Errors never establish sharing or resource absence.
+pub fn same_memory_space(first: u32, second: u32) -> io::Result<bool> {
+    // SAFETY: KCMP_VM=1 consumes only scalar task IDs; both unused indices are
+    // exactly zero. The syscall reads identity without changing either task.
+    let answer = unsafe {
+        syscall(SYS_KCMP, c_long::from(first), c_long::from(second), 1 as c_int, 0 as c_long, 0 as c_long)
+    };
+    if answer < 0 { return Err(io::Error::last_os_error()); }
+    Ok(answer == 0)
+}
 fn require_cloexec(fd: OwnedFd) -> io::Result<OwnedFd> {
     // SAFETY: F_GETFD=1 reads flags of this fresh owned descriptor.
     let flags = unsafe { fcntl(fd.as_raw_fd(), 1) };

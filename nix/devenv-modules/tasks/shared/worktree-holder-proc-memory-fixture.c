@@ -1,0 +1,112 @@
+/* Owned Linux-only KCMP_VM fixture. No Rust allocator runs in a shared mm.
+ * CLONE_VFORK uses a separate stack; the parent is suspended until child exit.
+ * stdin EOF releases the owned child; the parent always reaps it. */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static pid_t owner;
+static const size_t stack_size = 65536;
+
+static void fail(const char *what) { perror(what); exit(1); }
+
+static void map_candidate(const char *path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) fail("open candidate");
+    void *mapping = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (mapping == MAP_FAILED) fail("mmap candidate");
+    if (close(fd)) fail("close candidate");
+}
+
+static int child_ready(void *unused) {
+    (void)unused;
+    /* Direct syscalls avoid libc shared-mm state and exit_group. */
+    if (syscall(SYS_prctl, PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
+        syscall(SYS_exit, 2);
+    if ((pid_t)syscall(SYS_getppid) != owner) syscall(SYS_exit, 3);
+    syscall(SYS_alarm, 35);
+    char line[96];
+    int length = snprintf(line, sizeof(line), "READY %ld %ld\n",
+        (long)owner, (long)syscall(SYS_getpid));
+    if (length <= 0 || (size_t)length >= sizeof(line) ||
+        syscall(SYS_write, STDOUT_FILENO, line, (size_t)length) != length)
+        syscall(SYS_exit, 4);
+    char byte;
+    long result;
+    do { result = syscall(SYS_read, STDIN_FILENO, &byte, 1); }
+    while (result < 0 && errno == EINTR);
+    syscall(SYS_exit, result == 0 ? 0 : 5);
+    return 5;
+}
+
+static int thread_wait(void *unused) {
+    (void)unused;
+    for (;;) syscall(SYS_pause);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 3) return 64;
+    alarm(40);
+    if (!strcmp(argv[1], "exec-child")) {
+        owner = getppid();
+        map_candidate(argv[2]);
+        return child_ready(NULL);
+    }
+    owner = getpid();
+    map_candidate(argv[2]);
+    if (!strcmp(argv[1], "threads")) {
+        pid_t last = 0;
+        for (int index = 0; index < 8; ++index) {
+            void *stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+            if (stack == MAP_FAILED) fail("thread stack");
+            last = clone(thread_wait, (char *)stack + stack_size,
+                CLONE_VM | CLONE_THREAD | CLONE_SIGHAND | CLONE_FILES | CLONE_FS, NULL);
+            if (last < 0) fail("thread clone");
+        }
+        printf("READY %ld %ld\n", (long)owner, (long)last);
+        if (fflush(stdout)) fail("thread ready");
+        char byte;
+        ssize_t result;
+        do { result = read(STDIN_FILENO, &byte, 1); } while (result < 0 && errno == EINTR);
+        return result == 0 ? 0 : 6;
+    }
+    pid_t child;
+    void *stack = MAP_FAILED;
+    if (!strcmp(argv[1], "clone") || !strcmp(argv[1], "vfork")) {
+        stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+        if (stack == MAP_FAILED) fail("clone stack");
+        int flags = CLONE_VM | SIGCHLD;
+        if (!strcmp(argv[1], "vfork")) flags |= CLONE_VFORK;
+        child = clone(child_ready, (char *)stack + stack_size, flags, NULL);
+    } else if (!strcmp(argv[1], "fork") || !strcmp(argv[1], "exec")) {
+        child = fork();
+        if (child == 0) {
+            if (!strcmp(argv[1], "exec")) {
+                execl(argv[0], argv[0], "exec-child", argv[2], (char *)NULL);
+                _exit(7);
+            }
+            return child_ready(NULL);
+        }
+    } else return 64;
+    if (child < 0) fail("create child");
+    int status;
+    pid_t waited;
+    do { waited = waitpid(child, &status, 0); } while (waited < 0 && errno == EINTR);
+    if (waited != child) fail("wait owned child");
+    if (stack != MAP_FAILED && munmap(stack, stack_size)) fail("release clone stack");
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : 8;
+}

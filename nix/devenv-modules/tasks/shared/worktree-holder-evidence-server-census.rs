@@ -10,7 +10,7 @@ use super::objects;
 use super::protocol::{self, ObjectIdentity, Reference, ReferenceEffect, ReferenceKind, RootEvidence, Status, UnknownReason};
 use super::{linux, runtime::Runtime};
 use worktree_holder_proc::scopes::{ProcessScope, ProcessWitness, TaskScope, Held, References as NativeReferences,
-    ResourceKind, deadline_check, scope_path, numbers, mapping_names, qualify_object,
+    ResourceKind, MemoryClasses, deadline_check, scope_path, numbers, mapping_names, qualify_object,
     task_membership_changed, process_lifecycle_error};
 const ROOT_REFERENCE_LIMIT: usize = 4096;
 const TOTAL_REFERENCE_LIMIT: usize = 65536;
@@ -211,6 +211,7 @@ pub struct Census<'a, 'nonce> {
     runtime: Option<Runtime>,
     processes: Vec<ObservedProcess>,
     witnesses: Vec<ProcessWitness>,
+    memory_classes: std::rc::Rc<MemoryClasses>,
     seen: std::collections::BTreeSet<u32>,
     total_tasks: usize,
     reference_count: usize,
@@ -507,7 +508,11 @@ impl References {
             .chain(mappings.iter().map(|(_, held)| (ReferenceKind::Map, None, held)))
         {
             deadline_check(deadline)?;
-            qualify_object(held)?;
+            // Ordinary mapping pins were physically qualified once at their
+            // native memory-class capture; task-relative matching still runs.
+            if !matches!((&pins, kind), (Pins::Ordinary(_), ReferenceKind::Map)) {
+                qualify_object(held)?;
+            }
             let exempt = match fd {
                 Some(number) => exempt_descriptor(store_client, request, pid.pid, task, number, held)?,
                 None => false,
@@ -604,7 +609,9 @@ impl References {
             .chain(self.pins.descriptors().iter().map(|(_, held)| (ReferenceKind::Fd, held)))
             .chain(self.pins.mappings().iter().map(|(_, held)| (ReferenceKind::Map, held))).enumerate()
         {
-            qualify_object(held)?;
+            if !matches!((&self.pins, kind), (Pins::Ordinary(_), ReferenceKind::Map)) {
+                qualify_object(held)?;
+            }
             // Repeat native namespace/backing proofs, not only inode equality.
             let actual = candidates.recheck_matches(&held.file, &task.scope, kind, self.mounted.as_ref(), deadline)?;
             if !same_matches(&self.memberships[index], &actual) {
@@ -665,9 +672,13 @@ impl ObservedProcess {
                             Pins::Ordinary(pins) => pins.uncharged_descriptor_pin_count(),
                             Pins::Management(pins) => pins.descriptors.len(),
                         };
+                        let mappings = match &references.pins {
+                            Pins::Ordinary(pins) => pins.uncharged_mapping_pin_count(),
+                            Pins::Management(pins) => pins.mappings.len(),
+                        };
                         charge_objects(object_count, references.pins.root().iter().count()
                             + references.pins.cwd().iter().count() + references.pins.exe().iter().count()
-                            + descriptors + references.pins.mappings().len())?;
+                            + descriptors + mappings)?;
                     }
                 }
                 self.close_descriptors(candidates, object_count, true, deadline)?;
@@ -820,7 +831,8 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 references: Vec::new(), unknown_reasons: Vec::new() });
         }
         let mut census = Self { runtime: None, processes: Vec::new(), self_role, request,
-            witnesses: Vec::new(), seen: Default::default(), total_tasks: 0, reference_count: 0,
+            witnesses: Vec::new(), memory_classes: MemoryClasses::new(),
+            seen: Default::default(), total_tasks: 0, reference_count: 0,
             scope_frozen: false, aliases: AliasSeal::default(), object_count: Cell::new(0), survey,
             observation: protocol::Observation { complete: true, process_count: 0, task_count: 0,
                 roots, receipt: Vec::new() } };
@@ -866,7 +878,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 let captured = witness.discover(deadline);
                 let exited = witness.terminated()?;
                 self.witnesses.push(witness);
-                let scope = match captured {
+                let mut scope = match captured {
                     Ok(scope) => scope,
                     Err(error) if error.kind() == io::ErrorKind::NotFound && exited => {
                         self.survey.borrow_mut().prove(pid);
@@ -878,6 +890,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                         continue;
                     }
                 };
+                scope.use_memory_classes(std::rc::Rc::clone(&self.memory_classes))?;
                 self.total_tasks = self.total_tasks.checked_add(scope.tasks.len())
                     .ok_or_else(|| io::Error::other("task count overflow"))?;
                 let mut process = ObservedProcess { scope, references: Vec::new() };
@@ -1024,15 +1037,16 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         for process in &self.processes {
             for references in process.references.iter().flatten() {
                 objects += references.pins.root().iter().count() + references.pins.cwd().iter().count()
-                    + references.pins.exe().iter().count() + references.pins.mappings().len();
+                    + references.pins.exe().iter().count();
                 if let Pins::Ordinary(resources) = &references.pins {
                     slots += resources.current_descriptor_count();
                     let descriptor_pins = resources.unique_descriptor_pin_count(&mut seen_snapshots);
                     pins += descriptor_pins;
-                    objects += descriptor_pins + resources.closing_non_descriptor_pin_count();
+                    objects += descriptor_pins + resources.unique_mapping_pin_count(&mut seen_snapshots)
+                        + resources.closing_context_pin_count();
                 }
                 else {
-                    objects += references.pins.descriptors().len();
+                    objects += references.pins.descriptors().len() + references.pins.mappings().len();
                 }
             }
         }

@@ -42,7 +42,7 @@ fn probe() {
     assert_eq!(objects::identity(&pins.cwd.as_ref().unwrap().file).unwrap(), expected_root);
     let expected_exe = objects::identity(&File::open(jail.join("bin/busybox")).unwrap()).unwrap();
     assert_eq!(objects::identity(&pins.exe.as_ref().unwrap().file).unwrap(), expected_exe);
-    for (_, mapping) in &pins.mappings {
+    for (_, mapping) in pins.mappings.iter() {
         assert_eq!(objects::identity(&mapping.file).unwrap(), expected_exe);
     }
     for (number, held) in pins.descriptors.iter() {

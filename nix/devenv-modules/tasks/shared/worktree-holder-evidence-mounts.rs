@@ -492,7 +492,7 @@ mod tests {
         std::fs::create_dir(&directory).unwrap();
         let point = directory.join("namespace");
         File::create(&point).unwrap();
-        let owned = OwnedBind(point.clone());
+        let _owned = OwnedBind(point.clone());
         assert!(Command::new("mount").args(["--bind", "/proc/self/ns/net"])
             .arg(&point).status().unwrap().success());
         let object = File::open(&point).unwrap();
@@ -520,7 +520,6 @@ mod tests {
         assert!(view.location(&object, deadline).is_err(),
             "a namespace object must never become a native filesystem coordinate");
         view.recheck(deadline).unwrap();
-        drop(owned);
     }
 
     #[test]

@@ -1391,3 +1391,180 @@ fn actual_replaced_mapping_keeps_old_holder_positive() {
 fn actual_mapping_range_reuse_cannot_hide_new_holder_positive() {
     mapping_reuse_case("outside", "candidate", true);
 }
+
+/// Privileged lane: isolated host-root Linux, KCMP_VM/KCMP_FILES, pidfs,
+/// pidfd_getfd and map_files visibility. Run serially in a 60-second scope with
+/// PrivateMounts=yes, MemoryMax=512M, TasksMax=2048, LimitNOFILE=524288.
+/// No io_uring capability is claimed: its existing tests remain independent.
+struct MemoryFixture {
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    root: std::path::PathBuf,
+    parent: u32,
+    member: u32,
+    generations: Vec<process::Process>,
+    pidfds: Vec<std::os::fd::OwnedFd>,
+}
+
+impl MemoryFixture {
+    fn start(mode: &str) -> Self {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        assert!(linux::is_real_root(), "isolated host-root lane required");
+        let executable = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .or_else(|| option_env!("HOLDER_MEMORY_FIXTURE").map(std::ffi::OsString::from))
+            .expect("run the packaged native C fixture, or supply HOLDER_MEMORY_FIXTURE");
+        let root = std::env::temp_dir().join(format!("holder-memory-{}-{}",
+            std::process::id(), linux::boot_time_ns().unwrap()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("candidate"), [0u8; 4096]).unwrap();
+        let mut child = Command::new(executable).args([mode]).arg(root.join("candidate"))
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let input = child.stdin.take();
+        let output = child.stdout.take().unwrap();
+        // Install ownership before any protocol assertions can unwind. Closing
+        // stdin releases clone/vfork children; their owner waits/reaps them.
+        let mut fixture = Self { child, input, root, parent: 0, member: 0,
+            generations: Vec::new(), pidfds: Vec::new() };
+        let mut line = String::new();
+        assert_ne!(std::io::BufReader::new(output).read_line(&mut line).unwrap(), 0);
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(fields.len(), 3, "{line}");
+        assert_eq!(fields[0], "READY");
+        fixture.parent = fields[1].parse().unwrap();
+        fixture.member = fields[2].parse().unwrap();
+        assert_eq!(fixture.parent, fixture.child.id());
+        assert_ne!(fixture.parent, fixture.member);
+        for pid in [fixture.parent, fixture.member] {
+            let generation = process::process(pid).unwrap();
+            let pidfd = if mode == "threads" && pid == fixture.member {
+                linux::pin_task(pid).unwrap()
+            } else { linux::pin_process(pid).unwrap() };
+            assert!(process::process(pid).unwrap().same_identity(&generation));
+            fixture.generations.push(generation);
+            fixture.pidfds.push(pidfd);
+        }
+        fixture
+    }
+
+    fn seal(&self) {
+        for (generation, pidfd) in self.generations.iter().zip(&self.pidfds) {
+            assert!(!linux::pidfd_terminated(pidfd).unwrap());
+            assert!(process::process(generation.pid).unwrap().same_identity(generation));
+        }
+    }
+
+    fn sharing(&self, expected: bool) {
+        self.seal();
+        assert_eq!(linux::same_memory_space(self.parent, self.member).unwrap(), expected);
+        assert_eq!(linux::same_memory_space(self.member, self.parent).unwrap(), expected);
+        self.seal();
+    }
+
+    fn finish(mut self) {
+        self.input.take();
+        assert!(self.child.wait().unwrap().success(), "owned fixture must reap its child successfully");
+        for pidfd in &self.pidfds {
+            assert!(linux::pidfd_terminated(pidfd).unwrap(),
+                "retained native generations must attest owned child/task cleanup");
+        }
+    }
+}
+
+impl Drop for MemoryFixture {
+    fn drop(&mut self) {
+        self.input.take();
+        // The native helper has a 40-second watchdog; its owned child has a
+        // 35-second watchdog and parent-death SIGKILL. Never signal a guessed PID.
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(self.root.join("candidate"));
+        let _ = std::fs::remove_dir(&self.root);
+    }
+}
+
+#[test]
+#[ignore = "isolated host-root Linux: actual KCMP_VM, pidfs; 60s/512M/2048 tasks/NOFILE 524288; serial"]
+fn actual_kcmp_vm_clone_vfork_and_nonsharing_fork_exec_controls() {
+    for (mode, shared) in [("clone", true), ("vfork", true), ("fork", false), ("exec", false)] {
+        let fixture = MemoryFixture::start(mode);
+        fixture.sharing(shared);
+        fixture.finish();
+    }
+}
+
+fn memory_class_case(mode: &str, shared: bool) {
+    use std::os::unix::fs::MetadataExt;
+    use std::rc::Rc;
+    use std::time::{Duration, Instant};
+    let fixture = MemoryFixture::start(mode);
+    fixture.sharing(shared);
+    let candidate = std::fs::metadata(fixture.root.join("candidate")).unwrap();
+    let identity = (candidate.dev(), candidate.ino());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let classes = scopes::MemoryClasses::new();
+    let mut parent = scopes::ProcessScope::discover(fixture.parent, deadline).unwrap();
+    parent.use_memory_classes(Rc::clone(&classes)).unwrap();
+    let mut processes = vec![parent];
+    if mode != "threads" {
+        let mut member = scopes::ProcessScope::discover(fixture.member, deadline).unwrap();
+        member.use_memory_classes(classes).unwrap();
+        processes.push(member);
+    } else {
+        assert_eq!(processes[0].tasks.len(), 9, "all eight owned native threads must be discovered");
+    }
+    let mut references = Vec::new();
+    for process in &processes {
+        for index in 0..process.tasks.len() {
+            let captured = process.collect_resources(index, deadline, None).unwrap()
+                .expect("ready owned task cannot be silently absent");
+            assert!(captured.mappings.iter().any(|(_, held)| held.identity == identity),
+                "every task context must retain the candidate mapping, including shared aliases");
+            // This is the collector's initial-map classification surface: stable
+            // cached maps are caller-classified, not re-issued as repair callbacks.
+            let candidate_negative = captured.mappings.iter().try_for_each(|(_, held)| {
+                scopes::qualify_object(held)?;
+                if held.identity == identity {
+                    Err(std::io::Error::other("candidate mapping HOLD"))
+                } else { Ok(()) }
+            });
+            assert!(candidate_negative.is_err(), "candidate-positive must never become native-negative");
+            captured.qualify_retained(deadline).unwrap();
+            references.push((process, index, captured));
+        }
+    }
+    assert!(references.len() >= 2);
+    let first = &references[0].2;
+    let first_charge = first.uncharged_mapping_pin_count();
+    assert_eq!(first_charge, first.mappings.len());
+    assert!(first_charge > 0);
+    for (_, _, captured) in references.iter().skip(1) {
+        assert_eq!(Rc::ptr_eq(&first.mappings, &captured.mappings), shared,
+            "native mm identity alone decides physical snapshot reuse");
+        let charged = captured.uncharged_mapping_pin_count();
+        assert_eq!(charged, if shared { 0 } else { captured.mappings.len() },
+            "physical mapping pins are charged once, not once per task alias");
+    }
+    for (process, index, captured) in &references {
+        assert!(process.task_present(*index, deadline).unwrap());
+        process.recheck_resources(*index, captured, deadline, None).unwrap();
+        captured.qualify_retained(deadline).unwrap();
+    }
+    fixture.seal();
+    drop(references);
+    drop(processes);
+    fixture.finish();
+}
+
+#[test]
+#[ignore = "isolated host-root Linux: KCMP_VM/KCMP_FILES, pidfs, pidfd_getfd, map_files; 60s/512M/2048 tasks/NOFILE 524288; serial"]
+fn actual_memory_classes_share_clone_vfork_but_not_fork_or_exec() {
+    for (mode, shared) in [("clone", true), ("vfork", true), ("fork", false), ("exec", false)] {
+        memory_class_case(mode, shared);
+    }
+}
+
+#[test]
+#[ignore = "isolated host-root Linux: KCMP_VM/KCMP_FILES, pidfs, pidfd_getfd, map_files; 60s/512M/2048 tasks/NOFILE 524288; serial"]
+fn actual_memory_class_threads_capture_once_keep_every_candidate_context() {
+    memory_class_case("threads", true);
+}

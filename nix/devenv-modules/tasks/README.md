@@ -318,6 +318,19 @@ pointer-shared snapshots are charged/counted once even when adopted by a closing
 witness. The receipt separately reports physical retained objects/ordinary FD
 pins and logical per-task authenticated table slots; shared tables do not merge
 task references or candidate effects.
+
+Mappings use a separate transaction-owned, bounded native memory-class registry.
+Only generation-sealed `kcmp(KCMP_VM)==0` admits sharing, including an actual
+CLONE_VM task outside its owner's thread group; a thread-group ID alone is
+never proof. Snapshots and bounded repairs retain shared native pins, charge
+physical objects once, and close their map table once per class/resource phase.
+Each alias is rechecked natively, and representative handoff requires retained
+generation/departure witnesses. Denied optional sharing falls back to independent
+complete captures; an established class that no longer closes stays protective.
+Root/cwd/executable/FD proofs and task-specific candidate/backing context remain
+independent: shared address space does not imply shared filesystem context.
+Real clone/vfork, fork/exec controls and multi-thread candidate mappings exercise
+native class sharing, unique physical charges and every task's positive effect.
 The ignored real
 `candidates::tests::actual_fd_snapshot_repair_preserves_positive_unknown_and_final_seals`
 uses an owned exec'd FD mutator and frozen native candidate coverage. It exercises

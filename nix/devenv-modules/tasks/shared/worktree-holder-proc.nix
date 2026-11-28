@@ -28,10 +28,15 @@ pkgs.runCommand "worktree-holder-proc"
     ${pkgs.lib.concatMapStringsSep "\n" (
       name: "cp ${./. + "/${name}"} ${pkgs.lib.escapeShellArg name}"
     ) sources}
-    rustc --edition=2024 -D warnings --test worktree-holder-proc.rs -o proc-tests
-    ./proc-tests
     mkdir -p "$out/lib" "$out/libexec" "$out/share/worktree-holder-proc"
+    $CC -std=c11 -O2 -Wall -Wextra -Werror \
+      ${./worktree-holder-proc-memory-fixture.c} \
+      -o "$out/libexec/worktree-holder-proc-memory-fixture"
+    HOLDER_MEMORY_FIXTURE="$out/libexec/worktree-holder-proc-memory-fixture" \
+      rustc --edition=2024 -D warnings --test worktree-holder-proc.rs -o proc-tests
+    ./proc-tests
     rustc --edition=2024 -D warnings --crate-name worktree_holder_proc --crate-type rlib worktree-holder-proc.rs -o "$out/lib/libworktree_holder_proc.rlib"
     cp worktree-holder-proc*.rs "$out/share/worktree-holder-proc/"
+    cp ${./worktree-holder-proc-memory-fixture.c} "$out/share/worktree-holder-proc/"
     cp proc-tests "$out/libexec/worktree-holder-proc-tests"
   ''

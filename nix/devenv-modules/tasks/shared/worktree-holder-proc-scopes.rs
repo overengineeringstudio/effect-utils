@@ -1,16 +1,19 @@
 //! Retained proc scopes and native resources, extracted from the production census.
 //! Failed proofs remain unqualified evidence; callers never treat errors as absence.
-//! Native KCMP_FILES classes share FD pins/seals, never task membership authority.
+//! Native KCMP_FILES/KCMP_VM classes share physical pins and closing seals,
+//! never task membership or task-specific namespace/reference authority.
 //! Five unpublished pair-repair passes belong to a process resource phase.
 //! Missing-before-pin or pair exhaustion invokes three bounded process-closing
 //! passes; every old pin remains qualified through final closure.
 //! map_files directory iteration is not a VMA snapshot. Repeated ranges,
 //! disappeared entries and changed native objects require a fresh pinned
 //! mapping set with a before/after membership and per-object identity seal.
-//! At most three mapping recaptures are shared by all tasks of this retained
-//! process (never reset by a resource phase). All old/new pins survive, and
-//! every repair requires native-negative proof with cumulative fresh charges.
-//! Permission/unsupported errors, positives, UNKNOWN and exhausted churn HOLD.
+//! At most three mapping recaptures are shared by a retained memory class
+//! (never reset by a resource phase). The originating process's cumulative
+//! repair budget is also retained across cross-TGID aliases. All old/new pins
+//! survive; every repair requires native-negative proof with fresh charges.
+//! Denied optional admission comparisons require independent full captures;
+//! failed established class proofs, positives, UNKNOWN and exhausted churn HOLD.
 use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::io;
@@ -266,6 +269,8 @@ pub struct ProcessScope {
     closing_passes: Cell<usize>,
     fd_repair_passes: Cell<usize>,
     mapping_passes: Rc<Cell<usize>>,
+    memory_classes: Rc<MemoryClasses>,
+    task_memory_class: RefCell<Vec<Option<Rc<MemoryClass>>>>,
     membership_passes: usize,
 }
 
@@ -285,10 +290,8 @@ pub struct References {
     pub cwd: Option<Held>,
     pub exe: Option<Held>,
     pub descriptors: Rc<DescriptorSnapshot>,
-    pub mappings: Vec<(String, Held)>,
-    mapping_repairs: RefCell<Vec<Vec<(String, Held)>>>,
-    mapping_incomplete: Cell<bool>,
-    mapping_passes: Rc<Cell<usize>>,
+    pub mappings: Rc<MappingSnapshot>,
+    memory: Rc<MemoryClass>,
     table: Rc<DescriptorTable>,
     /// Full-process follow-up pins remain alive with the selected snapshot.
     closing_witness: RefCell<Vec<(usize, References)>>,
@@ -331,6 +334,105 @@ struct FileClass {
     members: Vec<usize>,
     table: RefCell<Option<Rc<DescriptorTable>>>,
     collected_epoch: Cell<u64>,
+}
+
+/// Bounded by the census task budget and owned by one census transaction.
+/// No numeric PID or memory-class seal escapes its retained native witnesses.
+pub struct MemoryClasses {
+    classes: RefCell<Vec<Rc<MemoryClass>>>,
+    epoch: Cell<u64>,
+    members: Cell<usize>,
+    comparison_available: Cell<bool>,
+}
+impl MemoryClasses {
+    pub fn new() -> Rc<Self> {
+        Rc::new(Self { classes: RefCell::new(Vec::new()), epoch: Cell::new(0),
+            members: Cell::new(0), comparison_available: Cell::new(true) })
+    }
+}
+
+pub struct MappingSnapshot {
+    pins: Vec<(String, Held)>,
+    charged: Cell<bool>,
+}
+impl Deref for MappingSnapshot {
+    type Target = Vec<(String, Held)>;
+    fn deref(&self) -> &Self::Target { &self.pins }
+}
+impl MappingSnapshot {
+    fn new(pins: Vec<(String, Held)>) -> Rc<Self> {
+        Rc::new(Self { pins, charged: Cell::new(false) })
+    }
+    fn claim_charge(&self) -> bool { !self.charged.replace(true) }
+    fn prove(&self, task: &TaskScope, repair: &mut Option<&mut NativeNegativeProof<'_>>,
+        fresh: bool) -> io::Result<()> {
+        let charge = fresh && self.claim_charge();
+        prove_mappings(&self.pins, task, repair, charge)
+    }
+}
+struct MemoryClass {
+    members: RefCell<Vec<MemoryMember>>,
+    initial: RefCell<Option<Rc<MappingSnapshot>>>,
+    repairs: RefCell<Vec<Rc<MappingSnapshot>>>,
+    incomplete: Cell<bool>,
+    passes: Rc<Cell<usize>>,
+    sealed_epoch: Cell<u64>,
+}
+/// Independent pins let a cross-TGID class outlive its original representative.
+/// Handoff requires native departure, never a stale numeric-PID comparison.
+struct MemoryMember {
+    identity: Process,
+    tgid: u32,
+    scope: File,
+    mapping_scope: File,
+    leader: Process,
+    pidfd: OwnedFd,
+    group: File,
+}
+impl MemoryMember {
+    fn present(&self, deadline: Instant) -> io::Result<bool> {
+        deadline_check(deadline)?;
+        if linux::pidfd_terminated(&self.pidfd)? { return Ok(false); }
+        let checked: io::Result<()> = (|| {
+            if !process::process(self.identity.pid)?.same_identity(&self.identity) {
+                return Err(io::Error::other("memory member generation changed"));
+            }
+            let current = objects::pin_magic(format!("/proc/{}/task/{}", self.tgid, self.identity.pid))?;
+            let mapping = objects::pin_magic(format!("/proc/{}", self.identity.pid))?;
+            if objects::identity(&current)? != objects::identity(&self.scope)?
+                || objects::identity(&mapping)? != objects::identity(&self.mapping_scope)?
+                || !process::process(self.identity.pid)?.same_identity(&self.identity)
+            { return Err(io::Error::other("memory member proc generation changed")); }
+            Ok(())
+        })();
+        match checked {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+                && proven_task_departure(&self.leader, &self.pidfd, &self.group,
+                    self.identity.pid, deadline)? => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+impl MemoryClass {
+    fn recheck(&self, deadline: Instant) -> io::Result<()> {
+        let members = self.members.borrow();
+        let mut representative: Option<&MemoryMember> = None;
+        for member in members.iter() {
+            if !member.present(deadline)? { continue; }
+            if let Some(first) = representative {
+                // Both numeric arguments are bracketed by retained-generation
+                // and proc-inode seals; an error is UNKNOWN, never sharing.
+                if !linux::same_memory_space(first.identity.pid, member.identity.pid)? {
+                    return Err(io::Error::other("memory class membership changed"));
+                }
+                if !first.present(deadline)? || !member.present(deadline)? {
+                    return Err(io::Error::other("memory class changed during native proof"));
+                }
+            } else { representative = Some(member); }
+        }
+        Ok(())
+    }
 }
 /// One collection/closure phase. Outside a batch the public per-task APIs
 /// create their own phase, so a later direct recheck never reuses an old seal.
@@ -623,6 +725,88 @@ fn proven_task_departure(leader: &Process, pidfd: &OwnedFd, scope: &File,
 }
 
 impl ProcessScope {
+    /// Attach the transaction-owned registry before any resource collection.
+    pub fn use_memory_classes(&mut self, classes: Rc<MemoryClasses>) -> io::Result<()> {
+        if self.resource_epoch.get() != 0 || !self.task_memory_class.borrow().is_empty() {
+            return Err(io::Error::other("memory registry changed after collection"));
+        }
+        self.memory_classes = classes;
+        Ok(())
+    }
+
+    fn memory_class(&self, index: usize, deadline: Instant) -> io::Result<Rc<MemoryClass>> {
+        if let Some(Some(class)) = self.task_memory_class.borrow().get(index) {
+            class.recheck(deadline)?;
+            return Ok(Rc::clone(class));
+        }
+        if self.memory_classes.members.get() >= TASK_LIMIT {
+            return Err(io::Error::other("memory class task capacity"));
+        }
+        let task = &self.tasks[index];
+        task.recheck(deadline)?;
+        let mut shared = None;
+        for class in self.memory_classes.classes.borrow().iter() {
+            if !self.memory_classes.comparison_available.get() { break; }
+            class.recheck(deadline)?;
+            let members = class.members.borrow();
+            for member in members.iter() {
+                if !member.present(deadline)? { continue; }
+                task.recheck(deadline)?;
+                let same = match linux::same_memory_space(member.identity.pid, task.identity.pid) {
+                    Ok(same) => same,
+                    // Optional optimization denied: acquire independent pins
+                    // and a complete independent native closing proof instead.
+                    // Never turn an unavailable comparison into a shared seal.
+                    Err(error) if matches!(error.raw_os_error(), Some(1 | 13 | 38 | 95)) => {
+                        self.memory_classes.comparison_available.set(false);
+                        false
+                    }
+                    Err(error) => return Err(error),
+                };
+                if !member.present(deadline)? {
+                    return Err(io::Error::other("memory representative departed during admission"));
+                }
+                task.recheck(deadline)?;
+                if same { shared = Some(Rc::clone(class)); }
+                break;
+            }
+            if shared.is_some() { break; }
+        }
+        let member = MemoryMember {
+            identity: process::process(task.identity.pid)?, tgid: task.tgid,
+            scope: task.scope.try_clone()?, mapping_scope: task.mapping_scope.try_clone()?,
+            leader: self.recheck_leader(deadline)?, pidfd: self.pidfd.try_clone()?,
+            group: self.scope.try_clone()?,
+        };
+        task.recheck(deadline)?;
+        let class = match shared {
+            Some(class) => class,
+            None => {
+                let class = Rc::new(MemoryClass { members: RefCell::new(Vec::new()),
+                    initial: RefCell::new(None), repairs: RefCell::new(Vec::new()),
+                    incomplete: Cell::new(false), passes: Rc::clone(&self.mapping_passes),
+                    sealed_epoch: Cell::new(0) });
+                self.memory_classes.classes.borrow_mut().push(Rc::clone(&class));
+                class
+            }
+        };
+        class.members.borrow_mut().push(member);
+        self.memory_classes.members.set(self.memory_classes.members.get() + 1);
+        class.recheck(deadline)?;
+        let mut slots = self.task_memory_class.borrow_mut();
+        slots.resize_with(self.tasks.len(), || None);
+        slots[index] = Some(Rc::clone(&class));
+        Ok(class)
+    }
+
+    fn recheck_memory_classes(&self, deadline: Instant) -> io::Result<()> {
+        let mut seen = BTreeSet::new();
+        for class in self.task_memory_class.borrow().iter().flatten() {
+            if seen.insert(Rc::as_ptr(class) as usize) { class.recheck(deadline)?; }
+        }
+        Ok(())
+    }
+
     pub fn discover(pid: u32, deadline: Instant) -> io::Result<Self> {
         deadline_check(deadline)?;
         let identity = process::process(pid)?;
@@ -664,7 +848,8 @@ impl ProcessScope {
             file_classes: Vec::new(), task_file_class: Vec::new(),
             resource_epoch: Cell::new(0), resource_phase_active: Cell::new(false),
             closing_passes: Cell::new(0), fd_repair_passes: Cell::new(0), membership_passes: 0,
-            mapping_passes: Rc::new(Cell::new(0)) };
+            mapping_passes: Rc::new(Cell::new(0)), memory_classes: MemoryClasses::new(),
+            task_memory_class: RefCell::new(Vec::new()) };
         captured.close_discovery_membership(deadline)?;
         captured.file_classes.clear();
         captured.task_file_class.clear();
@@ -794,8 +979,10 @@ impl ProcessScope {
     fn start_resource_phase(&self, deadline: Instant) -> io::Result<ResourcePhase<'_>> {
         deadline_check(deadline)?;
         if self.resource_phase_active.get() { return Err(io::Error::other("nested process resource phase")); }
-        self.resource_epoch.set(self.resource_epoch.get().checked_add(1)
-            .ok_or_else(|| io::Error::other("process resource epoch exhausted"))?);
+        let epoch = self.memory_classes.epoch.get().checked_add(1)
+            .ok_or_else(|| io::Error::other("resource epoch exhausted"))?;
+        self.memory_classes.epoch.set(epoch);
+        self.resource_epoch.set(epoch);
         self.fd_repair_passes.set(0);
         self.resource_phase_active.set(true);
         Ok(ResourcePhase(self))
@@ -828,7 +1015,7 @@ impl ProcessScope {
             references.prove_repaired_descriptors(&self.tasks[index], &mut proof)?;
         }
         self.recheck_task_scopes(deadline)?;
-        for (index, references) in resources {
+        for (index, references) in resources.clone() {
             if !self.task_present(index, deadline)? || !seen.remove(&self.task_file_class[index]) { continue; }
             match check_descriptors(&references.table.latest(), &self.tasks[index], deadline) {
                 Ok(()) => (),
@@ -839,8 +1026,31 @@ impl ProcessScope {
                 Err(error) => return Err(error),
             }
         }
+        self.finish_mapping_classes(resources, deadline, &mut proof)?;
         self.recheck(deadline)
     }
+
+    fn finish_mapping_classes<'a>(&self,
+        resources: impl Iterator<Item = (usize, &'a References)> + Clone, deadline: Instant,
+        proof: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        let mut seen = BTreeSet::new();
+        for (index, references) in resources.clone() {
+            if !self.task_present(index, deadline)?
+                || !seen.insert(Rc::as_ptr(&references.memory) as usize) { continue; }
+            references.memory.sealed_epoch.set(0);
+            references.recheck_mappings(&self.tasks[index], deadline, proof, self.resource_epoch.get())
+                .map_err(descriptor_proof_error)?;
+        }
+        // Logical task views remain independent even when their mm is shared.
+        // A final class repair is classified in every live alias's own view.
+        for (index, references) in resources {
+            if !self.task_present(index, deadline)? { continue; }
+            references.prove_mapping_repairs(&self.tasks[index], proof)?;
+            references.memory.recheck(deadline)?;
+        }
+        Ok(())
+    }
+
 
     /// A standalone selected-task phase is not a complete-process census.
     /// Reclose its FD pair after root/cwd/exe/maps, without checking unrelated
@@ -859,6 +1069,7 @@ impl ProcessScope {
                 self.close_missing_descriptors(index, references, deadline, &mut proof)
                     .map_err(descriptor_proof_error)?;
             }
+            self.finish_mapping_classes(std::iter::once((index, references)), deadline, &mut proof)?;
             self.tasks[index].recheck(deadline)?;
             self.recheck_task_file_class(index, deadline)
         })();
@@ -967,6 +1178,7 @@ impl ProcessScope {
     pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
         self.recheck_task_scopes(deadline)?;
         self.recheck_file_classes(deadline)?;
+        self.recheck_memory_classes(deadline)?;
         self.recheck_leader(deadline).map(|_| ())
     }
 
@@ -1020,8 +1232,8 @@ impl ProcessScope {
                 let prior = if class.collected_epoch.get() == self.resource_epoch.get() {
                     class.table.borrow().clone()
                 } else { None };
-                let references = References::collect(task, all_terminal, deadline, &mut repair, prior,
-                    Rc::clone(&self.mapping_passes))?;
+                let memory = self.memory_class(index, deadline)?;
+                let references = References::collect(task, all_terminal, deadline, &mut repair, prior, memory)?;
                 *class.table.borrow_mut() = Some(Rc::clone(&references.table));
                 class.collected_epoch.set(self.resource_epoch.get());
                 if references.table.missing.get() {
@@ -1110,6 +1322,9 @@ impl ProcessScope {
         while self.closing_passes.get() < PROCESS_CLOSING_PASSES {
             self.closing_passes.set(self.closing_passes.get() + 1);
             self.recheck(deadline)?;
+            for class in self.task_memory_class.borrow().iter().flatten() {
+                class.sealed_epoch.set(0);
+            }
             let all_terminal = self.terminal_group(deadline)?;
             let mut pass = Vec::new();
             let mut incomplete = false;
@@ -1118,8 +1333,9 @@ impl ProcessScope {
             for (index, task) in self.tasks.iter().enumerate() {
                 if !self.task_present(index, deadline)? { continue; }
                 let class = self.task_file_class[index];
-                let snapshot = References::collect(task, all_terminal, deadline, repair, tables[class].clone(),
-                    Rc::clone(&self.mapping_passes))?;
+                let memory = self.memory_class(index, deadline)?;
+                let snapshot = References::collect(task, all_terminal, deadline, repair,
+                    tables[class].clone(), memory)?;
                 tables[class] = Some(Rc::clone(&snapshot.table));
                 snapshot.prove_resources(task, repair, true)?;
                 incomplete |= snapshot.table.missing.get();
@@ -1238,7 +1454,7 @@ impl DescriptorTable {
 impl References {
     fn collect(task: &TaskScope, all_terminal: bool, deadline: Instant,
         _repair: &mut Option<&mut NativeNegativeProof<'_>>,
-        prior: Option<Rc<DescriptorTable>>, mapping_passes: Rc<Cell<usize>>) -> io::Result<Self> {
+        prior: Option<Rc<DescriptorTable>>, memory: Rc<MemoryClass>) -> io::Result<Self> {
         let base = scope_path(&task.scope);
         let no_mm = no_mm_role(task, all_terminal, deadline)?;
         let root = pin_optional(format!("{base}/root"), no_mm, deadline)?;
@@ -1249,15 +1465,20 @@ impl References {
         { return Err(io::Error::other("invalid task directory capability")); }
         let table = match prior { Some(table) => table, None => DescriptorTable::capture(task, deadline)? };
         let descriptors = Rc::clone(&table.initial);
-        let (mappings, mapping_incomplete) = capture_mappings(task, deadline)
-            .map_err(descriptor_proof_error)?;
+        memory.recheck(deadline)?;
+        if memory.initial.borrow().is_none() {
+            let (pins, incomplete) = capture_mappings(task, deadline).map_err(descriptor_proof_error)?;
+            *memory.initial.borrow_mut() = Some(MappingSnapshot::new(pins));
+            memory.incomplete.set(incomplete);
+            memory.recheck(deadline)?;
+        }
+        let mappings = Rc::clone(memory.initial.borrow().as_ref().unwrap());
         if no_mm && (exe.is_some() || !descriptors.is_empty() || table.missing.get() || !mappings.is_empty()) {
             return Err(io::Error::other("resource-empty task gained user resources"));
         }
         for held in root.iter().chain(cwd.iter()).chain(exe.iter()) { qualify_object(held)?; }
-        Ok(Self { root, cwd, exe, descriptors, mappings, no_mm, table,
-            mapping_repairs: RefCell::new(Vec::new()), mapping_incomplete: Cell::new(mapping_incomplete),
-            mapping_passes, closing_witness: RefCell::new(Vec::new()) })
+        Ok(Self { root, cwd, exe, descriptors, mappings, no_mm, table, memory,
+            closing_witness: RefCell::new(Vec::new()) })
     }
 
     fn recheck_task(&self, task: &TaskScope, all_terminal: bool, deadline: Instant,
@@ -1278,7 +1499,7 @@ impl References {
         }
         self.recheck_descriptors(task, deadline, repair, epoch, budget)?;
         // Mapping failures cannot escape into whole-task recapture.
-        self.recheck_mappings(task, deadline, repair).map_err(descriptor_proof_error)?;
+        self.recheck_mappings(task, deadline, repair, epoch).map_err(descriptor_proof_error)?;
         if no_mm_role(task, all_terminal, deadline)? != self.no_mm {
             return Err(io::Error::other("task resources changed during recheck"));
         }
@@ -1297,11 +1518,11 @@ impl References {
         let proof = repair.as_mut().ok_or_else(|| io::Error::other("missing native process proof"))?;
         for (kind, held) in self.root.iter().map(|held| (ResourceKind::Root, held))
             .chain(self.cwd.iter().map(|held| (ResourceKind::Cwd, held)))
-            .chain(self.exe.iter().map(|held| (ResourceKind::Exe, held)))
-            .chain(self.mappings.iter().map(|(_, held)| (ResourceKind::Map, held))) {
+            .chain(self.exe.iter().map(|held| (ResourceKind::Exe, held))) {
             qualify_object(held)?;
             (**proof)(task, held, kind, fresh).map_err(descriptor_proof_error)?;
         }
+        self.mappings.prove(task, repair, fresh)?;
         self.prove_mapping_repairs(task, repair)?;
         self.table.prove(task, repair, fresh)?;
         Ok(())
@@ -1332,8 +1553,8 @@ impl References {
             deadline_check(deadline)?;
             qualify_object(held)?;
         }
-        for snapshot in self.mapping_repairs.borrow().iter() {
-            for (_, held) in snapshot {
+        for snapshot in self.memory.repairs.borrow().iter() {
+            for (_, held) in snapshot.iter() {
                 deadline_check(deadline)?;
                 qualify_object(held)?;
             }
@@ -1364,11 +1585,33 @@ impl References {
     }
 
     pub fn closing_non_descriptor_pin_count(&self) -> usize {
-        self.mapping_repairs.borrow().iter().map(Vec::len).sum::<usize>()
+        self.memory.repairs.borrow().iter().map(|snapshot| snapshot.len()).sum::<usize>()
             + self.closing_witness.borrow().iter().map(|(_, snapshot)|
                 snapshot.root.iter().count() + snapshot.cwd.iter().count()
                     + snapshot.exe.iter().count() + snapshot.mappings.len()
                     + snapshot.closing_non_descriptor_pin_count()).sum::<usize>()
+    }
+
+    pub fn uncharged_mapping_pin_count(&self) -> usize {
+        if self.mappings.claim_charge() { self.mappings.len() } else { 0 }
+    }
+
+    /// Count physical mapping pins across all logical aliases and witnesses.
+    pub fn unique_mapping_pin_count(&self, seen: &mut BTreeSet<usize>) -> usize {
+        let mut total = 0;
+        for snapshot in std::iter::once(&self.mappings).chain(self.memory.repairs.borrow().iter()) {
+            if seen.insert(Rc::as_ptr(snapshot) as usize) { total += snapshot.len(); }
+        }
+        for (_, witness) in self.closing_witness.borrow().iter() {
+            total += witness.unique_mapping_pin_count(seen);
+        }
+        total
+    }
+
+    pub fn closing_context_pin_count(&self) -> usize {
+        self.closing_witness.borrow().iter().map(|(_, snapshot)|
+            snapshot.root.iter().count() + snapshot.cwd.iter().count()
+                + snapshot.exe.iter().count() + snapshot.closing_context_pin_count()).sum()
     }
 
     pub fn current_descriptor_count(&self) -> usize {
@@ -1377,52 +1620,58 @@ impl References {
 
     fn prove_mapping_repairs(&self, task: &TaskScope,
         repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
-        for snapshot in self.mapping_repairs.borrow().iter() {
-            prove_mappings(snapshot, task, repair, false)?;
+        for snapshot in self.memory.repairs.borrow().iter() {
+            snapshot.prove(task, repair, false)?;
         }
         Ok(())
     }
 
     fn recheck_mappings(&self, task: &TaskScope, deadline: Instant,
-        repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        repair: &mut Option<&mut NativeNegativeProof<'_>>, epoch: u64) -> io::Result<()> {
+        self.memory.recheck(deadline)?;
+        if self.memory.sealed_epoch.get() == epoch {
+            return self.prove_mapping_repairs(task, repair);
+        }
         loop {
             let mut changed = Vec::new();
             let checked = {
-                let snapshots = self.mapping_repairs.borrow();
+                let snapshots = self.memory.repairs.borrow();
                 let latest = snapshots.last().unwrap_or(&self.mappings);
-                if self.mapping_incomplete.get() {
+                if self.memory.incomplete.get() {
                     Err(io::Error::new(io::ErrorKind::Interrupted, "incomplete mapping capture"))
                 } else { check_mappings(latest, task, deadline, &mut changed) }
             };
             if !changed.is_empty() {
-                self.mapping_repairs.borrow_mut().push(changed);
-                self.mapping_incomplete.set(true);
-                if repair.is_some() {
-                    let snapshots = self.mapping_repairs.borrow();
-                    prove_mappings(snapshots.last().unwrap(), task, repair, true)?;
-                }
+                let snapshot = MappingSnapshot::new(changed);
+                self.memory.repairs.borrow_mut().push(Rc::clone(&snapshot));
+                self.memory.incomplete.set(true);
+                if repair.is_some() { snapshot.prove(task, repair, true)?; }
             }
             match checked {
-                Ok(()) => return self.prove_mapping_repairs(task, repair),
+                Ok(()) => {
+                    self.memory.recheck(deadline)?;
+                    self.prove_mapping_repairs(task, repair)?;
+                    self.memory.sealed_epoch.set(epoch);
+                    return Ok(());
+                }
                 Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Interrupted)
                     && repair.is_some() => (),
                 Err(error) => return Err(error),
             }
-            // Same-range/different-object observations remain separate pins.
-            // A positive or UNKNOWN in ANY old snapshot prevents repair.
-            prove_mappings(&self.mappings, task, repair, false)?;
+            // Every old/replacement pin survives and must be native negative.
+            self.mappings.prove(task, repair, false)?;
             self.prove_mapping_repairs(task, repair)?;
-            if self.mapping_passes.get() >= PROCESS_CLOSING_PASSES {
+            if self.memory.passes.get() >= PROCESS_CLOSING_PASSES {
                 return Err(io::Error::other("process mapping closing passes exhausted"));
             }
-            self.mapping_passes.set(self.mapping_passes.get() + 1);
+            self.memory.passes.set(self.memory.passes.get() + 1);
+            self.memory.recheck(deadline)?;
             task.recheck(deadline)?;
             let (pins, incomplete) = capture_mappings(task, deadline)?;
-            self.mapping_repairs.borrow_mut().push(pins);
-            self.mapping_incomplete.set(incomplete);
-            // Charge each new retained pin exactly once, before proceeding.
-            let snapshots = self.mapping_repairs.borrow();
-            prove_mappings(snapshots.last().unwrap(), task, repair, true)?;
+            let snapshot = MappingSnapshot::new(pins);
+            self.memory.repairs.borrow_mut().push(Rc::clone(&snapshot));
+            self.memory.incomplete.set(incomplete);
+            snapshot.prove(task, repair, true)?;
         }
     }
 
