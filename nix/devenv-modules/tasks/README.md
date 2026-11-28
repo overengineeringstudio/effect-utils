@@ -498,6 +498,15 @@ retaining every old table, repair and positive pin. Actual non-leader exit,
 comparison-boundary departure and missing-FD repair controls require survivor
 closure and preserve the candidate-mapping veto.
 
+A memory-class member's generation is its native-pinned PID/start time and
+retained task/top-level proc-directory identities, not its PPID. Real reparenting
+can change PPID while the task, pidfds and mm remain live. Native `KCMP_VM`
+still authorizes class membership; all departure, mapping and positive-pin
+proofs remain mandatory. Task/runtime ownership identities continue to include
+parentage. The owned reparent regression preserves candidate mappings and
+rejects reuse of the old ownership scope while admitting the same native mm
+under a freshly authenticated task scope.
+
 FD closure may replace reopening/requalifying an unchanged fixed native regular
 file or FIFO with a current-slot metadata identity check when the candidate
 matcher proves its device disjoint. Exact store positives and every retained

@@ -249,6 +249,70 @@ static int member_exit_fixture(void) {
     return 21;
 }
 
+/* Reparent only an owned mapped representative. The supervisor is its own
+ * subreaper; closing the two control pipes releases and reaps both children. */
+static int reparent_fixture(void) {
+    int parent_control[2], representative_control[2], ready[2];
+    if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0) fail("owned subreaper");
+    if (pipe2(parent_control, O_CLOEXEC) || pipe2(representative_control, O_CLOEXEC)
+        || pipe2(ready, O_CLOEXEC)) fail("reparent pipes");
+    pid_t parent = fork();
+    if (parent < 0) fail("intermediate parent");
+    if (parent == 0) {
+        alarm(35);
+        close(parent_control[1]); close(representative_control[1]); close(ready[0]);
+        pid_t representative = fork();
+        if (representative < 0) _exit(25);
+        if (representative == 0) {
+            alarm(35);
+            close(parent_control[0]);
+            pid_t pid = getpid();
+            if (write(ready[1], &pid, sizeof(pid)) != (ssize_t)sizeof(pid)) _exit(26);
+            close(ready[1]);
+            char command;
+            ssize_t result;
+            do { result = read(representative_control[0], &command, 1); }
+            while (result < 0 && errno == EINTR);
+            _exit(result == 0 ? 0 : 27);
+        }
+        close(representative_control[0]); close(ready[1]);
+        char command;
+        ssize_t result;
+        do { result = read(parent_control[0], &command, 1); }
+        while (result < 0 && errno == EINTR);
+        _exit(result == 0 ? 0 : 28);
+    }
+    close(parent_control[0]); close(representative_control[0]); close(ready[1]);
+    pid_t representative;
+    ssize_t result;
+    do { result = read(ready[0], &representative, sizeof(representative)); }
+    while (result < 0 && errno == EINTR);
+    if (result != (ssize_t)sizeof(representative)) fail("reparent readiness");
+    close(ready[0]);
+    printf("READY %ld %ld\n", (long)parent, (long)representative);
+    if (fflush(stdout)) fail("reparent ready");
+    char command;
+    do { result = read(STDIN_FILENO, &command, 1); } while (result < 0 && errno == EINTR);
+    if (result != 0 && (result != 1 || command != 'p')) return 29;
+    int requested = result == 1;
+    close(parent_control[1]);
+    int status;
+    pid_t waited;
+    do { waited = waitpid(parent, &status, 0); } while (waited < 0 && errno == EINTR);
+    if (waited != parent || !WIFEXITED(status) || WEXITSTATUS(status))
+        fail("reap intermediate parent");
+    if (requested) {
+        if (printf("REPARENTED\n") < 0 || fflush(stdout)) fail("reparent acknowledgement");
+        do { result = read(STDIN_FILENO, &command, 1); } while (result < 0 && errno == EINTR);
+        if (result != 0 && (result != 1 || command != 'q')) return 30;
+    }
+    close(representative_control[1]);
+    do { waited = waitpid(representative, &status, 0); } while (waited < 0 && errno == EINTR);
+    if (waited != representative || !WIFEXITED(status) || WEXITSTATUS(status))
+        fail("reap owned representative");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 3) return 64;
     alarm(40);
@@ -268,6 +332,7 @@ int main(int argc, char **argv) {
     map_candidate(argv[2]);
     if (!strcmp(argv[1], "many-clone")) return many_members();
     if (!strcmp(argv[1], "member-exit")) return member_exit_fixture();
+    if (!strcmp(argv[1], "reparent")) return reparent_fixture();
     split_filesystem = !strcmp(argv[1], "split-fs-threads");
     if (!strcmp(argv[1], "threads") || !strcmp(argv[1], "large-threads") || split_filesystem) {
         if (pipe2(thread_ready, O_CLOEXEC)) fail("thread ready pipe");

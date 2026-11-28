@@ -551,6 +551,12 @@ struct MemoryMember {
     generation_epoch: Cell<u64>,
 }
 impl MemoryMember {
+    // Parentage is ownership metadata, not an mm-generation identity. A live
+    // native-pinned task can be reparented without changing pid/start or mm.
+    // TaskScope/runtime policy still use their stronger ownership identity.
+    fn same_generation(&self, current: &Process) -> bool {
+        current.pid == self.identity.pid && current.start == self.identity.start
+    }
     fn departed(&self, deadline: Instant) -> io::Result<bool> {
         deadline_check(deadline)?;
         if let Some(pin) = &self.task_pin {
@@ -577,14 +583,14 @@ impl MemoryMember {
         let checked: io::Result<()> = (|| {
             #[cfg(test)]
             MEMORY_MEMBER_GENERATION_WORK.with(|work| work.set(work.get() + 1));
-            if !process::process(self.identity.pid)?.same_identity(&self.identity) {
+            if !self.same_generation(&process::process(self.identity.pid)?) {
                 return Err(io::Error::other("memory member generation changed"));
             }
             let current = objects::pin_magic(format!("/proc/{}/task/{}", self.tgid, self.identity.pid))?;
             let mapping = objects::pin_magic(format!("/proc/{}", self.identity.pid))?;
             if objects::identity(&current)? != objects::identity(&self.scope)?
                 || objects::identity(&mapping)? != objects::identity(&self.mapping_scope)?
-                || !process::process(self.identity.pid)?.same_identity(&self.identity)
+                || !self.same_generation(&process::process(self.identity.pid)?)
             { return Err(io::Error::other("memory member proc generation changed")); }
             Ok(())
         })();
@@ -2335,5 +2341,76 @@ mod member_generation_memo_tests {
         child.0.kill().unwrap();
         child.0.wait().unwrap();
         assert!(!class.members.borrow()[0].present(deadline).unwrap());
+    }
+
+    #[test]
+    #[ignore = "real-root Linux pidfds/KCMP_VM; packaged owned memory fixture; serial"]
+    fn actual_reparented_memory_representative_keeps_generation_and_candidate_pins() {
+        use std::io::{BufRead, Write};
+        use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+        struct Owned {
+            child: Child, input: Option<ChildStdin>,
+            output: std::io::BufReader<ChildStdout>, root: std::path::PathBuf,
+        }
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                self.input.take();
+                let _ = self.child.kill(); let _ = self.child.wait();
+                let _ = fs::remove_file(self.root.join("candidate"));
+                let _ = fs::remove_dir(&self.root);
+            }
+        }
+        let root = std::env::temp_dir().join(format!("holder-reparent-{}-{}",
+            std::process::id(), linux::boot_time_ns().unwrap()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("candidate"), [0u8; 4096]).unwrap();
+        let candidate = File::open(root.join("candidate")).unwrap();
+        let candidate_identity = objects::identity(&candidate).unwrap();
+        let fixture = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .expect("provide the packaged owned memory fixture");
+        let mut child = Command::new(fixture).arg("reparent").arg(root.join("candidate"))
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let input = child.stdin.take();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut owner = Owned { child, input, output, root };
+        let mut line = String::new();
+        assert_ne!(owner.output.read_line(&mut line).unwrap(), 0);
+        let ready = line.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(ready.len(), 3); assert_eq!(ready[0], "READY");
+        let parent = ready[1].parse::<u32>().unwrap();
+        let pid = ready[2].parse::<u32>().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(15);
+        let before = process::process(pid).unwrap();
+        assert_eq!(before.parent, parent);
+        let classes = MemoryClasses::new();
+        let mut original = ProcessScope::discover(pid, deadline).unwrap();
+        original.use_memory_classes(Rc::clone(&classes)).unwrap();
+        let index = original.task_index(pid).unwrap();
+        let alias = original.memory_class(index, deadline).unwrap();
+        let pins = original.collect_resources(index, deadline, None).unwrap().unwrap();
+        assert!(pins.mappings.iter().any(|(_, held)| held.identity == candidate_identity));
+        owner.input.as_mut().unwrap().write_all(b"p").unwrap();
+        line.clear(); assert_ne!(owner.output.read_line(&mut line).unwrap(), 0);
+        assert_eq!(line.trim(), "REPARENTED");
+        let after = process::process(pid).unwrap();
+        assert_eq!((before.pid, before.start), (after.pid, after.start));
+        assert_eq!(after.parent, owner.child.id());
+        assert!(!before.same_identity(&after), "ownership identity must still include parentage");
+        assert!(!original.terminated().unwrap());
+        assert!(alias.class.members.borrow()[alias.member].present(deadline).unwrap());
+        alias.recheck(deadline).unwrap();
+        // Parentage policy remains strict outside native memory-class identity.
+        assert!(original.recheck(deadline).is_err());
+        let mut current = ProcessScope::discover(pid, deadline).unwrap();
+        current.use_memory_classes(Rc::clone(&classes)).unwrap();
+        let current_index = current.task_index(pid).unwrap();
+        let admitted = current.memory_class(current_index, deadline).unwrap();
+        assert!(Rc::ptr_eq(&alias.class, &admitted.class));
+        let current_pins = current.collect_resources(current_index, deadline, None).unwrap().unwrap();
+        assert!(current_pins.mappings.iter().any(|(_, held)| held.identity == candidate_identity));
+        classes.recheck(deadline).unwrap();
+        assert!(pins.mappings.iter().any(|(_, held)| held.identity == candidate_identity));
+        owner.input.as_mut().unwrap().write_all(b"q").unwrap();
+        assert!(owner.child.wait().unwrap().success());
     }
 }
