@@ -518,6 +518,14 @@ parentage. The owned reparent regression preserves candidate mappings and
 rejects reuse of the old ownership scope while admitting the same native mm
 under a freshly authenticated task scope.
 
+Distinct-mm lookup brackets its negative-only search with one opening and one
+closing full target seal. An unequal native comparison merely rejects sharing
+and grants no negative holder evidence, so it does not repeat target credential
+and namespace reads for every rejected class. Positive admission retains its
+fresh target seal, native `KCMP_VM`, representative liveness and complete class
+closure. The native many-class control bounds target seals independently of
+the number of rejected classes and rejects departure during admission.
+
 FD closure may replace reopening/requalifying an unchanged fixed native regular
 file or FIFO with a current-slot metadata identity check when the candidate
 matcher proves its device disjoint. Exact store positives and every retained

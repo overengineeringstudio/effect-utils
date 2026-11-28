@@ -1015,7 +1015,6 @@ impl ProcessScope {
                 let members = class.members.borrow();
                 let Some(representative) = class.live_representative(&members, deadline)? else { break; };
                 let member = &members[representative];
-                task.recheck(deadline)?;
                 let same = match compare_memory(member.identity.pid, task.identity.pid) {
                     Ok(same) => same,
                     // Denied optimization requires independent full capture.
@@ -1036,8 +1035,14 @@ impl ProcessScope {
                     if pass + 1 < PROCESS_CLOSING_PASSES { continue; }
                     return Err(io::Error::other("memory representative departure budget exhausted"));
                 }
-                task.recheck(deadline)?;
-                if same { shared = Some(Rc::clone(class)); }
+                // Unequal comparisons only reject a sharing optimization. The
+                // opening target seal and final admission seal bracket that
+                // search; re-reading credentials/namespaces for every rejected
+                // class adds quadratic metadata work without new authority.
+                if same {
+                    task.recheck(deadline)?;
+                    shared = Some(Rc::clone(class));
+                }
                 break;
             }
             if shared.is_some() { break; }
@@ -2412,5 +2417,87 @@ mod member_generation_memo_tests {
         assert!(pins.mappings.iter().any(|(_, held)| held.identity == candidate_identity));
         owner.input.as_mut().unwrap().write_all(b"q").unwrap();
         assert!(owner.child.wait().unwrap().success());
+    }
+
+    #[test]
+    #[ignore = "requires isolated native-root Linux pidfds/KCMP_VM; serial, 60s/512M"]
+    fn actual_many_distinct_memory_classes_bound_target_seals_and_keep_admission_vetoes() {
+        use std::{cell::RefCell, process::{Child, Command, Stdio}, time::Duration};
+        struct Owned(Vec<Child>);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                for child in &mut self.0 { let _ = child.kill(); let _ = child.wait(); }
+            }
+        }
+        struct Hook;
+        impl Drop for Hook { fn drop(&mut self) { descriptor_capture_hook(None); } }
+        fn spawn() -> Child {
+            Command::new("sleep").arg("60").stdin(Stdio::null())
+                .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+        }
+        fn scope(pid: u32, classes: &Rc<MemoryClasses>, deadline: Instant) -> ProcessScope {
+            let mut process = ProcessScope::discover(pid, deadline).unwrap();
+            process.use_memory_classes(Rc::clone(classes)).unwrap();
+            process
+        }
+        const DISTINCT: usize = 64;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let classes = MemoryClasses::new();
+        let mut children = Owned(Vec::with_capacity(DISTINCT + 1));
+        let mut scopes = Vec::with_capacity(DISTINCT + 1);
+        for _ in 0..DISTINCT {
+            children.0.push(spawn());
+            let pid = children.0.last().unwrap().id();
+            let process = scope(pid, &classes, deadline);
+            process.memory_class(0, deadline).unwrap();
+            scopes.push(process);
+        }
+        assert!(classes.comparison_available.get(), "must exercise native comparisons");
+        assert_eq!(classes.classes.borrow().len(), DISTINCT, "exec'd children have distinct mm");
+        children.0.push(spawn());
+        let pid = children.0.last().unwrap().id();
+        let target = scope(pid, &classes, deadline);
+        let validations = Rc::new(Cell::new(0));
+        let observed = Rc::clone(&validations);
+        descriptor_capture_hook(Some(Box::new(move |stage| {
+            if matches!(stage, DescriptorCaptureStage::TaskValidated(tid) if tid == pid) {
+                observed.set(observed.get() + 1);
+            }
+        })));
+        let hook = Hook;
+        memory_class_work(true);
+        let started = Instant::now();
+        let admitted = target.memory_class(0, deadline).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "bounded native negative class search");
+        assert_eq!(validations.get(), 2, "one opening and closing target seal, not two per class");
+        assert!(memory_class_work(false).1 >= DISTINCT, "the real unequal KCMP search must run");
+        assert_eq!(classes.classes.borrow().len(), DISTINCT + 1);
+
+        // A positive lookup after every unequal class still keeps its fresh
+        // positive-admission seal and native sharing authority.
+        let same = scope(pid, &classes, deadline);
+        validations.set(0);
+        let shared = same.memory_class(0, deadline).unwrap();
+        assert!(Rc::ptr_eq(&admitted.class, &shared.class));
+        assert_eq!(validations.get(), 3, "positive admission keeps its extra fresh seal");
+        drop(hook);
+
+        let dying = Rc::new(RefCell::new(Owned(vec![spawn()])));
+        let dying_pid = dying.borrow().0[0].id();
+        let process = scope(dying_pid, &classes, deadline);
+        let kill = Rc::clone(&dying);
+        descriptor_capture_hook(Some(Box::new(move |stage| {
+            if matches!(stage, DescriptorCaptureStage::TaskValidated(tid) if tid == dying_pid) {
+                let mut owner = kill.borrow_mut();
+                let child = &mut owner.0[0];
+                child.kill().unwrap(); child.wait().unwrap();
+            }
+        })));
+        let hook = Hook;
+        assert!(process.memory_class(0, deadline).is_err(),
+            "departure after the opening seal cannot acquire sharing authority");
+        assert_eq!(classes.classes.borrow().len(), DISTINCT + 1);
+        drop(hook);
+        classes.recheck(deadline).unwrap();
     }
 }
