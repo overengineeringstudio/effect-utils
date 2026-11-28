@@ -63,19 +63,38 @@ const annotationsFromContext = (
 
 const normalizeSoftBreaks = (value: string): string => value.replace(/\r?\n/gu, ' ')
 
-const textSegment = ({
+/** Notion rejects any `rich_text` text segment longer than 2000 UTF-16 code units. */
+const RICH_TEXT_MAX_LENGTH = 2000
+
+/** Split content into segment-sized chunks without separating a surrogate pair. */
+const splitRichTextContent = (content: string): readonly string[] => {
+  if (content.length <= RICH_TEXT_MAX_LENGTH) return [content]
+  const chunks: string[] = []
+  let start = 0
+  while (start < content.length) {
+    let end = Math.min(start + RICH_TEXT_MAX_LENGTH, content.length)
+    const last = content.charCodeAt(end - 1)
+    if (end < content.length && last >= 0xd800 && last <= 0xdbff) end -= 1
+    chunks.push(content.slice(start, end))
+    start = end
+  }
+  return chunks
+}
+
+/** Text segments sharing one annotation and link frame, each within Notion's length limit. */
+const textSegments = ({
   content,
   context = {},
 }: {
   readonly content: string
   readonly context?: RichTextContext
-}): NotionRichTextCreate => {
+}): readonly NotionRichTextCreate[] => {
   const annotations = annotationsFromContext(context)
-  return {
-    type: 'text',
-    text: context.link === undefined ? { content } : { content, link: { url: context.link } },
-    ...(annotations === undefined ? {} : { annotations }),
-  }
+  const link = context.link === undefined ? undefined : { url: context.link }
+  return splitRichTextContent(content).map((chunk): NotionRichTextCreate => {
+    const text = link === undefined ? { content: chunk } : { content: chunk, link }
+    return annotations === undefined ? { type: 'text', text } : { type: 'text', text, annotations }
+  })
 }
 
 const decodeEntities = (value: string): string =>
@@ -171,18 +190,20 @@ const richTextFromNodes = ({
     }
     if (node.type === 'text') {
       if (node.value !== undefined && node.value.length > 0) {
-        richText.push(textSegment({ content: normalizeSoftBreaks(node.value), context }))
+        richText.push(...textSegments({ content: normalizeSoftBreaks(node.value), context }))
       }
       continue
     }
 
     if (node.type === 'break') {
-      richText.push(textSegment({ content: '\n', context }))
+      richText.push(...textSegments({ content: '\n', context }))
       continue
     }
 
     if (node.type === 'inlineCode') {
-      richText.push(textSegment({ content: node.value ?? '', context: { ...context, code: true } }))
+      richText.push(
+        ...textSegments({ content: node.value ?? '', context: { ...context, code: true } }),
+      )
       continue
     }
 
@@ -547,7 +568,7 @@ const blocksFromNodes = (nodes: readonly MarkdownNode[]): readonly NotionBlockCr
         object: 'block',
         type: 'code',
         code: {
-          rich_text: [textSegment({ content: node.value ?? '' })],
+          rich_text: textSegments({ content: node.value ?? '' }),
           language: codeLanguage(node),
         },
       })
