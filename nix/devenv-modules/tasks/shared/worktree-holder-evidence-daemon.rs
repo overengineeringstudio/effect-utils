@@ -399,6 +399,7 @@ mod tests {
     use super::{decode_response, identifier};
 
     #[test]
+    #[ignore = "requires isolated Linux root and native immutable-store ownership"]
     fn immutable_binary_wrapper_pair_binds_both_native_inodes() {
         use std::io::Read;
         use std::process::{Command, Stdio};

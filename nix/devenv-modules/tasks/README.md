@@ -451,6 +451,9 @@ enrollment. Both root-owned, non-writable native executable paths are retained
 and rechecked through closure; all daemon namespace, cgroup, listener and
 peer-credential checks remain mandatory. A mismatched pair yields incomplete
 UNKNOWN, never negative holder evidence.
+The real ELF-wrapper/mismatched-pair regression requires isolated Linux root
+and native immutable-store ownership. Ordinary builds export but do not run
+this ignored test; privileged native qualification must exercise it.
 
 `HOLDER_EVIDENCE_PRODUCER_ID` is the final executable package's output placeholder,
 not any linked library's identity. Peer executable authentication remains bound
