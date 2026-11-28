@@ -20,7 +20,7 @@ use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::rc::Rc;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
 use std::path::Path;
 use std::time::Instant;
@@ -43,8 +43,29 @@ pub enum ResourceKind { Root, Cwd, Exe, Fd, Map }
 /// their native classification always receives `fresh = false`.
 /// Success means authenticated native negative, never unknown or positive.
 /// None requests the strict snapshot contract, with no closing repair.
-pub type NativeNegativeProof<'a> =
-    dyn FnMut(&TaskScope, &Held, ResourceKind, bool) -> io::Result<()> + 'a;
+pub type NativeNegativeProof<'a> = dyn NativeProof + 'a;
+
+pub trait NativeProof {
+    fn object(&mut self, task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool)
+        -> io::Result<()>;
+
+    /// A physical snapshot is cumulatively reserved before retention and
+    /// physically qualified once before classification. The default still
+    /// requires per-pin native proof; overrides may share that proof vector.
+    fn mappings(&mut self, task: &TaskScope, _references: &References,
+        snapshot: &Rc<MappingSnapshot>) -> io::Result<()> {
+        snapshot.qualify()?;
+        for (_, held) in snapshot.iter() {
+            self.object(task, held, ResourceKind::Map, false).map_err(descriptor_proof_error)?;
+        }
+        Ok(())
+    }
+}
+impl<F> NativeProof for F
+where F: FnMut(&TaskScope, &Held, ResourceKind, bool) -> io::Result<()> {
+    fn object(&mut self, task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool)
+        -> io::Result<()> { self(task, held, kind, fresh) }
+}
 
 /// Closed kernel spellings, not a prefix or anonymous-filesystem exemption.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,6 +285,7 @@ pub struct ProcessScope {
     pidfd: OwnedFd,
     pub scope: File,
     pub tasks: Vec<TaskScope>,
+    task_indices: HashMap<u32, usize>,
     file_classes: Vec<FileClass>,
     task_file_class: Vec<usize>,
     resource_epoch: Cell<u64>,
@@ -393,7 +415,7 @@ impl DescriptorSnapshot {
         let charge = fresh && self.claim_charge();
         for (_, held) in self.iter() {
             qualify_object(held)?;
-            (**proof)(task, held, ResourceKind::Fd, charge).map_err(descriptor_proof_error)?;
+            proof.object(task, held, ResourceKind::Fd, charge).map_err(descriptor_proof_error)?;
         }
         Ok(())
     }
@@ -450,23 +472,39 @@ impl MappingBudget {
 
 pub struct MappingSnapshot {
     pins: Vec<(String, Held)>,
+    qualified: Cell<bool>,
+    deadline: Instant,
 }
 impl Deref for MappingSnapshot {
     type Target = Vec<(String, Held)>;
     fn deref(&self) -> &Self::Target { &self.pins }
 }
 impl MappingSnapshot {
-    fn new(pins: Vec<(String, Held)>, budget: &MappingBudget) -> io::Result<Rc<Self>> {
+    fn new(pins: Vec<(String, Held)>, budget: &MappingBudget, deadline: Instant) -> io::Result<Rc<Self>> {
         // Reservation precedes transaction ownership, not successful caller
         // classification. Failure drops these local, uncommitted pins.
         budget.reserve(pins.len())?;
-        Ok(Rc::new(Self { pins }))
+        Ok(Rc::new(Self { pins, qualified: Cell::new(false), deadline }))
     }
-    fn prove(&self, task: &TaskScope, repair: &mut Option<&mut NativeNegativeProof<'_>>)
-        -> io::Result<()> {
-        // Every physical mapping pin was reserved before retention. Native
-        // proof is still required in each logical task view, never recharged.
-        prove_mappings(&self.pins, task, repair, false)
+
+    /// The immutable native pins are checked once, including changed-object
+    /// witnesses. Failed/UNKNOWN pins remain retained and cumulatively charged.
+    pub fn qualify(&self) -> io::Result<()> {
+        if self.qualified.get() { return Ok(()); }
+        for (_, held) in &self.pins {
+            deadline_check(self.deadline)?;
+            #[cfg(test)]
+            MAPPING_QUALIFICATION_WORK.with(|work| work.set(work.get() + 1));
+            let qualified: io::Result<()> = (|| {
+                if !held.file.metadata()?.is_file() || linux::filesystem_type(&held.file)? == 0x09041934 {
+                    return Err(io::Error::other("unqualified mapped kernel object"));
+                }
+                Ok(())
+            })();
+            qualified.map_err(descriptor_proof_error)?;
+        }
+        self.qualified.set(true);
+        Ok(())
     }
 }
 struct MemoryClass {
@@ -584,11 +622,17 @@ fn compare_memory(first: u32, second: u32) -> io::Result<bool> {
 #[cfg(test)]
 thread_local! {
     static MEMORY_CLASS_WORK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static MAPPING_QUALIFICATION_WORK: Cell<usize> = const { Cell::new(0) };
 }
 /// Actual retained-member validations and native KCMP_VM calls, not timing.
 #[cfg(test)]
 pub(crate) fn memory_class_work(reset: bool) -> (usize, usize) {
     MEMORY_CLASS_WORK.with(|work| if reset { work.replace((0, 0)) } else { work.get() })
+}
+
+#[cfg(test)]
+pub(crate) fn mapping_qualification_work(reset: bool) -> usize {
+    MAPPING_QUALIFICATION_WORK.with(|work| if reset { work.replace(0) } else { work.get() })
 }
 /// One collection/closure phase. Outside a batch the public per-task APIs
 /// create their own phase, so a later direct recheck never reuses an old seal.
@@ -746,9 +790,6 @@ fn capture_mappings(task: &TaskScope, deadline: Instant)
             }
             Err(error) => return Err(error),
         };
-        if !held.file.metadata()?.is_file() || linux::filesystem_type(&held.file)? == 0x09041934 {
-            return Err(io::Error::other("unqualified mapped kernel object"));
-        }
         #[cfg(test)]
         let identity = held.identity;
         pins.push((name, held));
@@ -787,18 +828,6 @@ fn check_mappings(pins: &[(String, Held)], task: &TaskScope, deadline: Instant,
     task.recheck(deadline)
 }
 
-fn prove_mappings(pins: &[(String, Held)], task: &TaskScope,
-    repair: &mut Option<&mut NativeNegativeProof<'_>>, fresh: bool) -> io::Result<()> {
-    let proof = repair.as_mut().ok_or_else(|| io::Error::other("missing native mapping proof"))?;
-    for (_, held) in pins {
-        if !held.file.metadata()?.is_file() || linux::filesystem_type(&held.file)? == 0x09041934 {
-            return Err(io::Error::other("unqualified mapped kernel object"));
-        }
-        qualify_object(held)?;
-        (**proof)(task, held, ResourceKind::Map, fresh).map_err(descriptor_proof_error)?;
-    }
-    Ok(())
-}
 
 impl Held {
     pub fn pin(path: impl AsRef<Path>, deadline: Instant) -> io::Result<Self> {
@@ -1005,7 +1034,8 @@ impl ProcessScope {
             if linux::pidfd_terminated(&pidfd)? { return Err(io::Error::from(io::ErrorKind::NotFound)); }
             return Err(io::Error::other("process task discovery did not close"));
         }
-        let mut captured = Self { identity, pidfd, scope, tasks,
+        let task_indices = tasks.iter().enumerate().map(|(index, task)| (task.identity.pid, index)).collect();
+        let mut captured = Self { identity, pidfd, scope, tasks, task_indices,
             file_classes: Vec::new(), task_file_class: Vec::new(),
             resource_epoch: Cell::new(0), resource_phase_active: Cell::new(false),
             closing_passes: Cell::new(0), fd_repair_passes: Cell::new(0), membership_passes: 0,
@@ -1047,6 +1077,10 @@ impl ProcessScope {
         Ok(captured)
     }
 
+    pub fn task_index(&self, tid: u32) -> io::Result<usize> {
+        self.task_indices.get(&tid).copied().ok_or_else(|| io::Error::other("unknown native proof task"))
+    }
+
     fn close_discovery_membership(&mut self, deadline: Instant) -> io::Result<()> {
         for pass in 0..=PROCESS_CLOSING_PASSES {
             match self.recheck(deadline) {
@@ -1070,7 +1104,7 @@ impl ProcessScope {
         self.membership_passes += 1;
         let before = self.tasks.len();
         for tid in numbers(format!("{}/task", scope_path(&self.scope)), deadline)? {
-            if self.tasks.iter().any(|task| task.identity.pid == tid) { continue; }
+            if self.task_indices.contains_key(&tid) { continue; }
             if self.tasks.len() >= TASK_LIMIT { return Err(io::Error::other("task census capacity")); }
             let task = match TaskScope::capture(self.identity.pid, tid, &self.scope, deadline) {
                 Ok(task) => task,
@@ -1080,6 +1114,7 @@ impl ProcessScope {
             };
             let index = self.tasks.len();
             self.tasks.push(task);
+            self.task_indices.insert(tid, index);
             self.task_file_class.push(self.file_classes.len());
             self.file_classes.push(FileClass { representative: index, members: vec![index],
                 table: RefCell::new(None), collected_epoch: Cell::new(0) });
@@ -1265,7 +1300,7 @@ impl ProcessScope {
             || objects::identity(&self.scope)? != objects::identity(&other.scope)?
         { return Ok(false); }
         for after in &other.tasks {
-            let Some(index) = self.tasks.iter().position(|task| task.identity.pid == after.identity.pid)
+            let Some(index) = self.task_indices.get(&after.identity.pid).copied()
                 else { return Ok(false); };
             let before = &self.tasks[index];
             if !before.identity.same_identity(&after.identity) || before.uids != after.uids
@@ -1279,7 +1314,7 @@ impl ProcessScope {
             }
         }
         for before in &self.tasks {
-            if !other.tasks.iter().any(|task| task.identity.pid == before.identity.pid)
+            if !other.task_indices.contains_key(&before.identity.pid)
                 && !self.task_departed_by_id(before.identity.pid, deadline)?
             { return Ok(false); }
         }
@@ -1301,7 +1336,7 @@ impl ProcessScope {
         descriptor_capture_step(DescriptorCaptureStage::TaskMembership(self.identity.pid));
         let current = numbers(format!("{}/task", scope_path(&self.scope)), deadline)?;
         for tid in current {
-            if !self.tasks.iter().any(|task| task.identity.pid == tid)
+            if !self.task_indices.contains_key(&tid)
                 && !self.task_departed_by_id(tid, deadline)?
             {
                 return Err(io::Error::other(TaskMembershipChanged));
@@ -1629,13 +1664,14 @@ impl References {
         memory.recheck(deadline)?;
         if memory.initial.borrow().is_none() {
             let (pins, incomplete) = capture_mappings(task, deadline).map_err(descriptor_proof_error)?;
-            *memory.initial.borrow_mut() = Some(MappingSnapshot::new(pins, &memory.budget)?);
+            *memory.initial.borrow_mut() = Some(MappingSnapshot::new(pins, &memory.budget, deadline)?);
             memory.incomplete.set(incomplete);
             #[cfg(test)]
             descriptor_capture_step(DescriptorCaptureStage::MappingRetained(task.identity.pid));
             memory.recheck(deadline)?;
         }
         let mappings = Rc::clone(memory.initial.borrow().as_ref().unwrap());
+        mappings.qualify()?;
         if no_mm && (exe.is_some() || !descriptors.is_empty() || table.missing.get() || !mappings.is_empty()) {
             return Err(io::Error::other("resource-empty task gained user resources"));
         }
@@ -1719,12 +1755,19 @@ impl References {
             .chain(self.cwd.iter().map(|held| (ResourceKind::Cwd, held)))
             .chain(self.exe.iter().map(|held| (ResourceKind::Exe, held))) {
             qualify_object(held)?;
-            (**proof)(task, held, kind, fresh).map_err(descriptor_proof_error)?;
+            proof.object(task, held, kind, fresh).map_err(descriptor_proof_error)?;
         }
-        self.mappings.prove(task, repair)?;
+        self.prove_mapping_snapshot(&self.mappings, task, repair)?;
         self.prove_mapping_repairs(task, repair)?;
         self.table.prove(task, repair, fresh)?;
         Ok(())
+    }
+
+    fn prove_mapping_snapshot(&self, snapshot: &Rc<MappingSnapshot>, task: &TaskScope,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        let proof = repair.as_mut().ok_or_else(|| io::Error::other("missing native mapping proof"))?;
+        snapshot.qualify()?;
+        proof.mappings(task, self, snapshot).map_err(descriptor_proof_error)
     }
 
     fn prove_repaired_descriptors(&self, task: &TaskScope,
@@ -1747,16 +1790,15 @@ impl References {
 
     /// Departure releases live-slot seals, never the retained capability graph.
     pub fn qualify_retained(&self, deadline: Instant) -> io::Result<()> {
-        for held in self.root.iter().chain(self.cwd.iter()).chain(self.exe.iter())
-            .chain(self.mappings.iter().map(|(_, held)| held)) {
+        for held in self.root.iter().chain(self.cwd.iter()).chain(self.exe.iter()) {
             deadline_check(deadline)?;
             qualify_object(held)?;
         }
+        deadline_check(deadline)?;
+        self.mappings.qualify()?;
         for snapshot in self.memory.repairs.borrow().iter() {
-            for (_, held) in snapshot.iter() {
-                deadline_check(deadline)?;
-                qualify_object(held)?;
-            }
+            deadline_check(deadline)?;
+            snapshot.qualify()?;
         }
         for snapshot in std::iter::once(&self.table.initial).chain(self.table.repairs.borrow().iter()) {
             for (_, held) in snapshot.iter() {
@@ -1817,7 +1859,7 @@ impl References {
     fn prove_mapping_repairs(&self, task: &TaskScope,
         repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
         for snapshot in self.memory.repairs.borrow().iter() {
-            snapshot.prove(task, repair)?;
+            self.prove_mapping_snapshot(snapshot, task, repair)?;
         }
         Ok(())
     }
@@ -1838,10 +1880,10 @@ impl References {
                 } else { check_mappings(latest, task, deadline, &mut changed) }
             };
             if !changed.is_empty() {
-                let snapshot = MappingSnapshot::new(changed, &self.memory.budget)?;
+                let snapshot = MappingSnapshot::new(changed, &self.memory.budget, deadline)?;
                 self.memory.repairs.borrow_mut().push(Rc::clone(&snapshot));
                 self.memory.incomplete.set(true);
-                if repair.is_some() { snapshot.prove(task, repair)?; }
+                if repair.is_some() { self.prove_mapping_snapshot(&snapshot, task, repair)?; }
             }
             match checked {
                 Ok(()) => {
@@ -1855,7 +1897,7 @@ impl References {
                 Err(error) => return Err(error),
             }
             // Every old/replacement pin survives and must be native negative.
-            self.mappings.prove(task, repair)?;
+            self.prove_mapping_snapshot(&self.mappings, task, repair)?;
             self.prove_mapping_repairs(task, repair)?;
             if self.memory.passes.get() >= PROCESS_CLOSING_PASSES {
                 return Err(io::Error::other("process mapping closing passes exhausted"));
@@ -1864,10 +1906,10 @@ impl References {
             self.memory.recheck(deadline)?;
             task.recheck(deadline)?;
             let (pins, incomplete) = capture_mappings(task, deadline)?;
-            let snapshot = MappingSnapshot::new(pins, &self.memory.budget)?;
+            let snapshot = MappingSnapshot::new(pins, &self.memory.budget, deadline)?;
             self.memory.repairs.borrow_mut().push(Rc::clone(&snapshot));
             self.memory.incomplete.set(incomplete);
-            snapshot.prove(task, repair)?;
+            self.prove_mapping_snapshot(&snapshot, task, repair)?;
         }
     }
 

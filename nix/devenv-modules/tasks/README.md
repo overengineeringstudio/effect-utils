@@ -343,6 +343,14 @@ the same global physical-object budget before retention. Logical per-task
 candidate effects remain separate, and denied context sharing uses complete
 independent classification. Actual shared-VM/split-FS and thread `CLONE_FS`
 unshare controls exercise this boundary; a cached negative is never authority.
+Raw mapping repair and closing-witness proofs use the same native batch boundary
+and context-qualified vector cache, never a second negative cache. Every returned
+mapping outcome must still prove native absence; candidate positives or proxy
+requirements veto repair even on cache hits. Generic typed callbacks retain a
+complete per-pin fallback. Task lookup is append-only and constant-time without
+replacing generation checks. Physical mapping qualification is retained once
+per charged snapshot, including departed aliases; actual repaired-map/split-FS
+controls count the native proof work and preserve a cached-positive veto.
 
 The ignored real
 `candidates::tests::actual_fd_snapshot_repair_preserves_positive_unknown_and_final_seals`

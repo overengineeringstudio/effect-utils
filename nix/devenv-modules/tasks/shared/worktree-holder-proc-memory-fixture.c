@@ -37,6 +37,23 @@ static void map_candidate(const char *path) {
     if (close(fd)) fail("close candidate");
 }
 
+/* Shared by process and thread-group owners; no allocator or global exit. */
+static int mapping_commands(void) {
+    for (;;) {
+        char byte;
+        long result;
+        do { result = syscall(SYS_read, STDIN_FILENO, &byte, 1); }
+        while (result < 0 && errno == EINTR);
+        if (result == 0) return 0;
+        if (result != 1 || byte != 'r') return 5;
+        /* Replace only the fixture's owned candidate range, across its mm. */
+        long replacement = syscall(SYS_mmap, candidate_mapping, 4096, PROT_READ,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        if ((void *)replacement != candidate_mapping) return 9;
+        if (syscall(SYS_write, STDOUT_FILENO, "REMAPPED\n", 9) != 9) return 10;
+    }
+}
+
 static int child_ready(void *unused) {
     (void)unused;
     /* Direct syscalls avoid libc shared-mm state and exit_group. */
@@ -50,20 +67,7 @@ static int child_ready(void *unused) {
     if (length <= 0 || (size_t)length >= sizeof(line) ||
         syscall(SYS_write, STDOUT_FILENO, line, (size_t)length) != length)
         syscall(SYS_exit, 4);
-    for (;;) {
-        char byte;
-        long result;
-        do { result = syscall(SYS_read, STDIN_FILENO, &byte, 1); }
-        while (result < 0 && errno == EINTR);
-        if (result == 0) syscall(SYS_exit, 0);
-        if (result != 1 || byte != 'r') syscall(SYS_exit, 5);
-        /* Replace only our owned candidate range. A strict map seal must fail. */
-        long replacement = syscall(SYS_mmap, candidate_mapping, 4096, PROT_READ,
-            MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-        if ((void *)replacement != candidate_mapping) syscall(SYS_exit, 9);
-        if (syscall(SYS_write, STDOUT_FILENO, "REMAPPED\n", 9) != 9)
-            syscall(SYS_exit, 10);
-    }
+    syscall(SYS_exit, mapping_commands());
     return 5;
 }
 
@@ -109,10 +113,7 @@ int main(int argc, char **argv) {
         if (close(thread_ready[0]) || close(thread_ready[1])) fail("close thread ready pipe");
         printf("READY %ld %ld\n", (long)owner, (long)last);
         if (fflush(stdout)) fail("thread ready");
-        char byte;
-        ssize_t result;
-        do { result = read(STDIN_FILENO, &byte, 1); } while (result < 0 && errno == EINTR);
-        return result == 0 ? 0 : 6;
+        return mapping_commands();
     }
     pid_t child;
     void *stack = MAP_FAILED;

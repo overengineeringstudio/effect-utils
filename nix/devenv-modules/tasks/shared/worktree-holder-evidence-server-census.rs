@@ -10,7 +10,7 @@ use super::objects;
 use super::protocol::{self, ObjectIdentity, Reference, ReferenceEffect, ReferenceKind, RootEvidence, Status, UnknownReason};
 use super::{linux, runtime::Runtime};
 use worktree_holder_proc::scopes::{ProcessScope, ProcessWitness, TaskScope, Held, References as NativeReferences,
-    ResourceKind, MemoryClasses, deadline_check, scope_path, numbers, mapping_names, qualify_object,
+    ResourceKind, NativeProof, MappingSnapshot, MemoryClasses, deadline_check, scope_path, numbers, mapping_names, qualify_object,
     task_membership_changed, process_lifecycle_error};
 const ROOT_REFERENCE_LIMIT: usize = 4096;
 const TOTAL_REFERENCE_LIMIT: usize = 65536;
@@ -451,6 +451,74 @@ fn reference_kind(kind: ResourceKind) -> ReferenceKind {
         ResourceKind::Map => ReferenceKind::Map,
     }
 }
+
+enum ProofCoverage<'a> {
+    Collect(&'a mut std::collections::BTreeMap<u32, MountCoverage>),
+    Retained { process: &'a ProcessScope, references: &'a [Option<References>] },
+}
+struct CandidateNegativeProof<'a> {
+    candidates: &'a CandidateSet,
+    object_count: &'a Cell<usize>,
+    coverage: ProofCoverage<'a>,
+    collecting: bool,
+    deadline: Instant,
+}
+impl CandidateNegativeProof<'_> {
+    fn coverage(&mut self, task: &TaskScope) -> io::Result<Option<&MountCoverage>> {
+        match &mut self.coverage {
+            ProofCoverage::Collect(coverages) => {
+                let coverage = match coverages.entry(task.identity.pid) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) =>
+                        entry.insert(self.candidates.capture_mounts(&task.scope, self.deadline)?),
+                };
+                Ok(Some(coverage))
+            }
+            ProofCoverage::Retained { process, references } => {
+                let index = process.task_index(task.identity.pid)?;
+                Ok(references.get(index).and_then(Option::as_ref).and_then(|references| references.mounted.as_ref()))
+            }
+        }
+    }
+}
+#[cfg(test)]
+thread_local! {
+    // Actual object callbacks, mapping batch callbacks, logical mapping pins.
+    static NATIVE_PROOF_WORK: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
+}
+#[cfg(test)]
+fn native_proof_work(reset: bool) -> (usize, usize, usize) {
+    NATIVE_PROOF_WORK.with(|work| if reset { work.replace((0, 0, 0)) } else { work.get() })
+}
+impl NativeProof for CandidateNegativeProof<'_> {
+    fn object(&mut self, task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool)
+        -> io::Result<()> {
+        #[cfg(test)]
+        NATIVE_PROOF_WORK.with(|work| { let (objects, batches, pins) = work.get();
+            work.set((objects + 1, batches, pins)); });
+        if fresh { charge_objects(self.object_count, 1)?; }
+        let (candidates, collecting, deadline) = (self.candidates, self.collecting, self.deadline);
+        let coverage = self.coverage(task)?;
+        let outcome = if collecting {
+            candidates.matches_with_coverage(&held.file, &task.scope, reference_kind(kind), coverage, deadline)?
+        } else { candidates.recheck_matches(&held.file, &task.scope, reference_kind(kind), coverage, deadline)? };
+        outcome.require_native_negative()
+    }
+
+    fn mappings(&mut self, task: &TaskScope, references: &NativeReferences,
+        snapshot: &std::rc::Rc<MappingSnapshot>) -> io::Result<()> {
+        #[cfg(test)]
+        NATIVE_PROOF_WORK.with(|work| { let (objects, batches, pins) = work.get();
+            work.set((objects, batches + 1, pins + snapshot.len())); });
+        let (candidates, collecting, deadline) = (self.candidates, self.collecting, self.deadline);
+        let coverage = self.coverage(task)?;
+        let outcomes = candidates.mapping_matches(references, snapshot, task, coverage, !collecting, deadline)?;
+        // A cached initial positive is still a veto. Batch reuse changes the
+        // physical backing work, never the negative-only repair contract.
+        for outcome in outcomes.iter() { outcome.require_native_negative()?; }
+        Ok(())
+    }
+}
 impl References {
     fn collect(process: &ProcessScope, index: usize, request: &protocol::Request,
         candidates: &CandidateSet, store_client: Option<&Client>, management: bool,
@@ -485,16 +553,8 @@ impl References {
             }
             Pins::Management(ManagementReferences { root, cwd, exe, descriptors, mappings })
         } else {
-            let mut prove_negative = |proof_task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool| {
-                if fresh { charge_objects(object_count, 1)?; }
-                let coverage = match closing_mounts.entry(proof_task.identity.pid) {
-                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::btree_map::Entry::Vacant(entry) =>
-                        entry.insert(candidates.capture_mounts(&proof_task.scope, deadline)?),
-                };
-                candidates.matches_with_coverage(&held.file, &proof_task.scope, reference_kind(kind),
-                    Some(coverage), deadline)?.require_native_negative()
-            };
+            let mut prove_negative = CandidateNegativeProof { candidates, object_count,
+                coverage: ProofCoverage::Collect(&mut closing_mounts), collecting: true, deadline };
             let Some(pins) = process.collect_resources(index, deadline, Some(&mut prove_negative))?
                 else { return Ok(None); };
             Pins::Ordinary(pins)
@@ -534,7 +594,7 @@ impl References {
             memberships.push(outcome);
         }
         let mapping_memberships = match &pins {
-            Pins::Ordinary(resources) => candidates.mapping_matches(resources, task, None, false, deadline)?,
+            Pins::Ordinary(resources) => candidates.mapping_matches(resources, &resources.mappings, task, None, false, deadline)?,
             Pins::Management(_) => {
                 let mut outcomes = Vec::with_capacity(mappings.len());
                 for (_, held) in mappings {
@@ -588,15 +648,8 @@ impl References {
         let pid = process.identity.pid;
         let base = scope_path(&task.scope);
         let mapping_base = scope_path(&task.mapping_scope);
-        let mut prove_negative = |proof_task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool| {
-            if fresh { charge_objects(object_count, 1)?; }
-            let proof_index = process.tasks.iter().position(|task| task.identity.pid == proof_task.identity.pid)
-                .ok_or_else(|| io::Error::other("closing proof task not selected"))?;
-            let coverage = all_resources.get(proof_index).and_then(Option::as_ref)
-                .and_then(|resources| resources.mounted.as_ref());
-            candidates.recheck_matches(&held.file, &proof_task.scope, reference_kind(kind),
-                coverage, deadline)?.require_native_negative()
-        };
+        let mut prove_negative = CandidateNegativeProof { candidates, object_count,
+            coverage: ProofCoverage::Retained { process, references: all_resources }, collecting: false, deadline };
         for coverage in &self.closing_mounts { coverage.recheck(candidates, deadline)?; }
         match &self.pins {
             Pins::Ordinary(pins) => process.recheck_resources(index, pins, deadline, Some(&mut prove_negative))?,
@@ -639,7 +692,7 @@ impl References {
             }
         }
         let mappings = match &self.pins {
-            Pins::Ordinary(resources) => candidates.mapping_matches(resources, task, self.mounted.as_ref(), true, deadline)?,
+            Pins::Ordinary(resources) => candidates.mapping_matches(resources, &resources.mappings, task, self.mounted.as_ref(), true, deadline)?,
             Pins::Management(pins) => {
                 let mut outcomes = Vec::with_capacity(pins.mappings.len());
                 for (_, held) in &pins.mappings {
@@ -802,18 +855,9 @@ impl ObservedProcess {
             match references.as_ref().map(|references| &references.pins) {
                 Some(Pins::Ordinary(pins)) => Some((index, pins)), _ => None,
             });
-        let mut prove = |task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool| {
-            if fresh { charge_objects(object_count, 1)?; }
-            let index = self.scope.tasks.iter().position(|selected| selected.identity.pid == task.identity.pid)
-                .ok_or_else(|| io::Error::other("unknown descriptor proof task"))?;
-            let coverage = self.references[index].as_ref().and_then(|references| references.mounted.as_ref());
-            let outcome = if collecting {
-                candidates.matches_with_coverage(&held.file, &task.scope, reference_kind(kind), coverage, deadline)?
-            } else {
-                candidates.recheck_matches(&held.file, &task.scope, reference_kind(kind), coverage, deadline)?
-            };
-            outcome.require_native_negative()
-        };
+        let mut prove = CandidateNegativeProof { candidates, object_count,
+            coverage: ProofCoverage::Retained { process: &self.scope, references: &self.references },
+            collecting, deadline };
         self.scope.finish_resource_phase(ordinary, deadline, Some(&mut prove))
     }
 
@@ -1104,6 +1148,119 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "isolated root Linux, native temp filesystem, KCMP_VM/FS; HOLDER_MEMORY_FIXTURE; serial"]
+    fn actual_raw_mapping_repair_proofs_share_context_work_and_keep_positive_veto() {
+        use std::io::{BufRead, Write};
+        use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+        use std::rc::Rc;
+        use super::super::candidates::{mapping_proof_work, tests::fixture_set};
+        struct Owned {
+            child: Child, input: Option<ChildStdin>,
+            output: std::io::BufReader<ChildStdout>, root: std::path::PathBuf,
+        }
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                self.input.take();
+                let _ = self.child.wait();
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let executable = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .or_else(|| option_env!("HOLDER_MEMORY_FIXTURE").map(std::ffi::OsString::from))
+            .expect("provide the packaged native memory fixture in HOLDER_MEMORY_FIXTURE");
+        for (mode, tasks, contexts, positive) in [
+            ("large-threads", 129usize, 1usize, false),
+            ("split-fs-threads", 9, 2, false),
+            ("split-fs-threads", 9, 2, true),
+        ] {
+            let root = std::env::temp_dir().join(format!("holder-raw-map-proof-{}-{}",
+                std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            std::fs::create_dir(&root).unwrap();
+            let candidate = root.join("candidate");
+            std::fs::create_dir(&candidate).unwrap();
+            let mapped = if positive { candidate.join("payload") } else { root.join("outside") };
+            std::fs::write(&mapped, [0u8; 4096]).unwrap();
+            let mut child = Command::new(&executable).arg(mode).arg(&mapped)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let input = child.stdin.take();
+            let output = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut owner = Owned { child, input, output, root };
+            let mut ready = String::new();
+            assert_ne!(owner.output.read_line(&mut ready).unwrap(), 0);
+            let ready = ready.split_whitespace().collect::<Vec<_>>();
+            assert_eq!(ready.len(), 3);
+            assert_eq!(ready[0], "READY");
+            assert_eq!(ready[1].parse::<u32>().unwrap(), owner.child.id());
+            let deadline = Instant::now() + std::time::Duration::from_secs(30);
+            let count = Rc::new(Cell::new(0));
+            let classes = MemoryClasses::with_budget(Rc::clone(&count), OBJECT_LIMIT);
+            let mut scope = ProcessScope::discover(owner.child.id(), deadline).unwrap();
+            scope.use_memory_classes(classes).unwrap();
+            assert_eq!(scope.tasks.len(), tasks);
+            for (index, task) in scope.tasks.iter().enumerate() {
+                assert_eq!(scope.task_index(task.identity.pid).unwrap(), index);
+            }
+            let candidates = fixture_set(std::slice::from_ref(&candidate));
+            let request = protocol::Request { version: 2, nonce: "00000000000000000000000000000000".into(),
+                kind: protocol::Kind::Worktree, paths: vec![candidate.clone()], store: None };
+            let mut observation = protocol::Observation { complete: true, process_count: 1, task_count: tasks,
+                receipt: Vec::new(), roots: vec![RootEvidence { path: candidate,
+                    identity: Some(candidates.get(0).identity.clone()), complete: true,
+                    status: Status::NoCurrentReference, references_complete: true,
+                    references: Vec::new(), unknown_reasons: Vec::new() }] };
+            let mut observed = ObservedProcess { scope, references: Vec::new() };
+            let mut runtime = None;
+            let mut references = 0;
+            let mut aliases = AliasSeal::default();
+            let mut total_tasks = tasks;
+            observed.capture_pending(&request, &candidates, None, false, &mut runtime,
+                &mut observation, &mut references, &mut aliases, &count, &mut total_tasks,
+                false, deadline).unwrap();
+            assert!(runtime.is_none(), "the owned fixture must use actual native proofs");
+            let initial_maps = observed.references.iter().flatten().find_map(|references|
+                match &references.pins { Pins::Ordinary(pins) => Some(pins.mappings.len()), _ => None }).unwrap();
+            assert!(initial_maps > 0);
+            let before = count.get();
+            // Keep initial positive vectors eligible in the veto case: an
+            // initial positive must NEVER become a reusable repair negative.
+            if !positive { candidates.begin_mapping_proof_phase(); }
+            native_proof_work(true);
+            mapping_proof_work(true);
+            owner.input.as_mut().unwrap().write_all(b"r").unwrap();
+            owner.input.as_mut().unwrap().flush().unwrap();
+            let mut ack = String::new();
+            assert_ne!(owner.output.read_line(&mut ack).unwrap(), 0);
+            assert_eq!(ack.trim(), "REMAPPED");
+            let closed = observed.close_descriptors(&candidates, &count, true, deadline);
+            let (objects, batches, logical_maps) = native_proof_work(false);
+            let (vectors, native_maps) = mapping_proof_work(false);
+            if positive {
+                let error = closed.unwrap_err();
+                assert!(error.to_string().contains("lacks native negative proof"));
+                assert!(batches > 0, "the real raw mapping repair proof must execute");
+                assert_eq!((vectors, native_maps), (0, 0), "the retained positive itself vetoes repair");
+                assert_eq!(count.get(), before, "a positive cannot advance to a new repair snapshot");
+                assert_eq!(observation.roots[0].references.iter().filter(|reference|
+                    reference.reference == ReferenceKind::Map).count(), tasks);
+            } else {
+                closed.unwrap();
+                assert_eq!(objects, 0, "mapping repair must not fall back to per-object callbacks");
+                assert!(batches >= tasks && logical_maps > native_maps,
+                    "exercise real per-alias raw repair/witness callbacks, not only collection cache hits");
+                assert_eq!(vectors, contexts + 1,
+                    "one old snapshot proof, then one repaired snapshot proof per native FS context");
+                assert!(native_maps <= (contexts + 1) * initial_maps);
+                assert!(count.get() > before && count.get() <= OBJECT_LIMIT);
+                for references in observed.references.iter().flatten() {
+                    let Pins::Ordinary(pins) = &references.pins else { unreachable!() };
+                    assert_eq!(pins.mapping_generation(), 1);
+                }
+            }
+        }
+    }
 
     #[test]
     fn global_admission_keeps_the_original_deadline_and_cumulative_object_budget() {

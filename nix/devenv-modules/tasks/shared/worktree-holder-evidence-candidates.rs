@@ -21,7 +21,7 @@ mod scope_devices;
 mod shmem;
 use scope_devices::{CandidateView, ScopeLedger};
 use shmem::ShmemWitness;
-use worktree_holder_proc::scopes::{MappingContext, References as NativeReferences, TaskScope};
+use worktree_holder_proc::scopes::{MappingContext, MappingSnapshot, References as NativeReferences, TaskScope};
 
 #[cfg(test)]
 #[path = "worktree-holder-evidence-namespace-fixture.rs"]
@@ -160,7 +160,7 @@ thread_local! {
         const { std::cell::Cell::new((0, 0)) };
 }
 #[cfg(test)]
-fn mapping_proof_work(reset: bool) -> (usize, usize) {
+pub(crate) fn mapping_proof_work(reset: bool) -> (usize, usize) {
     MAPPING_PROOF_WORK.with(|work| if reset { work.replace((0, 0)) } else { work.get() })
 }
 
@@ -432,16 +432,19 @@ impl CandidateSet {
         self.mapping_proof_contexts.set(0);
     }
 
-    pub fn mapping_matches(&self, resources: &NativeReferences, task: &TaskScope,
-        coverage: Option<&MountCoverage>, closing: bool, deadline: Instant)
+    pub fn mapping_matches(&self, resources: &NativeReferences, snapshot: &Rc<MappingSnapshot>,
+        task: &TaskScope, coverage: Option<&MountCoverage>, closing: bool, deadline: Instant)
         -> io::Result<Rc<Vec<MatchOutcome>>> {
         bound(deadline)?;
+        snapshot.qualify()?;
         if closing { self.scope_ledger.borrow().require_frozen()?; }
-        if resources.mappings.is_empty() { return Ok(Rc::new(Vec::new())); }
+        if snapshot.is_empty() { return Ok(Rc::new(Vec::new())); }
         // Enroll the selected task's native view BEFORE examining the ledger
         // revision: a newly contributed backing must invalidate old negatives.
-        let view = if closing {
-            Rc::clone(&coverage.ok_or_else(|| io::Error::other("missing mapping proof coverage"))?.view)
+        let view = if let Some(coverage) = coverage {
+            Rc::clone(&coverage.view)
+        } else if closing {
+            return Err(io::Error::other("missing mapping proof coverage"));
         } else {
             let mut current = self.native_view.borrow_mut();
             if current.is_none() { *current = Some(self.pin_task_view(&task.scope, deadline)?); }
@@ -449,9 +452,10 @@ impl CandidateSet {
             if !view.view.is_task(&task.scope)? { return Err(io::Error::other("mapping proof task view changed")); }
             Rc::clone(view)
         };
+        if !view.view.is_task(&task.scope)? { return Err(io::Error::other("mapping proof coverage task changed")); }
         view.recheck(deadline)?;
         let revision = self.scope_ledger.borrow().mapping_proof_revision();
-        let key = Rc::as_ptr(&resources.mappings) as usize;
+        let key = Rc::as_ptr(snapshot) as usize;
         for entry in self.mapping_proofs.borrow().get(&key).into_iter().flatten() {
             if entry.closing != closing || entry.revision != revision { continue; }
             if !entry.context.covers(task, resources, deadline)? { continue; }
@@ -462,14 +466,16 @@ impl CandidateSet {
             return Ok(Rc::clone(&entry.outcomes));
         }
         let context = resources.mapping_context(task, deadline)?;
-        let mut outcomes = Vec::with_capacity(resources.mappings.len());
+        let mut outcomes = Vec::with_capacity(snapshot.len());
         #[cfg(test)]
         MAPPING_PROOF_WORK.with(|work| { let (misses, pins) = work.get(); work.set((misses + 1, pins)); });
-        for (_, held) in resources.mappings.iter() {
+        for (_, held) in snapshot.iter() {
             #[cfg(test)]
             MAPPING_PROOF_WORK.with(|work| { let (misses, pins) = work.get(); work.set((misses, pins + 1)); });
             outcomes.push(if closing {
                 self.recheck_matches(&held.file, &task.scope, ReferenceKind::Map, coverage, deadline)?
+            } else if coverage.is_some() {
+                self.matches_with_coverage(&held.file, &task.scope, ReferenceKind::Map, coverage, deadline)?
             } else { self.matches(&held.file, &task.scope, ReferenceKind::Map, deadline)? });
         }
         if !context.covers(task, resources, deadline)? {
@@ -635,7 +641,7 @@ impl CandidateSet {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -666,7 +672,7 @@ mod tests {
 
     // Native fixture boundary: the test runner must provide a native temporary
     // filesystem, not overlay/FUSE. No production enrollment/proc override.
-    pub(super) fn fixture_set(paths: &[PathBuf]) -> CandidateSet {
+    pub(crate) fn fixture_set(paths: &[PathBuf]) -> CandidateSet {
         let task = objects::pin_magic("/proc/self").unwrap();
         let mut roots = Vec::new();
         let mut scopes = Vec::new();
@@ -746,7 +752,7 @@ mod tests {
             for (process_index, process) in processes.iter().enumerate() {
                 for (index, task) in process.tasks.iter().enumerate() {
                     let pins = process.collect_resources(index, deadline, None).unwrap().unwrap();
-                    let outcomes = candidates.mapping_matches(&pins, task, None, false, deadline).unwrap();
+                    let outcomes = candidates.mapping_matches(&pins, &pins.mappings, task, None, false, deadline).unwrap();
                     assert!(outcomes.iter().any(|outcome| matches!(outcome, MatchOutcome::Native(matches)
                         if matches.iter().any(|matched| matched.root_index == 0
                             && matched.relative_path == "payload" && matched.effect == ReferenceEffect::RetainedBytes))),
@@ -767,7 +773,7 @@ mod tests {
             mapping_proof_work(true);
             for (process_index, index, pins, coverage) in &retained {
                 let task = &processes[*process_index].tasks[*index];
-                let outcomes = candidates.mapping_matches(pins, task, Some(coverage), true, deadline).unwrap();
+                let outcomes = candidates.mapping_matches(pins, &pins.mappings, task, Some(coverage), true, deadline).unwrap();
                 assert!(outcomes.iter().any(|outcome| matches!(outcome, MatchOutcome::Native(matches)
                     if matches.iter().any(|matched| matched.root_index == 0 && matched.relative_path == "payload"))));
             }

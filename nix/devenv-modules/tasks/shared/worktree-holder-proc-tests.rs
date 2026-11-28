@@ -1529,6 +1529,7 @@ fn memory_class_case(mode: &str, shared: bool) {
     }
     let phases = processes.iter().map(|process| process.resource_phase(deadline).unwrap())
         .collect::<Vec<_>>();
+    scopes::mapping_qualification_work(true);
     let mut references = Vec::new();
     for process in &processes {
         for index in 0..process.tasks.len() {
@@ -1555,6 +1556,16 @@ fn memory_class_case(mode: &str, shared: bool) {
     }
     assert!(references.len() >= 2);
     let first = &references[0].2;
+    if mode == "large-threads" {
+        let qualified = scopes::mapping_qualification_work(false);
+        assert_eq!(qualified, first.mappings.len(),
+            "initial aliases qualify each physical mapping pin exactly once");
+        for (_, _, captured) in &references {
+            captured.qualify_retained(deadline).unwrap();
+        }
+        assert_eq!(scopes::mapping_qualification_work(false), qualified,
+            "retained alias qualification cannot repeat physical map qualification");
+    }
     let first_task = &references[0].0.tasks[references[0].1];
     let context = first.mapping_context(first_task, deadline).unwrap();
     assert!(context.covers(first_task, first, deadline).unwrap(),
