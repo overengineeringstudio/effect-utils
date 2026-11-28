@@ -155,11 +155,13 @@ fn execute(executable: &Path, request: &str, output_limit: usize, timeout: Durat
 mod tests {
     use super::*;
     fn fixture_executable(name: &str) -> PathBuf {
-        std::env::split_paths(&std::env::var_os("PATH").expect("Fixture PATH is required"))
+        let path = std::env::split_paths(&std::env::var_os("PATH").expect("Fixture PATH is required"))
             .map(|directory| directory.join(name))
             .find(|path| path.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0))
-            .unwrap_or_else(|| panic!("Required fixture executable is absent from PATH: {name}"))
-            .canonicalize().expect("Fixture executable must resolve")
+            .unwrap_or_else(|| panic!("Required fixture executable is absent from PATH: {name}"));
+        // Multicall binaries dispatch on argv[0], so retain the fixture basename.
+        path.parent().expect("Fixture executable needs a parent").canonicalize()
+            .expect("Fixture executable parent must resolve").join(name)
     }
     #[test] fn production_bounds_are_fixed() {
         assert_eq!(REQUEST_LIMIT, 16_384);
