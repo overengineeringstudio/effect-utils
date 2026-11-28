@@ -452,6 +452,29 @@ describe('markdownToBlocks', () => {
     )
   })
 
+  it('splits text longer than the Notion segment limit without losing content or links', () => {
+    const long = `${'a'.repeat(1999)}😀${'b'.repeat(2361)}`
+    const [paragraph, code] = markdownToBlocks(
+      `[${long}](https://example.com)\n\n\`\`\`\n${long}\n\`\`\``,
+    )
+    if (paragraph?.type !== 'paragraph' || code?.type !== 'code')
+      throw new Error('Unexpected blocks')
+
+    for (const richText of [paragraph.paragraph.rich_text, code.code.rich_text]) {
+      const contents = richText.map((segment) =>
+        segment.type === 'text' ? segment.text.content : '',
+      )
+      expect(contents.every((content) => content.length <= 2000)).toBe(true)
+      expect(contents.join('')).toBe(long)
+      expect(contents[0]).toBe('a'.repeat(1999))
+    }
+    expect(
+      paragraph.paragraph.rich_text.every(
+        (segment) => segment.type === 'text' && segment.text.link?.url === 'https://example.com',
+      ),
+    ).toBe(true)
+  })
+
   it.each([
     ['callout', '<callout icon="💡" color="blue_bg">\n\tTip\n\n\tChild\n</callout>'],
     [
