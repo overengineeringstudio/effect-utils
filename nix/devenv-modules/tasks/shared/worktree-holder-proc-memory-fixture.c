@@ -5,6 +5,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/kcmp.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -25,6 +27,7 @@ static const size_t stack_size = 65536;
 static void *candidate_mapping;
 static int thread_ready[2];
 static int split_filesystem;
+static int owned_negative_fd = -1;
 enum { MANY_MEMBERS = 32 };
 static int member_controls[MANY_MEMBERS][2];
 static int member_indices[MANY_MEMBERS];
@@ -51,6 +54,12 @@ static int mapping_commands(void) {
         do { result = syscall(SYS_read, STDIN_FILENO, &byte, 1); }
         while (result < 0 && errno == EINTR);
         if (result == 0) return 0;
+        if (result == 1 && byte == 'c' && owned_negative_fd >= 0) {
+            if (syscall(SYS_close, owned_negative_fd) != 0) return 23;
+            owned_negative_fd = -1;
+            if (syscall(SYS_write, STDOUT_FILENO, "CLOSED\n", 7) != 7) return 24;
+            continue;
+        }
         if (result != 1 || byte != 'r') return 5;
         /* Replace only the fixture's owned candidate range, across its mm. */
         long replacement = syscall(SYS_mmap, candidate_mapping, 4096, PROT_READ,
@@ -168,6 +177,78 @@ static int many_members(void) {
     return success ? 0 : 17;
 }
 
+static int survivor_start[2];
+static _Atomic pid_t survivor_tids[2];
+static int survivor_indices[2] = { 0, 1 };
+static _Atomic pid_t warm_tid;
+
+static void *warm_pthread_exit(void *unused) {
+    (void)unused;
+    atomic_store(&warm_tid, (pid_t)syscall(SYS_gettid));
+    pthread_exit(NULL);
+}
+
+static void *survivor_worker(void *argument) {
+    int index = *(int *)argument;
+    atomic_store(&survivor_tids[index], (pid_t)syscall(SYS_gettid));
+    if (write(thread_ready[1], "R", 1) != 1) _exit(19);
+    char start;
+    ssize_t result;
+    do { result = read(survivor_start[0], &start, 1); } while (result < 0 && errno == EINTR);
+    if (result != 1 || start != 'S') _exit(20);
+    if (index == 0) _exit(mapping_commands());
+    for (;;) syscall(SYS_ppoll, NULL, 0, NULL, NULL, 8);
+    return NULL;
+}
+
+static int leader_exit_members(void) {
+    char negative_path[4096];
+    int path_length = snprintf(negative_path, sizeof(negative_path), "%s.negative", candidate_path);
+    if (path_length <= 0 || (size_t)path_length >= sizeof(negative_path)) return 25;
+    owned_negative_fd = open(negative_path, O_RDONLY | O_CLOEXEC);
+    if (owned_negative_fd < 0) fail("open owned negative descriptor");
+    /* Warm real pthread unwinding before publication, so libc's initial
+     * libgcc load cannot itself mutate the published map snapshot. */
+    pthread_t warm;
+    int error = pthread_create(&warm, NULL, warm_pthread_exit, NULL);
+    if (error) { errno = error; fail("warm pthread create"); }
+    error = pthread_join(warm, NULL);
+    if (error) { errno = error; fail("warm pthread join"); }
+    /* pthread_join wakes at clear_child_tid; wait for actual removal from our
+     * owned task directory before admitting the fixed three-task fixture. */
+    char warm_path[96];
+    int length = snprintf(warm_path, sizeof(warm_path), "/proc/self/task/%ld",
+        (long)atomic_load(&warm_tid));
+    if (length <= 0 || (size_t)length >= sizeof(warm_path)) return 22;
+    while (access(warm_path, F_OK) == 0) sched_yield();
+    if (errno != ENOENT) fail("warm pthread departure");
+    if (pipe2(thread_ready, O_CLOEXEC) || pipe2(survivor_start, O_CLOEXEC))
+        fail("survivor readiness pipes");
+    pthread_t survivors[2];
+    for (int index = 0; index < 2; ++index) {
+        error = pthread_create(&survivors[index], NULL, survivor_worker, &survivor_indices[index]);
+        if (error) { errno = error; fail("survivor pthread create"); }
+    }
+    for (int index = 0; index < 2; ++index) {
+        char ready;
+        ssize_t result;
+        do { result = read(thread_ready[0], &ready, 1); } while (result < 0 && errno == EINTR);
+        if (result != 1 || ready != 'R') fail("survivor ready");
+    }
+    printf("READY %ld %ld\nSURVIVORS %ld %ld\nSLOT %d\n", (long)owner,
+        (long)atomic_load(&survivor_tids[0]), (long)atomic_load(&survivor_tids[0]),
+        (long)atomic_load(&survivor_tids[1]), owned_negative_fd);
+    if (fflush(stdout)) fail("survivors ready");
+    char command;
+    ssize_t result;
+    do { result = read(STDIN_FILENO, &command, 1); } while (result < 0 && errno == EINTR);
+    if (result == 0) return 0;
+    if (result != 1 || command != 'l') return 21;
+    if (printf("LEADER-EXIT\n") < 0 || fflush(stdout)) fail("leader exit acknowledgement");
+    if (write(survivor_start[1], "SS", 2) != 2) fail("release survivors");
+    pthread_exit(NULL);
+}
+
 int main(int argc, char **argv) {
     if (argc != 3) return 64;
     alarm(40);
@@ -186,6 +267,7 @@ int main(int argc, char **argv) {
     owner = getpid();
     map_candidate(argv[2]);
     if (!strcmp(argv[1], "many-clone")) return many_members();
+    if (!strcmp(argv[1], "leader-exit")) return leader_exit_members();
     split_filesystem = !strcmp(argv[1], "split-fs-threads");
     if (!strcmp(argv[1], "threads") || !strcmp(argv[1], "large-threads") || split_filesystem) {
         if (pipe2(thread_ready, O_CLOEXEC)) fail("thread ready pipe");

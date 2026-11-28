@@ -138,9 +138,13 @@ pub struct CandidateSet {
     // if mount matching or a diagnostic fails after taking the task cache.
     native_view: RefCell<Option<Rc<CandidateView>>>,
     retained_views: RefCell<Vec<Rc<CandidateView>>>,
+    descendant_devices: RefCell<NativeDescendants>,
     failed_coverages: RefCell<Vec<MountCoverage>>,
     // Actual native mount roots remain pinned independently of missing names.
     independent_native: RefCell<Vec<IndependentNative>>,
+    // Origins of linked inherited regular objects: coordinate evidence only,
+    // never permission to exclude a device from the candidate scope ledger.
+    inherited_origins: RefCell<Vec<RetainedMountOrigin>>,
     mapping_proofs: RefCell<BTreeMap<usize, Vec<MappingProof>>>,
     mapping_proof_contexts: Cell<usize>,
 }
@@ -151,6 +155,23 @@ struct IndependentNative {
     mount_id: u64,
     location: mounts::NativeLocation,
     scope: NativeExclusionScope,
+}
+
+struct RetainedMountOrigin {
+    view: Rc<CandidateView>,
+    mount_id: u64,
+    root: mounts::NativeLocation,
+}
+
+/// Positive hazards derived from immutable retained graphs, not cached absence.
+/// A newly appended view must be indexed before any nontraversing negative.
+#[derive(Default)]
+struct NativeDescendants {
+    enrolled: bool,
+    views: usize,
+    devices: BTreeSet<(u32, u32)>,
+    #[cfg(test)]
+    scanned_records: usize,
 }
 
 struct MappingProof {
@@ -281,6 +302,8 @@ impl CandidateSet {
             witness: RefCell::new(None), store_inventory: RefCell::new(None), native_view: RefCell::new(None),
             retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()),
             independent_native: RefCell::new(Vec::new()), mapping_proofs: RefCell::new(BTreeMap::new()),
+            inherited_origins: RefCell::new(Vec::new()),
+            descendant_devices: RefCell::new(NativeDescendants::default()),
             mapping_proof_contexts: Cell::new(0) })
     }
 
@@ -327,6 +350,17 @@ impl CandidateSet {
                 || current.filesystem != location.filesystem || current.path != location.path
             { return Err(io::Error::other("independent native backing changed")); }
             view.recheck_retained(deadline)?;
+        }
+        for origin in self.inherited_origins.borrow().iter() {
+            bound(deadline)?;
+            origin.view.recheck_retained(deadline)?;
+            let current = origin.view.view.location(origin.root.object(), deadline)?;
+            if objects::mount_id(origin.root.object())? != origin.mount_id
+                || current.device != origin.root.device || current.filesystem != origin.root.filesystem
+                || current.path != origin.root.path
+                || !objects::native_filesystem_type(current.filesystem, current.device)
+            { return Err(io::Error::other("inherited native origin changed")); }
+            origin.view.recheck_retained(deadline)?;
         }
         let self_task = objects::pin_magic("/proc/self")?;
         for (root, scope) in self.roots.iter().zip(&self.scopes) {
@@ -569,49 +603,66 @@ impl CandidateSet {
 
     /// Fixed native inodes cannot follow `..` or look up a child across a mount;
     /// FIFOs cannot transport SCM_RIGHTS. Covering ancestors remain in the dircap
-    /// ledger, but only actual candidate devices and descendant mounts can own
-    /// these objects. Covered records remain vetoes. Final closure repeats this
-    /// proof against every retained graph, including subsequently captured ones.
+    /// ledger, but candidate devices and any descendant mount remain hazards.
+    /// Graphs are immutable and append-only. Native graph closure is unchanged;
+    /// derive each graph's positive hazards once, including covered records.
     fn nontraversing_device_disjoint(&self, device: u64, deadline: Instant) -> io::Result<bool> {
+        bound(deadline)?;
         if self.devices.contains(&device) { return Ok(false); }
-        let check = |view: &CandidateView| -> io::Result<bool> {
-            let mut aliases = BTreeSet::new();
-            for mount in view.view.mounts() {
-                bound(deadline)?;
-                for scope in &self.scopes {
-                    bound(deadline)?;
-                    if mounts::device_pair(scope.location.device) != (mount.device_major, mount.device_minor) {
-                        continue;
-                    }
-                    let root = mount.root.path()?;
-                    let alias = if let Ok(relative) = scope.location.path.strip_prefix(root) {
-                        if relative.as_os_str().is_empty() { mount.point.clone() }
-                        else { mount.point.join(relative) }
-                    } else if root.starts_with(&scope.location.path) {
-                        mount.point.clone()
-                    } else { continue };
-                    if !mounts::canonical(&alias) { return Err(io::Error::other("noncanonical fixed-object candidate alias")); }
-                    aliases.insert(alias);
-                    if aliases.len() > protocol::MAX_REFERENCES {
-                        return Err(io::Error::other("fixed-object candidate alias capacity"));
-                    }
-                }
-            }
-            for mount in view.view.mounts() {
-                bound(deadline)?;
-                if mounts::device_pair(device) != (mount.device_major, mount.device_minor) { continue; }
-                for alias in &aliases {
-                    bound(deadline)?;
-                    if mount.point.starts_with(alias) { return Ok(false); }
-                }
-            }
-            Ok(true)
-        };
-        if !check(&self.enrolled_view)? { return Ok(false); }
-        for view in self.retained_views.borrow().iter() {
-            if !check(view)? { return Ok(false); }
+        let mut index = self.descendant_devices.borrow_mut();
+        if !index.enrolled {
+            self.index_descendant_devices(&self.enrolled_view, &mut index, deadline)?;
+            index.enrolled = true;
         }
-        Ok(true)
+        let views = self.retained_views.borrow();
+        for view in &views[index.views..] {
+            self.index_descendant_devices(view, &mut index, deadline)?;
+            index.views += 1;
+        }
+        Ok(!index.devices.contains(&mounts::device_pair(device)))
+    }
+
+    fn index_descendant_devices(&self, view: &CandidateView, index: &mut NativeDescendants,
+        deadline: Instant) -> io::Result<()> {
+        let mut aliases = BTreeSet::new();
+        for mount in view.view.mounts() {
+            bound(deadline)?;
+            #[cfg(test)]
+            { index.scanned_records += 1; }
+            for scope in &self.scopes {
+                bound(deadline)?;
+                if mounts::device_pair(scope.location.device) != (mount.device_major, mount.device_minor) {
+                    continue;
+                }
+                let root = mount.root.path()?;
+                let alias = if let Ok(relative) = scope.location.path.strip_prefix(root) {
+                    if relative.as_os_str().is_empty() { mount.point.clone() }
+                    else { mount.point.join(relative) }
+                } else if root.starts_with(&scope.location.path) {
+                    mount.point.clone()
+                } else { continue };
+                if !mounts::canonical(&alias) { return Err(io::Error::other("noncanonical fixed-object candidate alias")); }
+                aliases.insert(alias);
+                if aliases.len() > protocol::MAX_REFERENCES {
+                    return Err(io::Error::other("fixed-object candidate alias capacity"));
+                }
+            }
+        }
+        for mount in view.view.mounts() {
+            bound(deadline)?;
+            #[cfg(test)]
+            { index.scanned_records += 1; }
+            for alias in &aliases {
+                bound(deadline)?;
+                if mount.point.starts_with(alias) {
+                    // Partial progress on error only adds hazards; it cannot
+                    // admit a negative, and the view stays unprocessed.
+                    index.devices.insert((mount.device_major, mount.device_minor));
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn match_in_view(&self, file: &File, kind: ReferenceKind, native: NativeMatch,
@@ -661,9 +712,20 @@ impl CandidateSet {
                 return Ok(MatchOutcome::Native(Vec::new()));
             }
         }
-        // Missing task mounts may still be pinned in the enrolled namespace;
-        // both paths require exact native reopen proofs, never a provider waiver.
-        let result = view.view.location_with_enrolled(file, &self.enrolled_view.view, deadline);
+        // An inherited object may originate in a third, already retained
+        // namespace rather than either the task or enrollment namespace.
+        // Only linked regular references enter this alternate-origin proof.
+        let mut result = view.view.location_with_enrolled(file, &self.enrolled_view.view, deadline);
+        if result.is_err() && metadata.is_file() && metadata.nlink() > 0
+            && matches!(kind, ReferenceKind::Fd | ReferenceKind::Map | ReferenceKind::Exe)
+            && !view.view.mounts().any(|mount| mount.id == identity.mount_id)
+        {
+            result = match self.inherited_location(file, &identity, filesystem, view, deadline) {
+                Ok(Some(location)) => Ok(location),
+                Ok(None) => result,
+                Err(error) => Err(error),
+            };
+        }
         // Failure-only metadata from the already pinned object: no foreign
         // pathname, extra opens, or weaker native membership proof. Keep the
         // NativeLocation phase/cause and error kind for the existing caller.
@@ -675,6 +737,48 @@ impl CandidateSet {
         let location = membership_step("native-location", result)?;
         membership_step("native-candidate-match", self.matches_native(&location, &identity, effect, deadline))
             .map(MatchOutcome::Native)
+    }
+
+    /// Discover an actual retained origin, never infer one from a pathname,
+    /// device inequality, or a different mount on the same superblock.
+    fn inherited_location(&self, file: &File, identity: &ObjectIdentity, filesystem: u64,
+        task: &Rc<CandidateView>, deadline: Instant) -> io::Result<Option<mounts::NativeLocation>>
+    {
+        let mut first_failure = None;
+        for origin in self.retained_views.borrow().iter() {
+            bound(deadline)?;
+            let Some(mount) = origin.view.mounts().find(|mount| mount.id == identity.mount_id
+                && (mount.device_major, mount.device_minor) == mounts::device_pair(identity.dev)
+                && mount.filesystem == filesystem) else { continue };
+            origin.recheck_retained(deadline)?;
+            let root = match origin.view.pin_mount_root(mount, deadline) {
+                Ok(root) => root,
+                Err(error) => { first_failure.get_or_insert(error); continue; }
+            };
+            // Preserve NativeView's full-task-root and missing-current-mount
+            // guards; a listed-but-shadowed mount never reaches this fallback.
+            let location = match task.view.location_with_enrolled(file, &origin.view, deadline) {
+                Ok(location) => location,
+                Err(error) => { first_failure.get_or_insert(error); continue; }
+            };
+            origin.recheck_retained(deadline)?;
+            if root.device != identity.dev || root.filesystem != filesystem
+                || location.device != identity.dev || location.filesystem != filesystem
+                || !same_identity(&object_identity(file)?, identity)
+                || file.metadata()?.nlink() == 0
+            { return Err(io::Error::other("inherited native object changed")); }
+            let mut retained = self.inherited_origins.borrow_mut();
+            if !retained.iter().any(|proof| proof.mount_id == mount.id
+                && proof.view.view.namespace_id() == origin.view.namespace_id())
+            {
+                retained.push(RetainedMountOrigin { view: Rc::clone(origin), mount_id: mount.id, root });
+            }
+            return Ok(Some(location));
+        }
+        match first_failure {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
     }
 
     fn matches_native(&self, location: &mounts::NativeLocation, identity: &ObjectIdentity,
@@ -734,6 +838,8 @@ pub mod owned_kernel_test_support {
             store_inventory: RefCell::new(None), native_view: RefCell::new(None),
             retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()),
             independent_native: RefCell::new(Vec::new()), mapping_proofs: RefCell::new(BTreeMap::new()),
+            inherited_origins: RefCell::new(Vec::new()),
+            descendant_devices: RefCell::new(NativeDescendants::default()),
             mapping_proof_contexts: Cell::new(0) }
     }
 }
@@ -861,6 +967,113 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires controlled guest root with CAP_SYS_ADMIN and native mount queries; serial"]
+    fn actual_inherited_regular_fd_uses_retained_third_namespace_origin() {
+        use std::process::{Child, Command, Stdio};
+        use std::time::Duration;
+        struct Keeper { parent: Child }
+        impl Drop for Keeper {
+            fn drop(&mut self) {
+                // EOF targets only our inherited pipe; a numeric descendant
+                // PID could have exited and been reused before cleanup.
+                self.parent.stdin.take();
+                let limit = Instant::now() + Duration::from_secs(2);
+                while matches!(self.parent.try_wait(), Ok(None)) && Instant::now() < limit {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let _ = self.parent.kill();
+                let _ = self.parent.wait();
+            }
+        }
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        let outside = fixture.0.join("outside");
+        let listed = fixture.0.join("listed");
+        let pidfile = fixture.0.join("target-pid");
+        for path in [&candidate, &outside, &listed] { std::fs::create_dir(path).unwrap(); }
+        std::fs::write(candidate.join("positive"), b"candidate must hold after namespace change").unwrap();
+        // A owns a real tmpfs mount absent from the collector's namespace.
+        // B inherits FDs opened in A, then clones all mount IDs and covers the
+        // candidate path. FD7 is opened in B and covered without being detached.
+        let script = r#"
+set -eu
+candidate=$1
+outside=$2
+listed=$3
+pidfile=$4
+exec 3<&0
+mount -t tmpfs -o size=4m tmpfs "$outside"
+printf 'origin-owned bytes' >"$outside/payload"
+exec 9<"$outside/payload"
+exec 8<"$candidate/positive"
+unshare --mount --propagation private sh -c '
+    set -eu
+    mount -t tmpfs -o size=4m tmpfs "$1"
+    mount -t tmpfs -o size=4m tmpfs "$2"
+    printf "listed hidden bytes" >"$2/payload"
+    exec 7<"$2/payload"
+    mount -t tmpfs -o size=4m tmpfs "$2"
+    printf "%s\n" "$$" >"$3"
+    read -r _ || :
+' -- "$candidate" "$listed" "$pidfile" <&3 &
+child=$!
+wait "$child"
+"#;
+        let parent = Command::new("unshare").args(["--mount", "--propagation", "private", "sh", "-c", script, "--"])
+            .args([&candidate, &outside, &listed, &pidfile]).stdin(Stdio::piped()).spawn().unwrap();
+        let mut keeper = Keeper { parent };
+        let limit = Instant::now() + Duration::from_secs(20);
+        let pid = loop {
+            assert!(keeper.parent.try_wait().unwrap().is_none(), "origin keeper exited");
+            if let Ok(text) = std::fs::read_to_string(&pidfile) {
+                if let Ok(pid) = text.trim().parse::<u32>() { break pid; }
+            }
+            assert!(Instant::now() < limit, "inherited mount fixture setup deadline");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let origin_task = objects::pin_magic(format!("/proc/{}", keeper.parent.id())).unwrap();
+        let target_task = objects::pin_magic(format!("/proc/{pid}")).unwrap();
+        let inherited = objects::pin_magic(format!("/proc/{pid}/fd/9")).unwrap();
+        let positive = objects::pin_magic(format!("/proc/{pid}/fd/8")).unwrap();
+        let hidden = objects::pin_magic(format!("/proc/{pid}/fd/7")).unwrap();
+        let id = objects::mount_id(&inherited).unwrap();
+        assert!(inherited.metadata().unwrap().is_file());
+        assert_eq!(inherited.metadata().unwrap().nlink(), 1);
+        let unknown = fixture_set(std::slice::from_ref(&candidate));
+        assert!(!unknown.enrolled_view.view.mounts().any(|mount| mount.id == id));
+        assert!(unknown.matches(&inherited, &target_task, ReferenceKind::Fd, deadline()).is_err(),
+            "a missing origin witness must remain HOLD");
+        assert!(unknown.inherited_origins.borrow().is_empty());
+
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        let origin = set.capture_mounts(&origin_task, deadline()).unwrap();
+        assert!(origin.view.view.mounts().any(|mount| mount.id == id));
+        let current = mounts::NativeView::capture(&target_task, deadline()).unwrap();
+        assert!(!current.mounts().any(|mount| mount.id == id));
+        assert!(current.mounts().any(|mount| mount.id == objects::mount_id(&hidden).unwrap()));
+        assert!(current.location(&hidden, deadline()).is_err(), "listed hidden mount must be protective");
+        set.matches(&inherited, &target_task, ReferenceKind::Fd, deadline()).unwrap()
+            .require_native_negative().unwrap();
+        let MatchOutcome::Native(matches) = set.matches(&positive, &target_task,
+            ReferenceKind::Fd, deadline()).unwrap() else { panic!("candidate became a proxy exclusion") };
+        assert_eq!(matches.len(), 1, "inherited candidate remains HOLD behind its new namespace cover");
+        assert_eq!(matches[0].relative_path, "positive");
+        assert!(set.matches(&hidden, &target_task, ReferenceKind::Fd, deadline()).is_err());
+        let target = set.capture_mounts(&target_task, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        set.recheck_matches(&inherited, &target_task, ReferenceKind::Fd, Some(&target), deadline()).unwrap()
+            .require_native_negative().unwrap();
+        let MatchOutcome::Native(matches) = set.recheck_matches(&positive, &target_task,
+            ReferenceKind::Fd, Some(&target), deadline()).unwrap() else { panic!("closing candidate lost") };
+        assert_eq!(matches.len(), 1);
+        assert!(set.recheck_matches(&hidden, &target_task, ReferenceKind::Fd, Some(&target), deadline()).is_err());
+        assert!(!set.inherited_origins.borrow().is_empty());
+        origin.recheck(&set, deadline()).unwrap();
+        target.recheck(&set, deadline()).unwrap();
+        set.recheck(deadline()).unwrap();
+    }
+
+    #[test]
     #[ignore = "requires controlled guest root with CAP_SYS_ADMIN and native temp filesystem"]
     fn actual_ancestor_only_unlinked_files_and_fifos_require_no_descendant_mounts() {
         use std::process::Command;
@@ -908,6 +1121,66 @@ mod tests {
                 .require_native_negative().unwrap();
         }
         set.recheck(deadline()).unwrap();
+
+        // A later *foreign* graph must extend the hazard index even though
+        // every previously indexed native graph remains unchanged.
+        {
+            use std::io::{BufRead, BufReader};
+            use std::process::{Child, Stdio};
+            struct NamespaceChild(Child);
+            impl Drop for NamespaceChild {
+                fn drop(&mut self) {
+                    self.0.stdin.take();
+                    let limit = Instant::now() + std::time::Duration::from_secs(2);
+                    while matches!(self.0.try_wait(), Ok(None)) && Instant::now() < limit {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    let _ = self.0.kill();
+                    let _ = self.0.wait();
+                }
+            }
+            let late = candidate.join("late-foreign");
+            std::fs::create_dir(&late).unwrap();
+            let indexed = fixture_set(std::slice::from_ref(&candidate));
+            indexed.matches(&file, &task, ReferenceKind::Map, deadline()).unwrap()
+                .require_native_negative().unwrap();
+            let initial = indexed.capture_mounts(&task, deadline()).unwrap();
+            assert!(indexed.nontraversing_device_disjoint(device, deadline()).unwrap());
+            let scans = indexed.descendant_devices.borrow().scanned_records;
+            assert!(scans > 0);
+            for _ in 0..128 {
+                assert!(indexed.nontraversing_device_disjoint(device, deadline()).unwrap());
+            }
+            assert_eq!(indexed.descendant_devices.borrow().scanned_records, scans,
+                "repeated object lookups must not rescan immutable native graphs");
+            let script = r#"
+set -eu
+mount --bind "$1" "$2"
+mount -t tmpfs -o size=4m tmpfs "$2"
+printf 'READY\n'
+read -r _ || :
+"#;
+            let child = Command::new("unshare").args(["--mount", "--propagation", "private", "sh", "-c", script, "--"])
+                .args([&outside, &late]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut child = NamespaceChild(child);
+            let mut ready = String::new();
+            BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+            assert_eq!(ready, "READY\n");
+            let foreign_task = objects::pin_magic(format!("/proc/{}", child.0.id())).unwrap();
+            let foreign = indexed.pin_task_view(&foreign_task, deadline()).unwrap();
+            let records = foreign.view.mounts().count();
+            assert!(foreign.view.mounts().any(|mount|
+                (mount.device_major, mount.device_minor) == mounts::device_pair(device)
+                    && mount.point == late), "covered foreign bridge must remain in the native graph");
+            assert!(!indexed.nontraversing_device_disjoint(device, deadline()).unwrap(),
+                "newly retained hidden descendant must veto the earlier native negative");
+            assert_eq!(indexed.descendant_devices.borrow().scanned_records, scans + records * 2);
+            assert_eq!(indexed.descendant_devices.borrow().views, indexed.retained_views.borrow().len());
+            indexed.freeze_scope_devices(deadline()).unwrap();
+            assert!(indexed.recheck_matches(&file, &task, ReferenceKind::Map, Some(&initial), deadline()).is_err());
+            assert!(indexed.recheck(deadline()).is_err(),
+                "unchanged prior graphs cannot waive a newly retained descendant hazard");
+        }
 
         let bridge = candidate.join("bridge");
         std::fs::create_dir(&bridge).unwrap();

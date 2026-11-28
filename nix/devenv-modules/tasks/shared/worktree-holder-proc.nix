@@ -29,7 +29,7 @@ pkgs.runCommand "worktree-holder-proc"
       name: "cp ${./. + "/${name}"} ${pkgs.lib.escapeShellArg name}"
     ) sources}
     mkdir -p "$out/lib" "$out/libexec" "$out/share/worktree-holder-proc"
-    $CC -std=c11 -O2 -Wall -Wextra -Werror \
+    $CC -std=c11 -O2 -Wall -Wextra -Werror -pthread \
       ${./worktree-holder-proc-memory-fixture.c} \
       -o "$out/libexec/worktree-holder-proc-memory-fixture"
     HOLDER_MEMORY_FIXTURE="$out/libexec/worktree-holder-proc-memory-fixture" \

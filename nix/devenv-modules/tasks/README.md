@@ -177,6 +177,22 @@ earlier negative. The conservative dircap/shmem ledger is never relaxed, and
 unlinked directories remain protective. Exact store positives, same-filesystem
 candidate protection, overlay/FUSE protection and the EROFS block-device
 requirement remain unchanged; this is not a generic deleted-object exemption.
+The fixed-object proof derives an append-only positive descendant-device hazard
+index from the enrolled graph and each immutable retained graph exactly once.
+Every lookup checks the original deadline and indexes newly retained views before
+admitting absence. Covered records remain hazards; native graph/root closure is
+still mandatory through emission. A real late foreign-namespace hidden bind
+extends the index and vetoes an earlier negative without changing the old graphs;
+repeated lookups perform no additional native graph scans.
+
+A linked regular FD, mapping or executable whose mount is absent from its current
+graph may recover coordinates from another actually retained origin graph.
+Exact mount/device/filesystem identity, a pinned native mount root, full-current-
+root guards, canonical reopening of the same held inode and origin pre/post seals
+are required. The origin root remains retained through final closure. Missing
+origins and listed-but-hidden mounts remain protective; ordinary native candidate
+membership still wins, including an inherited candidate hidden by a later cover.
+
 
 Text mount roots share the native `NamespaceRoot` type. Valid nsfs namespace
 object names are not pathnames and cannot produce backing coordinates; actual
@@ -458,12 +474,23 @@ The ignored census test
 uses four owned kernel processes, records two independent generation failures,
 proves one survivor and preserves the fourth as unvisited.
 
-Task departure is non-holding only for a missing nonleader re-proven absent
-from the retained live leader's task list. Whole-process departure additionally
-requires a retained generation-qualified proc capability and native whole-group
-pidfd death; an exited leader does not dismiss live siblings. ENOENT/ESRCH alone
-never proves departure, and permission, unsupported or opaque failures remain
-protective.
+Task departure may use an authenticated native `PIDFD_THREAD` terminal witness,
+including leader-only `pthread_exit` while siblings and the whole-group pidfd
+remain live. Opening that pin is bracketed by generation and both retained proc-
+directory identities; one physical pin is shared between its retained contexts.
+Unsupported/denied thread pinning retains the distinct original group/task-list
+fallback: only a missing nonleader re-proven absent qualifies there. Whole-process
+departure still requires the retained proc capability and whole-group pidfd death;
+an exited leader never dismisses its live siblings. ENOENT/ESRCH alone, stale
+identities and opaque failures remain protective.
+
+Memory/files representative handoff selects only native-proven live enrolled
+members and recloses every live native class member. Admission/departure retries
+are bounded; an established live mismatch remains HOLD. Missing-FD repair uses
+the same live files representative with full native class/selected-task seals,
+retaining every old table, repair and positive pin. Actual pthread-exit,
+comparison-boundary departure and missing-FD repair controls require survivor
+closure and preserve the candidate-mapping veto.
 
 New live tasks are reconciled append-only in at most three task passes. Each
 receives actual task/mapping/namespace scopes and independent files-class proof;

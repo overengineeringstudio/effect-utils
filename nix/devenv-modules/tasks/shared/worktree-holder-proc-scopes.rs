@@ -307,6 +307,9 @@ pub struct TaskScope {
     /// Top-level /proc/<tid>; nested task directories do not expose map_files.
     pub mapping_scope: File,
     pub namespaces: Vec<File>,
+    // One authenticated physical task pin, shared with class/context witnesses.
+    // None preserves the distinct pre-PIDFD_THREAD group/task-list fallback.
+    task_pin: Option<Rc<OwnedFd>>,
 }
 
 /// Pins survive until the owner drops the snapshot. No descriptor contents are read.
@@ -536,14 +539,25 @@ struct MemoryMember {
     mapping_scope: File,
     leader: Process,
     pidfd: OwnedFd,
+    task_pin: Option<Rc<OwnedFd>>,
     group: File,
 }
 impl MemoryMember {
+    fn departed(&self, deadline: Instant) -> io::Result<bool> {
+        deadline_check(deadline)?;
+        if let Some(pin) = &self.task_pin {
+            if linux::pidfd_terminated(&**pin)? { return Ok(true); }
+        }
+        proven_task_departure(&self.leader, &self.pidfd, &self.group, self.identity.pid, deadline)
+    }
     fn present(&self, deadline: Instant) -> io::Result<bool> {
         deadline_check(deadline)?;
         #[cfg(test)]
         MEMORY_CLASS_WORK.with(|work| { let (members, comparisons) = work.get();
             work.set((members + 1, comparisons)); });
+        if let Some(pin) = &self.task_pin {
+            if linux::pidfd_terminated(&**pin)? { return Ok(false); }
+        }
         if linux::pidfd_terminated(&self.pidfd)? { return Ok(false); }
         let checked: io::Result<()> = (|| {
             if !process::process(self.identity.pid)?.same_identity(&self.identity) {
@@ -559,9 +573,8 @@ impl MemoryMember {
         })();
         match checked {
             Ok(()) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound
-                && proven_task_departure(&self.leader, &self.pidfd, &self.group,
-                    self.identity.pid, deadline)? => Ok(false),
+            Err(error) if process_lifecycle_error(&error)
+                && self.departed(deadline)? => Ok(false),
             Err(error) => Err(error),
         }
     }
@@ -601,18 +614,27 @@ impl MemoryClass {
     fn recheck_alias(&self, index: usize, deadline: Instant) -> io::Result<()> {
         let members = self.members.borrow();
         let member = &members[index];
-        if !member.present(deadline)? { return Ok(()); }
-        let representative = self.live_representative(&members, deadline)?
-            .ok_or_else(|| io::Error::other("live memory alias lacks representative"))?;
-        if representative == index { return Ok(()); }
-        let first = &members[representative];
-        if !compare_memory(first.identity.pid, member.identity.pid)? {
-            return Err(io::Error::other("memory class membership changed"));
+        for _ in 0..PROCESS_CLOSING_PASSES {
+            if !member.present(deadline)? { return Ok(()); }
+            let representative = self.live_representative(&members, deadline)?
+                .ok_or_else(|| io::Error::other("live memory alias lacks representative"))?;
+            if representative == index { return Ok(()); }
+            let first = &members[representative];
+            match compare_memory(first.identity.pid, member.identity.pid) {
+                Ok(false) => return Err(io::Error::other("memory class membership changed")),
+                Err(error) if error.raw_os_error() == Some(3) => {
+                    if member.departed(deadline)? { return Ok(()); }
+                    if first.departed(deadline)? { continue; }
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+                Ok(true) => (),
+            }
+            if !member.present(deadline)? { return Ok(()); }
+            if !first.present(deadline)? { continue; }
+            return Ok(());
         }
-        if !first.present(deadline)? || !member.present(deadline)? {
-            return Err(io::Error::other("memory class changed during native proof"));
-        }
-        Ok(())
+        Err(io::Error::other("memory representative departure budget exhausted"))
     }
 
     /// Full member closure belongs only to complete class/phase boundaries.
@@ -627,6 +649,8 @@ fn compare_memory(first: u32, second: u32) -> io::Result<bool> {
     #[cfg(test)]
     MEMORY_CLASS_WORK.with(|work| { let (members, comparisons) = work.get();
         work.set((members, comparisons + 1)); });
+    #[cfg(test)]
+    descriptor_capture_step(DescriptorCaptureStage::MemoryComparison(first, second));
     linux::same_memory_space(first, second)
 }
 #[cfg(test)]
@@ -949,30 +973,43 @@ impl ProcessScope {
         for class in preferred.iter().chain(classes.iter().filter(|class|
             preferred.as_ref().is_none_or(|hint| !Rc::ptr_eq(hint, class)))) {
             if !self.memory_classes.comparison_available.get() { break; }
-            let members = class.members.borrow();
-            let Some(representative) = class.live_representative(&members, deadline)? else { continue; };
-            let member = &members[representative];
-            task.recheck(deadline)?;
-            let same = match compare_memory(member.identity.pid, task.identity.pid) {
-                Ok(same) => same,
-                // Denied optimization requires independent full capture.
-                Err(error) if matches!(error.raw_os_error(), Some(1 | 13 | 38 | 95)) => {
-                    self.memory_classes.comparison_available.set(false);
-                    false
+            for pass in 0..PROCESS_CLOSING_PASSES {
+                let members = class.members.borrow();
+                let Some(representative) = class.live_representative(&members, deadline)? else { break; };
+                let member = &members[representative];
+                task.recheck(deadline)?;
+                let same = match compare_memory(member.identity.pid, task.identity.pid) {
+                    Ok(same) => same,
+                    // Denied optimization requires independent full capture.
+                    Err(error) if matches!(error.raw_os_error(), Some(1 | 13 | 38 | 95)) => {
+                        self.memory_classes.comparison_available.set(false);
+                        false
+                    }
+                    Err(error) if error.raw_os_error() == Some(3) => {
+                        if self.task_departed(index, deadline)? {
+                            return Err(io::Error::from(io::ErrorKind::NotFound));
+                        }
+                        if member.departed(deadline)? && pass + 1 < PROCESS_CLOSING_PASSES { continue; }
+                        return Err(error);
+                    }
+                    Err(error) => return Err(error),
+                };
+                if !member.present(deadline)? {
+                    if pass + 1 < PROCESS_CLOSING_PASSES { continue; }
+                    return Err(io::Error::other("memory representative departure budget exhausted"));
                 }
-                Err(error) => return Err(error),
-            };
-            if !member.present(deadline)? {
-                return Err(io::Error::other("memory representative departed during admission"));
+                task.recheck(deadline)?;
+                if same { shared = Some(Rc::clone(class)); }
+                break;
             }
-            task.recheck(deadline)?;
-            if same { shared = Some(Rc::clone(class)); break; }
+            if shared.is_some() { break; }
         }
         drop(classes);
         let member = MemoryMember {
             identity: process::process(task.identity.pid)?, tgid: task.tgid,
             scope: task.scope.try_clone()?, mapping_scope: task.mapping_scope.try_clone()?,
             leader: self.recheck_leader(deadline)?, pidfd: self.pidfd.try_clone()?,
+            task_pin: task.task_pin.clone(),
             group: self.scope.try_clone()?,
         };
         task.recheck(deadline)?;
@@ -1027,6 +1064,7 @@ impl ProcessScope {
                 let identity = process::process(*tid)?;
                 let task_scope = objects::pin_magic(format!("{base}/task/{tid}"))?;
                 let mapping_scope = objects::pin_magic(format!("/proc/{tid}"))?;
+                let task_pin = pin_task_liveness(pid, &identity, &task_scope, &mapping_scope, deadline)?;
                 let uids = process::uids(*tid)?;
                 let mut namespaces = Vec::with_capacity(4);
                 for name in ["user", "pid", "mnt", "net"] {
@@ -1035,7 +1073,7 @@ impl ProcessScope {
                 if !process::process(*tid)?.same_identity(&identity) {
                     return Err(io::Error::other("task changed during pin"));
                 }
-                Ok(TaskScope { tgid: pid, identity, uids, scope: task_scope, mapping_scope, namespaces })
+                Ok(TaskScope { tgid: pid, identity, uids, scope: task_scope, mapping_scope, namespaces, task_pin })
             })();
             match captured {
                 Ok(task) => tasks.push(task),
@@ -1137,24 +1175,49 @@ impl ProcessScope {
         Ok(self.tasks.len() - before)
     }
 
-    fn recheck_file_class(&self, class: &FileClass, deadline: Instant) -> io::Result<()> {
-        if class.members.len() == 1 { return Ok(()); }
-        let representative = &self.tasks[class.representative];
+    fn live_file_representative(&self, class: &FileClass, deadline: Instant) -> io::Result<Option<usize>> {
         for index in &class.members {
-            if *index == class.representative { continue; }
-            deadline_check(deadline)?;
-            #[cfg(test)]
-            descriptor_capture_step(DescriptorCaptureStage::FilesComparison(
-                representative.identity.pid, self.tasks[*index].identity.pid));
-            match linux::same_files(representative.identity.pid, self.tasks[*index].identity.pid) {
-                Ok(true) => (),
-                Err(error) if error.raw_os_error() == Some(3)
+            if !self.task_present(*index, deadline)? { continue; }
+            match self.tasks[*index].recheck(deadline) {
+                Ok(()) => return Ok(Some(*index)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound
                     && self.task_departed(*index, deadline)? => (),
                 Err(error) => return Err(error),
-                Ok(false) => return Err(io::Error::other(DescriptorInstability::ClassMembership)),
             }
         }
-        Ok(())
+        // Every existing member has native-qualified departure. Retained
+        // tables/witnesses remain owned; there is no live inventory to reopen.
+        Ok(None)
+    }
+
+    fn recheck_file_class(&self, class: &FileClass, deadline: Instant) -> io::Result<()> {
+        if class.members.len() == 1 { return Ok(()); }
+        'handoff: for _ in 0..PROCESS_CLOSING_PASSES {
+            let Some(representative) = self.live_file_representative(class, deadline)?
+                else { return Ok(()); };
+            let first = &self.tasks[representative];
+            for index in &class.members {
+                if *index == representative || !self.task_present(*index, deadline)? { continue; }
+                deadline_check(deadline)?;
+                #[cfg(test)]
+                descriptor_capture_step(DescriptorCaptureStage::FilesComparison(
+                    first.identity.pid, self.tasks[*index].identity.pid));
+                match linux::same_files(first.identity.pid, self.tasks[*index].identity.pid) {
+                    Ok(false) => return Err(io::Error::other(DescriptorInstability::ClassMembership)),
+                    Err(error) if error.raw_os_error() == Some(3) => {
+                        if self.task_departed(*index, deadline)? { continue; }
+                        if self.task_departed(representative, deadline)? { continue 'handoff; }
+                        return Err(error);
+                    }
+                    Err(error) => return Err(error),
+                    Ok(true) => (),
+                }
+                if !self.task_present(*index, deadline)? { continue; }
+                if !self.task_present(representative, deadline)? { continue 'handoff; }
+            }
+            return Ok(());
+        }
+        Err(io::Error::other("descriptor representative departure budget exhausted"))
     }
 
     fn recheck_file_classes(&self, deadline: Instant) -> io::Result<()> {
@@ -1292,11 +1355,12 @@ impl ProcessScope {
 
     pub fn descriptor_class_count(&self) -> usize { self.file_classes.len() }
 
-    /// An original live generation is not departed. Only an actual missing task
-    /// needs the complete, retained-leader task-list departure proof.
+    /// An authenticated thread pidfd may prove leader-only departure while
+    /// siblings live. Without it, retain the original group/task-list proof.
     pub fn task_present(&self, index: usize, deadline: Instant) -> io::Result<bool> {
         deadline_check(deadline)?;
         let task = self.tasks.get(index).ok_or_else(|| io::Error::other("unknown task index"))?;
+        if task.thread_terminated()? { return Ok(false); }
         match process::process(task.identity.pid) {
             Ok(current) if current.same_identity(&task.identity) => Ok(true),
             Ok(_) => Err(io::Error::other("task generation changed")),
@@ -1337,6 +1401,10 @@ impl ProcessScope {
     }
 
     fn task_departed_by_id(&self, tid: u32, deadline: Instant) -> io::Result<bool> {
+        deadline_check(deadline)?;
+        if let Some(index) = self.task_indices.get(&tid) {
+            if self.tasks[*index].thread_terminated()? { return Ok(true); }
+        }
         proven_task_departure(&self.identity, &self.pidfd, &self.scope, tid, deadline)
     }
 
@@ -1575,7 +1643,15 @@ impl ProcessScope {
             }
             for (class, table) in self.file_classes.iter().zip(&tables) {
                 if let Some(table) = table {
-                    match check_descriptors(&table.latest(), &self.tasks[class.representative], deadline) {
+                    let checked = (|| {
+                        self.recheck_file_class(class, deadline)?;
+                        let Some(index) = self.live_file_representative(class, deadline)?
+                            else { return Ok(()); };
+                        check_descriptors(&table.latest(), &self.tasks[index], deadline)?;
+                        self.tasks[index].recheck(deadline)?;
+                        self.recheck_file_class(class, deadline)
+                    })();
+                    match checked {
                         Ok(()) => (),
                         Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
                             sealed = false;
@@ -1608,23 +1684,60 @@ impl ProcessScope {
 }
 
 
+// Numeric pidfd_open does not reserve a PID. Authenticate both proc-directory
+// identities and the process generation before and after opening the task pin.
+fn pin_task_liveness(tgid: u32, identity: &Process, scope: &File, mapping: &File,
+    deadline: Instant) -> io::Result<Option<Rc<OwnedFd>>> {
+    let authenticate = || -> io::Result<()> {
+        deadline_check(deadline)?;
+        if !process::process(identity.pid)?.same_identity(identity) {
+            return Err(io::Error::other("task generation changed during liveness pin"));
+        }
+        let current = objects::pin_magic(format!("/proc/{tgid}/task/{}", identity.pid))?;
+        let current_mapping = objects::pin_magic(format!("/proc/{}", identity.pid))?;
+        if objects::identity(&current)? != objects::identity(scope)?
+            || objects::identity(&current_mapping)? != objects::identity(mapping)?
+            || !process::process(identity.pid)?.same_identity(identity)
+        { return Err(io::Error::other("task proc generation changed during liveness pin")); }
+        Ok(())
+    };
+    authenticate()?;
+    let pin = match linux::pin_task(identity.pid) {
+        Ok(pin) => Some(Rc::new(pin)),
+        // No new negative proof on unsupported/denied thread pinning.
+        // The independently retained group pidfd/task-list contract remains.
+        Err(error) if matches!(error.raw_os_error(), Some(1 | 13 | 22 | 38 | 95)) => None,
+        Err(error) => return Err(error),
+    };
+    authenticate()?;
+    Ok(pin)
+}
+
 impl TaskScope {
     fn capture(tgid: u32, tid: u32, scope: &File, deadline: Instant) -> io::Result<Self> {
         deadline_check(deadline)?;
         let identity = process::process(tid)?;
         let task_scope = objects::pin_magic(format!("{}/task/{tid}", scope_path(scope)))?;
         let mapping_scope = objects::pin_magic(format!("/proc/{tid}"))?;
+        let task_pin = pin_task_liveness(tgid, &identity, &task_scope, &mapping_scope, deadline)?;
         let uids = process::uids(tid)?;
         let mut namespaces = Vec::with_capacity(4);
         for name in ["user", "pid", "mnt", "net"] {
             namespaces.push(objects::pin_magic(format!("{}/ns/{name}", scope_path(&task_scope)))?);
         }
-        let task = Self { tgid, identity, uids, scope: task_scope, mapping_scope, namespaces };
+        let task = Self { tgid, identity, uids, scope: task_scope, mapping_scope, namespaces, task_pin };
         task.recheck(deadline)?;
         Ok(task)
     }
+    fn thread_terminated(&self) -> io::Result<bool> {
+        match &self.task_pin {
+            Some(pin) => linux::pidfd_terminated(&**pin),
+            None => Ok(false),
+        }
+    }
     pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
         deadline_check(deadline)?;
+        if self.thread_terminated()? { return Err(io::Error::from(io::ErrorKind::NotFound)); }
         if !process::process(self.identity.pid)?.same_identity(&self.identity)
             || process::uids(self.identity.pid)? != self.uids
         { return Err(io::Error::other("task identity or credentials changed")); }
@@ -1637,6 +1750,7 @@ impl TaskScope {
         if !process::process(self.identity.pid)?.same_identity(&self.identity)
             || process::uids(self.identity.pid)? != self.uids
         { return Err(io::Error::other("task generation or credentials did not close")); }
+        if self.thread_terminated()? { return Err(io::Error::from(io::ErrorKind::NotFound)); }
         #[cfg(test)]
         descriptor_capture_step(DescriptorCaptureStage::TaskValidated(self.identity.pid));
         Ok(())
@@ -1756,6 +1870,7 @@ impl References {
             generation: self.mapping_generation(),
             task: TaskScope { tgid: task.tgid, identity: process::process(task.identity.pid)?,
                 uids: task.uids, scope: task.scope.try_clone()?, mapping_scope: task.mapping_scope.try_clone()?,
+                task_pin: task.task_pin.clone(),
                 namespaces: task.namespaces.iter().map(File::try_clone).collect::<io::Result<_>>()? },
             resources: [duplicate(&self.root)?, duplicate(&self.cwd)?, duplicate(&self.exe)?] };
         self.recheck_mapping_context(task, deadline)?;
@@ -2007,6 +2122,7 @@ pub(crate) enum DescriptorCaptureStage {
     FilesComparison(u32, u32), TaskMembership(u32), TaskValidated(u32),
     MapPinned(u32, Identity),
     MappingRetained(u32),
+    MemoryComparison(u32, u32),
 }
 #[cfg(test)]
 thread_local! {
