@@ -1240,20 +1240,46 @@ mod tests {
     #[test]
     #[ignore = "requires isolated Linux root with native filesystem and process resource visibility"]
     fn interrupted_capture_retains_inventory_before_full_capture_and_late_task_closure() {
-        use worktree_holder_proc::scopes::ProcessScope;
-        use std::process::{Child, Command, Stdio};
-        struct Worker(Child);
+        use worktree_holder_proc::scopes::{ProcessScope, ProcessWitness};
+        use std::io::BufRead;
+        use std::process::{Child, ChildStdin, Command, Stdio};
+        struct Worker { child: Child, input: Option<ChildStdin> }
         impl Drop for Worker {
-            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+            fn drop(&mut self) { self.input.take(); let _ = self.child.wait(); }
         }
-        // Start before collector pins exist; never fabricate a resource negative.
-        let worker = Worker(Command::new("sleep").arg("60")
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
         let fixture = Fixture::new();
+        let mapped = fixture.0.join("payload");
+        std::fs::write(&mapped, [0u8; 4096]).unwrap();
+        let executable = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .or_else(|| option_env!("HOLDER_MEMORY_FIXTURE").map(std::ffi::OsString::from))
+            .expect("provide the packaged native memory fixture in HOLDER_MEMORY_FIXTURE");
+        // The owned C child ACKs only after exec/loader completion, candidate
+        // mmap and FD close. After ACK it only performs direct blocking reads;
+        // no loader/stdio/FD startup can race this fixture's intended capture.
+        let mut child = Command::new(executable).arg("fork").arg(&mapped)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let input = child.stdin.take();
+        let output = child.stdout.take().unwrap();
+        let worker = Worker { child, input };
+        let ready_deadline = deadline();
+        let owner = ProcessWitness::capture(worker.child.id(), ready_deadline).unwrap().unwrap();
+        let mut output = std::io::BufReader::new(output);
+        let mut ready = String::new();
+        assert_ne!(output.read_line(&mut ready).unwrap(), 0);
+        worktree_holder_proc::scopes::deadline_check(ready_deadline).unwrap();
+        let ready = ready.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(ready.len(), 3);
+        assert_eq!(ready[0], "READY");
+        assert_eq!(ready[1].parse::<u32>().unwrap(), worker.child.id());
+        let pid = ready[2].parse::<u32>().unwrap();
+        assert!(owner.covers_current(ready_deadline).unwrap() && !owner.terminated().unwrap());
+        let witness = ProcessWitness::capture(pid, ready_deadline).unwrap().unwrap();
+        assert_eq!(worktree_holder_proc::process::process(pid).unwrap().parent, worker.child.id());
         let set = fixture_set(std::slice::from_ref(&fixture.0));
         let own_task = objects::pin_magic("/proc/self").unwrap();
-        let process = ProcessScope::discover(worker.0.id(), deadline()).unwrap();
-        let index = process.tasks.iter().position(|task| task.identity.pid == worker.0.id()).unwrap();
+        let process: ProcessScope = witness.discover(deadline()).unwrap();
+        assert!(owner.covers_current(deadline()).unwrap() && !owner.terminated().unwrap());
+        let index = process.tasks.iter().position(|task| task.identity.pid == pid).unwrap();
         let task = &process.tasks[index];
         let MatchOutcome::Native(positive) = set.matches(&set.get(0).root, &own_task,
             ReferenceKind::Cwd, deadline()).unwrap() else { panic!("lost actual candidate") };
@@ -1275,7 +1301,7 @@ mod tests {
         process.recheck_resources(index, &resources, deadline(), None).unwrap();
         mounted.recheck(&set, deadline()).unwrap();
         set.freeze_scope_devices(deadline()).unwrap();
-        let executable = resources.exe.as_ref().expect("sleep has an actual executable");
+        let executable = resources.exe.as_ref().expect("the parked owned C child has an actual executable");
         set.recheck_matches(&executable.file, &task.scope, ReferenceKind::Exe,
             Some(&mounted), deadline()).unwrap().require_native_negative().unwrap();
 
