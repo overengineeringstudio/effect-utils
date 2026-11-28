@@ -1544,15 +1544,15 @@ mod tests {
 
     #[test]
     fn renamed_member_or_changed_effect_never_closes() {
-        let before = MatchOutcome::Native(vec![matched()]);
+        let before = MatchOutcome::Native(vec![matched()].into());
         let mut renamed = matched();
         renamed.relative_path = "renamed".into();
-        assert!(!same_matches(&before, &MatchOutcome::Native(vec![renamed])));
+        assert!(!same_matches(&before, &MatchOutcome::Native(vec![renamed].into())));
         let mut active = matched();
         active.effect = ReferenceEffect::InUse;
-        assert!(!same_matches(&before, &MatchOutcome::Native(vec![active])));
+        assert!(!same_matches(&before, &MatchOutcome::Native(vec![active].into())));
         assert!(!same_matches(&before, &MatchOutcome::NeedsProxy));
-        assert!(!same_matches(&before, &MatchOutcome::Native(Vec::new())));
+        assert!(!same_matches(&before, &MatchOutcome::Native(Vec::new().into())));
     }
 
     #[test]

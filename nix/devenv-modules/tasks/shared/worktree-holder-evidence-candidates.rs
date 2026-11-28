@@ -41,8 +41,29 @@ pub struct MatchedReference {
     pub effect: ReferenceEffect,
 }
 
+/// Empty native results allocate nothing; positive results are shared across
+/// aliases without copying their reference vectors.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeMatches {
+    Empty,
+    Shared(Rc<Vec<MatchedReference>>),
+}
+
+impl From<Vec<MatchedReference>> for NativeMatches {
+    fn from(matches: Vec<MatchedReference>) -> Self {
+        if matches.is_empty() { Self::Empty } else { Self::Shared(Rc::new(matches)) }
+    }
+}
+
+impl std::ops::Deref for NativeMatches {
+    type Target = [MatchedReference];
+    fn deref(&self) -> &Self::Target {
+        match self { Self::Empty => &[], Self::Shared(matches) => matches.as_slice() }
+    }
+}
+
 pub enum MatchOutcome {
-    Native(Vec<MatchedReference>),
+    Native(NativeMatches),
     NeedsProxy,
 }
 
@@ -147,6 +168,27 @@ pub struct CandidateSet {
     inherited_origins: RefCell<Vec<RetainedMountOrigin>>,
     mapping_proofs: RefCell<BTreeMap<usize, Vec<MappingProof>>>,
     mapping_proof_contexts: Cell<usize>,
+    object_proofs: RefCell<BTreeMap<NativeObjectKey, NativeObjectProof>>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct NativeObjectKey {
+    view: usize,
+    mount_id: u64,
+    device: u64,
+    inode: u64,
+    mode: u32,
+    // Equal inode numbers do not imply equal dentries: hard-link aliases can
+    // have different candidate membership, and a retained inode can be renamed.
+    spelling: PathBuf,
+}
+
+struct NativeObjectProof {
+    // Prevent inode-ABA even when a caller's transient pin is dropped.
+    _object: File,
+    location: mounts::NativeLocation,
+    revision: (usize, bool),
+    outcomes: [Option<NativeMatches>; 6],
 }
 
 enum NativeExclusionScope { DisjointLedger, AncestorOnly }
@@ -304,6 +346,7 @@ impl CandidateSet {
             independent_native: RefCell::new(Vec::new()), mapping_proofs: RefCell::new(BTreeMap::new()),
             inherited_origins: RefCell::new(Vec::new()),
             descendant_devices: RefCell::new(NativeDescendants::default()),
+            object_proofs: RefCell::new(BTreeMap::new()),
             mapping_proof_contexts: Cell::new(0) })
     }
 
@@ -472,6 +515,7 @@ impl CandidateSet {
     pub fn begin_mapping_proof_phase(&self) {
         self.mapping_proofs.borrow_mut().clear();
         self.mapping_proof_contexts.set(0);
+        self.object_proofs.borrow_mut().clear();
     }
 
     pub fn mapping_matches(&self, resources: &NativeReferences, snapshot: &Rc<MappingSnapshot>,
@@ -560,7 +604,7 @@ impl CandidateSet {
         bound(deadline)?;
         let metadata = membership_step("held-metadata", file.metadata())?;
         if metadata.file_type().is_char_device() {
-            return Ok(PreparedMatch::Complete(MatchOutcome::Native(Vec::new())));
+            return Ok(PreparedMatch::Complete(MatchOutcome::Native(NativeMatches::Empty)));
         }
         let identity = membership_step("held-identity", object_identity(file))?;
         let effect = if metadata.is_file() && matches!(kind, ReferenceKind::Fd | ReferenceKind::Map | ReferenceKind::Exe) {
@@ -572,7 +616,7 @@ impl CandidateSet {
             .and_then(|inventory| inventory.get(&(identity.dev, identity.ino)))
         {
             return Ok(PreparedMatch::Complete(MatchOutcome::Native(vec![MatchedReference { root_index: 0,
-                relative_path: relative_text(path)?, identity, effect }])));
+                relative_path: relative_text(path)?, identity, effect }].into())));
         }
         let filesystem = membership_step("held-filesystem", linux::filesystem_type(file))?;
         if matches!(filesystem, 0x794c7630 | 0x65735546) {
@@ -590,7 +634,7 @@ impl CandidateSet {
             if matches!(filesystem, 0x9fa0 | 0x62656572 | 0x63677270 | 0x27e0eb
                 | 0x6e736673 | 0x1cd1 | 0x19800202 | 0x50495045 | 0x534f434b
                 | 0x09041934 | 0x50494446 | 0x74726163 | 0xcafe4a11 | 0x64626720 | 0x73636673)
-            { return Ok(PreparedMatch::Complete(MatchOutcome::Native(Vec::new()))); }
+            { return Ok(PreparedMatch::Complete(MatchOutcome::Native(NativeMatches::Empty))); }
             #[cfg(holder_owned_vm_class_diagnostics)]
             {
                 let class = if filesystem == 0x01021997 { "9p" } else { "other" };
@@ -695,11 +739,46 @@ impl CandidateSet {
         bound(deadline)
     }
 
+    fn resolve_native_location(&self, file: &File, kind: ReferenceKind,
+        metadata: &std::fs::Metadata, identity: &ObjectIdentity, filesystem: u64,
+        view: &CandidateView, deadline: Instant) -> io::Result<mounts::NativeLocation> {
+        // Inherited linked regular objects may originate in a third retained
+        // namespace. The fallback still requires the exact native origin seal.
+        let mut result = view.view.location_with_enrolled(file, &self.enrolled_view.view, deadline);
+        if result.is_err() && metadata.is_file() && metadata.nlink() > 0
+            && matches!(kind, ReferenceKind::Fd | ReferenceKind::Map | ReferenceKind::Exe)
+            && !view.view.mounts().any(|mount| mount.id == identity.mount_id)
+        {
+            result = match self.inherited_location(file, identity, filesystem, view, deadline) {
+                Ok(Some(location)) => Ok(location),
+                Ok(None) => result,
+                Err(error) => Err(error),
+            };
+        }
+        membership_step("native-location", result.map_err(|error| {
+            io::Error::new(error.kind(), format!(
+                "{error}; reference={kind:?} filetype={:#o} nlink={} st_dev={} mount_id={} fstype={filesystem:#x}",
+                metadata.mode() & 0o170000, metadata.nlink(), metadata.dev(), identity.mount_id))
+        }))
+    }
+
+
     fn match_in_view(&self, file: &File, kind: ReferenceKind, native: NativeMatch,
         view: &Rc<CandidateView>, deadline: Instant) -> io::Result<MatchOutcome>
     {
         bound(deadline)?;
         let NativeMatch { metadata, identity, effect, filesystem } = native;
+        // Native fixed inodes cannot traverse into another filesystem or carry
+        // SCM_RIGHTS. Preparation already retained exact store positives and
+        // refused proxy/opaque backing classes; the task view is registered
+        // before consulting this complete, append-only device ledger.
+        if matches!(kind, ReferenceKind::Fd | ReferenceKind::Map | ReferenceKind::Exe)
+            && (metadata.is_file() || (kind == ReferenceKind::Fd && metadata.file_type().is_fifo()))
+            && metadata.nlink() > 0
+            && !self.scope_ledger.borrow().contains(identity.dev)
+        {
+            return Ok(MatchOutcome::Native(NativeMatches::Empty));
+        }
         if matches!(kind, ReferenceKind::Fd | ReferenceKind::Map)
             && metadata.is_file() && metadata.nlink() == 0 && filesystem == shmem::TMPFS
             && !self.scope_ledger.borrow().contains(identity.dev)
@@ -710,7 +789,7 @@ impl CandidateSet {
                 .same_mount(&identity)?
             {
                 bound(deadline)?;
-                return Ok(MatchOutcome::Native(Vec::new()));
+                return Ok(MatchOutcome::Native(NativeMatches::Empty));
             }
         }
         // An unlinked native directory requires complete ledger disjointness:
@@ -743,34 +822,51 @@ impl CandidateSet {
                     retained.push(IndependentNative { view: Rc::clone(view), mount_id: mount.id, location, scope });
                 }
                 bound(deadline)?;
-                return Ok(MatchOutcome::Native(Vec::new()));
+                return Ok(MatchOutcome::Native(NativeMatches::Empty));
             }
         }
-        // An inherited object may originate in a third, already retained
-        // namespace rather than either the task or enrollment namespace.
-        // Only linked regular references enter this alternate-origin proof.
-        let mut result = view.view.location_with_enrolled(file, &self.enrolled_view.view, deadline);
-        if result.is_err() && metadata.is_file() && metadata.nlink() > 0
-            && matches!(kind, ReferenceKind::Fd | ReferenceKind::Map | ReferenceKind::Exe)
-            && !view.view.mounts().any(|mount| mount.id == identity.mount_id)
+        let key = NativeObjectKey {
+            view: Rc::as_ptr(view) as usize, mount_id: identity.mount_id,
+            device: identity.dev, inode: identity.ino, mode: metadata.mode(),
+            spelling: std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?,
+        };
+        let revision = self.scope_ledger.borrow().mapping_proof_revision();
+        let outcome_index = match kind {
+            ReferenceKind::Root => 0, ReferenceKind::Cwd => 1, ReferenceKind::Mount => 2,
+            ReferenceKind::Exe => 3, ReferenceKind::Fd => 4, ReferenceKind::Map => 5,
+        };
         {
-            result = match self.inherited_location(file, &identity, filesystem, view, deadline) {
-                Ok(Some(location)) => Ok(location),
-                Ok(None) => result,
-                Err(error) => Err(error),
-            };
+            let mut proofs = self.object_proofs.borrow_mut();
+            if let Some(proof) = proofs.get_mut(&key) {
+                if proof.revision != revision {
+                    proof.revision = revision;
+                    proof.outcomes = [const { None }; 6];
+                }
+                if let Some(outcome) = &proof.outcomes[outcome_index] {
+                    return Ok(MatchOutcome::Native(outcome.clone()));
+                }
+                let outcome: NativeMatches = self.matches_native(&proof.location,
+                    &identity, effect, deadline)?.into();
+                proof.outcomes[outcome_index] = Some(outcome.clone());
+                return Ok(MatchOutcome::Native(outcome));
+            }
         }
-        // Failure-only metadata from the already pinned object: no foreign
-        // pathname, extra opens, or weaker native membership proof. Keep the
-        // NativeLocation phase/cause and error kind for the existing caller.
-        let result = result.map_err(|error| {
-            io::Error::new(error.kind(), format!(
-                "{error}; reference={kind:?} filetype={:#o} nlink={} st_dev={} mount_id={} fstype={filesystem:#x}",
-                metadata.mode() & 0o170000, metadata.nlink(), metadata.dev(), identity.mount_id))
-        });
-        let location = membership_step("native-location", result)?;
-        membership_step("native-candidate-match", self.matches_native(&location, &identity, effect, deadline))
-            .map(MatchOutcome::Native)
+        let location = self.resolve_native_location(file, kind, &metadata, &identity,
+            filesystem, view, deadline)?;
+        let outcome: NativeMatches = membership_step("native-candidate-match",
+            self.matches_native(&location, &identity, effect, deadline))?.into();
+        if std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))? != key.spelling {
+            return Err(io::Error::other("memoized native object spelling changed"));
+        }
+        // A full cache still performs the ordinary fresh proof; it never turns
+        // resource pressure into absence. Each phase starts with an empty memo.
+        if self.object_proofs.borrow().len() < protocol::MAX_REFERENCES {
+            let mut outcomes = [const { None }; 6];
+            outcomes[outcome_index] = Some(outcome.clone());
+            self.object_proofs.borrow_mut().insert(key, NativeObjectProof {
+                _object: file.try_clone()?, location, revision, outcomes });
+        }
+        Ok(MatchOutcome::Native(outcome))
     }
 
     /// Discover an actual retained origin, never infer one from a pathname,
@@ -874,6 +970,7 @@ pub mod owned_kernel_test_support {
             independent_native: RefCell::new(Vec::new()), mapping_proofs: RefCell::new(BTreeMap::new()),
             inherited_origins: RefCell::new(Vec::new()),
             descendant_devices: RefCell::new(NativeDescendants::default()),
+            object_proofs: RefCell::new(BTreeMap::new()),
             mapping_proof_contexts: Cell::new(0) }
     }
 }
@@ -909,6 +1006,140 @@ mod tests {
     }
 
     fn deadline() -> Instant { Instant::now() + std::time::Duration::from_secs(5) }
+    #[test]
+    #[ignore = "requires isolated full-root Linux and native temp filesystem"]
+    fn actual_object_memo_shares_results_but_not_hardlink_dentries_or_effects() {
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        std::fs::create_dir(&candidate).unwrap();
+        let inside = candidate.join("payload");
+        let outside = fixture.0.join("outside");
+        std::fs::write(&inside, b"candidate bytes").unwrap();
+        std::fs::hard_link(&inside, &outside).unwrap();
+        let inside = File::open(&inside).unwrap();
+        let outside = File::open(&outside).unwrap();
+        assert_eq!(objects::identity(&inside).unwrap(), objects::identity(&outside).unwrap());
+        let set = fixture_set(&[candidate]);
+        let task = objects::pin_magic("/proc/self").unwrap();
+        set.matches(&outside, &task, ReferenceKind::Fd, deadline()).unwrap()
+            .require_native_negative().unwrap();
+        let MatchOutcome::Native(first) = set.matches(&inside, &task, ReferenceKind::Fd,
+            deadline()).unwrap() else { panic!("native file requested proxy") };
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].effect, ReferenceEffect::RetainedBytes);
+        let NativeMatches::Shared(first) = first else { panic!("positive was empty") };
+        let object_count = set.object_proofs.borrow().len();
+        let pin_fds: Vec<_> = set.object_proofs.borrow().values()
+            .map(|proof| proof.location.object().as_raw_fd()).collect();
+        for _ in 0..1000 {
+            let MatchOutcome::Native(NativeMatches::Shared(next)) = set.matches(&inside, &task,
+                ReferenceKind::Fd, deadline()).unwrap() else { panic!("lost positive") };
+            assert!(Rc::ptr_eq(&first, &next), "candidate vector must not be copied");
+        }
+        assert_eq!(set.object_proofs.borrow().len(), object_count);
+        assert_eq!(set.object_proofs.borrow().values().map(|proof|
+            proof.location.object().as_raw_fd()).collect::<Vec<_>>(), pin_fds);
+        let MatchOutcome::Native(active) = set.matches(&inside, &task, ReferenceKind::Cwd,
+            deadline()).unwrap() else { panic!("lost in-use reference") };
+        assert_eq!(active[0].effect, ReferenceEffect::InUse);
+        let coverage = set.capture_mounts(&task, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        set.begin_mapping_proof_phase();
+        assert!(set.object_proofs.borrow().is_empty());
+        let MatchOutcome::Native(NativeMatches::Shared(closing)) = set.recheck_matches(&inside,
+            &task, ReferenceKind::Fd, Some(&coverage), deadline()).unwrap()
+            else { panic!("lost closing positive") };
+        assert!(!Rc::ptr_eq(&first, &closing), "closing generation must resolve afresh");
+        assert_eq!(*first, *closing);
+        coverage.recheck(&set, deadline()).unwrap();
+        set.recheck(deadline()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires isolated full-root Linux and native temp filesystem"]
+    fn actual_object_memo_rename_and_replacement_keep_fresh_closing_membership() {
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        std::fs::create_dir(&candidate).unwrap();
+        let outside = fixture.0.join("outside");
+        let inside = candidate.join("payload");
+        std::fs::write(&outside, b"initially outside").unwrap();
+        let retained = File::open(&outside).unwrap();
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        let task = objects::pin_magic("/proc/self").unwrap();
+        set.matches(&retained, &task, ReferenceKind::Fd, deadline()).unwrap()
+            .require_native_negative().unwrap();
+        std::fs::rename(&outside, &inside).unwrap();
+        let MatchOutcome::Native(positive) = set.matches(&retained, &task,
+            ReferenceKind::Fd, deadline()).unwrap() else { panic!("rename requested proxy") };
+        assert_eq!(positive.len(), 1, "same inode at a new dentry must not reuse old absence");
+        let old_identity = objects::identity(&retained).unwrap();
+        std::fs::remove_file(&inside).unwrap();
+        std::fs::write(&inside, b"new inode at old spelling").unwrap();
+        let replacement = File::open(&inside).unwrap();
+        assert_ne!(objects::identity(&replacement).unwrap(), old_identity,
+            "retained memo pin must prevent inode-ABA");
+        let coverage = set.capture_mounts(&task, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        set.begin_mapping_proof_phase();
+        assert!(set.recheck_matches(&retained, &task, ReferenceKind::Fd,
+            Some(&coverage), deadline()).is_err(), "deleted candidate must remain HOLD");
+        let MatchOutcome::Native(positive) = set.recheck_matches(&replacement, &task,
+            ReferenceKind::Fd, Some(&coverage), deadline()).unwrap()
+            else { panic!("replacement requested proxy") };
+        assert_eq!(positive.len(), 1);
+        assert_eq!((positive[0].identity.dev, positive[0].identity.ino),
+            objects::identity(&replacement).unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires isolated root Linux with CAP_SYS_ADMIN and mount tooling"]
+    fn actual_linked_disjoint_device_prefilter_skips_location_but_not_directory_or_candidate() {
+        use std::process::Command;
+        struct Mounted(PathBuf);
+        impl Drop for Mounted {
+            fn drop(&mut self) {
+                let _ = Command::new("umount").arg("-l").arg(&self.0).status();
+            }
+        }
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        let outside = fixture.0.join("outside");
+        std::fs::create_dir(&candidate).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        assert!(Command::new("mount").args(["-t", "tmpfs", "-o", "size=4m", "tmpfs"])
+            .arg(&outside).status().unwrap().success());
+        let _outside = Mounted(outside.clone());
+        std::fs::write(outside.join("payload"), b"disjoint bytes").unwrap();
+        std::fs::write(candidate.join("payload"), b"candidate bytes").unwrap();
+        let file = File::open(outside.join("payload")).unwrap();
+        let directory = File::open(&outside).unwrap();
+        let positive = File::open(candidate.join("payload")).unwrap();
+        let set = fixture_set(&[candidate]);
+        let task = objects::pin_magic("/proc/self").unwrap();
+        assert!(!set.scope_ledger.borrow().contains(file.metadata().unwrap().dev()));
+        for kind in [ReferenceKind::Fd, ReferenceKind::Map, ReferenceKind::Exe] {
+            set.matches(&file, &task, kind, deadline()).unwrap().require_native_negative().unwrap();
+        }
+        assert!(set.object_proofs.borrow().is_empty(), "disjoint fixed inode needs no location");
+        let MatchOutcome::Native(matches) = set.matches(&positive, &task,
+            ReferenceKind::Fd, deadline()).unwrap() else { panic!("candidate requested proxy") };
+        assert_eq!(matches.len(), 1);
+        let count = set.object_proofs.borrow().len();
+        set.matches(&directory, &task, ReferenceKind::Fd, deadline()).unwrap()
+            .require_native_negative().unwrap();
+        assert!(set.object_proofs.borrow().len() > count,
+            "directory traversal authority must still take native location");
+        let coverage = set.capture_mounts(&task, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        set.begin_mapping_proof_phase();
+        set.recheck_matches(&file, &task, ReferenceKind::Fd, Some(&coverage), deadline())
+            .unwrap().require_native_negative().unwrap();
+        assert!(set.object_proofs.borrow().is_empty());
+        coverage.recheck(&set, deadline()).unwrap();
+        set.recheck(deadline()).unwrap();
+    }
+
 
 
     #[test]
@@ -1415,13 +1646,13 @@ read -r _ || :
 
     #[test]
     fn descriptor_repair_requires_native_empty_membership() {
-        assert!(MatchOutcome::Native(Vec::new()).require_native_negative().is_ok());
+        assert!(MatchOutcome::Native(NativeMatches::Empty).require_native_negative().is_ok());
         assert!(MatchOutcome::NeedsProxy.require_native_negative().is_err());
         let positive = MatchOutcome::Native(vec![MatchedReference {
             root_index: 0, relative_path: "payload".into(),
             identity: ObjectIdentity { dev: 1, ino: 2, mount_id: 3 },
             effect: ReferenceEffect::RetainedBytes,
-        }]);
+        }].into());
         assert!(positive.require_native_negative().is_err());
     }
 

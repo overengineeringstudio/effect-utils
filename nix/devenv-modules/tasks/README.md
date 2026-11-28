@@ -526,6 +526,23 @@ fresh target seal, native `KCMP_VM`, representative liveness and complete class
 closure. The native many-class control bounds target seals independently of
 the number of rejected classes and rejects departure during admission.
 
+Native object location and candidate results are memoized only within the
+existing collection/closing proof phase. Every new closing or emission phase
+clears the memo, so its first lookup performs the fresh native reopen; task,
+FD-slot, mapping, mount/root and generation seals are unchanged. The key includes
+the retained view, mount/device/inode, mode and current held-object spelling:
+hard-link dentries and renamed objects must not share pathname membership.
+A retained object pin prevents inode-ABA; positive vectors are Rc-shared while
+empty results allocate nothing. Reference effects remain distinct. Ledger growth
+or freeze invalidates cached outcomes, and a full memo performs the ordinary
+fresh proof rather than admitting absence. Departed-process discharge is not
+replaced by a new requirement to reopen its historical cached objects.
+After exact store positives, backing classification and native-view enrollment,
+a linked fixed regular FD/map/executable or FIFO on a device outside the complete
+scope ledger needs no pathname location. Directories, unlinked objects and
+proxy/opaque filesystems retain their existing proofs; new graph contributions
+and final frozen-ledger closure remain mandatory.
+
 FD closure may replace reopening/requalifying an unchanged fixed native regular
 file or FIFO with a current-slot metadata identity check when the candidate
 matcher proves its device disjoint. Exact store positives and every retained
