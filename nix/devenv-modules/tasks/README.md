@@ -332,6 +332,18 @@ Root/cwd/executable/FD proofs and task-specific candidate/backing context remain
 independent: shared address space does not imply shared filesystem context.
 Real clone/vfork, fork/exec controls and multi-thread candidate mappings exercise
 native class sharing, unique physical charges and every task's positive effect.
+
+Expensive mapping membership vectors may be reused only within one proof phase
+after additionally proving `KCMP_FS`, all UID fields, retained namespace/root/
+cwd/executable identities and the same mapping snapshot generation. Every alias
+recloses its own and the representative's actual native mount graphs; namespace
+identity alone is insufficient. Conservative ledger growth or collection-to-
+closing transition invalidates earlier eligibility. Context witness pins reserve
+the same global physical-object budget before retention. Logical per-task
+candidate effects remain separate, and denied context sharing uses complete
+independent classification. Actual shared-VM/split-FS and thread `CLONE_FS`
+unshare controls exercise this boundary; a cached negative is never authority.
+
 The ignored real
 `candidates::tests::actual_fd_snapshot_repair_preserves_positive_unknown_and_final_seals`
 uses an owned exec'd FD mutator and frozen native candidate coverage. It exercises

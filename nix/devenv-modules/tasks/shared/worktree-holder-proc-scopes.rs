@@ -301,6 +301,78 @@ pub struct References {
     no_mm: bool,
 }
 
+/// A retained native enrollment for sharing mapping *classification*, not
+/// logical references. MM equality alone never grants another task's fs view.
+pub struct MappingContext {
+    memory: MemoryAlias,
+    mappings: Rc<MappingSnapshot>,
+    generation: usize,
+    task: TaskScope,
+    resources: [Option<Held>; 3],
+}
+impl MappingContext {
+    fn present(&self, deadline: Instant) -> io::Result<bool> {
+        if !self.memory.class.members.borrow()[self.memory.member].present(deadline)? {
+            return Ok(false);
+        }
+        self.memory.recheck(deadline)?;
+        self.task.recheck(deadline)?;
+        recheck_mapping_context_resources(&self.task, &self.resources, deadline)?;
+        Ok(true)
+    }
+
+    pub fn covers(&self, task: &TaskScope, references: &References, deadline: Instant)
+        -> io::Result<bool> {
+        if !Rc::ptr_eq(&self.memory.class, &references.memory.class)
+            || !Rc::ptr_eq(&self.mappings, &references.mappings)
+            || self.generation != references.mapping_generation()
+            || self.task.uids != task.uids || !self.present(deadline)?
+        { return Ok(false); }
+        task.recheck(deadline)?;
+        references.memory.recheck(deadline)?;
+        let selected = [&references.root, &references.cwd, &references.exe];
+        for (retained, selected) in self.resources.iter().zip(selected) {
+            match (retained, selected) {
+                (Some(a), Some(b)) if a.identity == b.identity && a.mount == b.mount
+                    && a.directory == b.directory => (),
+                (None, None) => (),
+                _ => return Ok(false),
+            }
+        }
+        if self.task.namespaces.len() != task.namespaces.len() { return Ok(false); }
+        for (a, b) in self.task.namespaces.iter().zip(&task.namespaces) {
+            if objects::identity(a)? != objects::identity(b)? { return Ok(false); }
+        }
+        let same = match linux::same_filesystem_context(self.task.identity.pid, task.identity.pid) {
+            Ok(same) => same,
+            // Unavailable optimization never substitutes a shared negative.
+            Err(error) if matches!(error.raw_os_error(), Some(1 | 13 | 38 | 95)) => false,
+            Err(error) => return Err(error),
+        };
+        if !same { return Ok(false); }
+        references.recheck_mapping_context(task, deadline)?;
+        if !self.present(deadline)? {
+            return Err(io::Error::other("mapping proof context departed during native comparison"));
+        }
+        Ok(true)
+    }
+}
+
+fn recheck_mapping_context_resources(task: &TaskScope, resources: &[Option<Held>; 3],
+    deadline: Instant) -> io::Result<()> {
+    for (name, retained) in ["root", "cwd", "exe"].into_iter().zip(resources) {
+        match retained {
+            Some(held) => held.recheck(format!("{}/{name}", scope_path(&task.scope)), deadline)?,
+            None => match Held::pin(format!("{}/{name}", scope_path(&task.scope)), deadline) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+                Ok(_) => return Err(io::Error::other("mapping context gained task resource")),
+            },
+        }
+    }
+    Ok(())
+}
+
 /// A physical set of O_PATH pins. Rc copies ownership, never kernel FDs.
 pub struct DescriptorSnapshot {
     pins: Vec<(u32, Held)>,
@@ -1602,6 +1674,42 @@ impl References {
             }
         }
         checked
+    }
+
+    pub fn mapping_generation(&self) -> usize { self.memory.repairs.borrow().len() }
+
+    fn recheck_mapping_context(&self, task: &TaskScope, deadline: Instant) -> io::Result<()> {
+        task.recheck(deadline)?;
+        self.memory.recheck(deadline)?;
+        for (name, held) in [("root", &self.root), ("cwd", &self.cwd), ("exe", &self.exe)] {
+            match held {
+                Some(held) => held.recheck(format!("{}/{name}", scope_path(&task.scope)), deadline)?,
+                None => if pin_optional(format!("{}/{name}", scope_path(&task.scope)), self.no_mm, deadline)?.is_some() {
+                    return Err(io::Error::other("mapping context gained root cwd or executable"));
+                },
+            }
+        }
+        task.recheck(deadline)
+    }
+
+    pub fn mapping_context(&self, task: &TaskScope, deadline: Instant) -> io::Result<MappingContext> {
+        self.recheck_mapping_context(task, deadline)?;
+        // These are additional retained resource-witness FDs, not Rc copies
+        // of mapping pins. Reserve them against the same global authority.
+        self.memory.budget.reserve(self.root.iter().count() + self.cwd.iter().count()
+            + self.exe.iter().count())?;
+        let duplicate = |held: &Option<Held>| -> io::Result<Option<Held>> {
+            held.as_ref().map(|held| Ok(Held { file: held.file.try_clone()?,
+                identity: held.identity, mount: held.mount, directory: held.directory })).transpose()
+        };
+        let context = MappingContext { memory: self.memory.clone(), mappings: Rc::clone(&self.mappings),
+            generation: self.mapping_generation(),
+            task: TaskScope { tgid: task.tgid, identity: process::process(task.identity.pid)?,
+                uids: task.uids, scope: task.scope.try_clone()?, mapping_scope: task.mapping_scope.try_clone()?,
+                namespaces: task.namespaces.iter().map(File::try_clone).collect::<io::Result<_>>()? },
+            resources: [duplicate(&self.root)?, duplicate(&self.cwd)?, duplicate(&self.exe)?] };
+        self.recheck_mapping_context(task, deadline)?;
+        Ok(context)
     }
 
     fn prove_resources(&self, task: &TaskScope,

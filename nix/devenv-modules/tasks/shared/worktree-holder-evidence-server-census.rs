@@ -246,6 +246,7 @@ struct References {
     pins: Pins,
     foreign: bool,
     memberships: Vec<MatchOutcome>,
+    mapping_memberships: std::rc::Rc<Vec<MatchOutcome>>,
     mounted: Option<MountCoverage>,
     closing_mounts: Vec<MountCoverage>,
 }
@@ -343,6 +344,7 @@ impl AliasSeal {
 
     pub fn recheck_evidence(&self, candidates: &CandidateSet, request: &protocol::Request,
         store_client: Option<&Client>, deadline: Instant) -> io::Result<()> {
+        candidates.begin_mapping_proof_phase();
         for process in &self.retained_processes {
             let checked = process.recheck(candidates, self.retained_runtime.as_ref(), request,
                 store_client, &self.retained_object_count, deadline)
@@ -505,14 +507,9 @@ impl References {
             .chain(cwd.iter().map(|held| (ReferenceKind::Cwd, None, held)))
             .chain(exe.iter().map(|held| (ReferenceKind::Exe, None, held)))
             .chain(descriptors.iter().map(|(number, held)| (ReferenceKind::Fd, Some(*number), held)))
-            .chain(mappings.iter().map(|(_, held)| (ReferenceKind::Map, None, held)))
         {
             deadline_check(deadline)?;
-            // Ordinary mapping pins were physically qualified once at their
-            // native memory-class capture; task-relative matching still runs.
-            if !matches!((&pins, kind), (Pins::Ordinary(_), ReferenceKind::Map)) {
-                qualify_object(held)?;
-            }
+            qualify_object(held)?;
             let exempt = match fd {
                 Some(number) => exempt_descriptor(store_client, request, pid.pid, task, number, held)?,
                 None => false,
@@ -536,6 +533,26 @@ impl References {
             }
             memberships.push(outcome);
         }
+        let mapping_memberships = match &pins {
+            Pins::Ordinary(resources) => candidates.mapping_matches(resources, task, None, false, deadline)?,
+            Pins::Management(_) => {
+                let mut outcomes = Vec::with_capacity(mappings.len());
+                for (_, held) in mappings {
+                    qualify_object(held)?;
+                    outcomes.push(candidates.matches(&held.file, &task.scope, ReferenceKind::Map, deadline)?);
+                }
+                std::rc::Rc::new(outcomes)
+            }
+        };
+        // Reuse physical/native backing classification, never logical effects:
+        // every alias still emits its own task identity and reference counts.
+        for outcome in mapping_memberships.iter() {
+            match outcome {
+                MatchOutcome::Native(matches) => append_matches(observation, matches, pid, task,
+                    ReferenceKind::Map, None, false, reference_count),
+                MatchOutcome::NeedsProxy => foreign = true,
+            }
+        }
         if foreign {
             if management {
                 return Err(io::Error::other("server bootstrap unexpectedly proxy-backed"));
@@ -558,7 +575,7 @@ impl References {
             Some(coverage)
         } else { None };
         for coverage in closing_mounts.values() { coverage.recheck(candidates, deadline)?; }
-        Ok(Some(Self { pins, foreign, memberships, mounted,
+        Ok(Some(Self { pins, foreign, memberships, mapping_memberships, mounted,
             closing_mounts: closing_mounts.into_values().collect() }))
     }
 
@@ -606,12 +623,9 @@ impl References {
         for (index, (kind, held)) in self.pins.root().iter().map(|held| (ReferenceKind::Root, held))
             .chain(self.pins.cwd().iter().map(|held| (ReferenceKind::Cwd, held)))
             .chain(self.pins.exe().iter().map(|held| (ReferenceKind::Exe, held)))
-            .chain(self.pins.descriptors().iter().map(|(_, held)| (ReferenceKind::Fd, held)))
-            .chain(self.pins.mappings().iter().map(|(_, held)| (ReferenceKind::Map, held))).enumerate()
+            .chain(self.pins.descriptors().iter().map(|(_, held)| (ReferenceKind::Fd, held))).enumerate()
         {
-            if !matches!((&self.pins, kind), (Pins::Ordinary(_), ReferenceKind::Map)) {
-                qualify_object(held)?;
-            }
+            qualify_object(held)?;
             // Repeat native namespace/backing proofs, not only inode equality.
             let actual = candidates.recheck_matches(&held.file, &task.scope, kind, self.mounted.as_ref(), deadline)?;
             if !same_matches(&self.memberships[index], &actual) {
@@ -623,6 +637,22 @@ impl References {
                     return Err(io::Error::other("proxy directory containment changed"));
                 }
             }
+        }
+        let mappings = match &self.pins {
+            Pins::Ordinary(resources) => candidates.mapping_matches(resources, task, self.mounted.as_ref(), true, deadline)?,
+            Pins::Management(pins) => {
+                let mut outcomes = Vec::with_capacity(pins.mappings.len());
+                for (_, held) in &pins.mappings {
+                    qualify_object(held)?;
+                    outcomes.push(candidates.recheck_matches(&held.file, &task.scope, ReferenceKind::Map,
+                        self.mounted.as_ref(), deadline)?);
+                }
+                std::rc::Rc::new(outcomes)
+            }
+        };
+        if mappings.len() != self.mapping_memberships.len()
+            || !mappings.iter().zip(self.mapping_memberships.iter()).all(|(a, b)| same_matches(a, b)) {
+            return Err(io::Error::other("task mapping membership or provenance changed"));
         }
         if self.foreign {
             let root = self.pins.root().as_ref().ok_or_else(|| io::Error::other("proxy task lacks root"))?;
@@ -842,6 +872,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             }, object_count, survey,
             observation: protocol::Observation { complete: true, process_count: 0, task_count: 0,
                 roots, receipt: Vec::new() } };
+        candidates.begin_mapping_proof_phase();
         census.reconcile_global(candidates, store_client, deadline)?;
         // Final reference closure may not grow this transaction's scope devices.
         if let Err(error) = candidates.freeze_scope_devices(deadline) {
@@ -954,6 +985,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
     }
 
     pub fn recheck(&mut self, candidates: &CandidateSet, store_client: Option<&Client>, deadline: Instant) -> io::Result<()> {
+        candidates.begin_mapping_proof_phase();
         let opening: io::Result<()> = (|| {
             deadline_check(deadline)?;
             match (&self.request.store, store_client) {

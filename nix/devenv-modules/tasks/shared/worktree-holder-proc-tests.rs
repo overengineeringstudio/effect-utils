@@ -1440,7 +1440,7 @@ impl MemoryFixture {
         assert_ne!(fixture.parent, fixture.member);
         for pid in [fixture.parent, fixture.member] {
             let generation = process::process(pid).unwrap();
-            let pidfd = if matches!(mode, "threads" | "large-threads") && pid == fixture.member {
+            let pidfd = if matches!(mode, "threads" | "large-threads" | "split-fs-threads") && pid == fixture.member {
                 linux::pin_task(pid).unwrap()
             } else { linux::pin_process(pid).unwrap() };
             assert!(process::process(pid).unwrap().same_identity(&generation));
@@ -1519,7 +1519,7 @@ fn memory_class_case(mode: &str, shared: bool) {
     let mut parent = scopes::ProcessScope::discover(fixture.parent, deadline).unwrap();
     parent.use_memory_classes(Rc::clone(&classes)).unwrap();
     let mut processes = vec![parent];
-    if !matches!(mode, "threads" | "large-threads") {
+    if !matches!(mode, "threads" | "large-threads" | "split-fs-threads") {
         let mut member = scopes::ProcessScope::discover(fixture.member, deadline).unwrap();
         member.use_memory_classes(classes).unwrap();
         processes.push(member);
@@ -1555,9 +1555,18 @@ fn memory_class_case(mode: &str, shared: bool) {
     }
     assert!(references.len() >= 2);
     let first = &references[0].2;
-    for (_, _, captured) in references.iter().skip(1) {
+    let first_task = &references[0].0.tasks[references[0].1];
+    let context = first.mapping_context(first_task, deadline).unwrap();
+    assert!(context.covers(first_task, first, deadline).unwrap(),
+        "a retained task must authenticate its own sealed mapping context");
+    for (process, index, captured) in references.iter().skip(1) {
         assert_eq!(Rc::ptr_eq(&first.mappings, &captured.mappings), shared,
             "native mm identity alone decides physical snapshot reuse");
+        let task = &process.tasks[*index];
+        let same_fs = matches!(mode, "clone-shared-fs" | "threads" | "large-threads")
+            || (mode == "split-fs-threads" && task.identity.pid != fixture.member);
+        assert_eq!(context.covers(task, captured, deadline).unwrap(), shared && same_fs,
+            "context proof reuse requires native MM and FS plus retained root/namespace/UID seals");
     }
     for (process, index, captured) in &references {
         assert!(process.task_present(*index, deadline).unwrap());
@@ -1652,4 +1661,33 @@ fn actual_failed_mapping_capture_keeps_transaction_budget_reserved() {
     drop(process);
     Rc::try_unwrap(fixture).ok().unwrap().into_inner().finish();
     other.finish();
+}
+
+#[test]
+#[ignore = "isolated host-root Linux: actual KCMP_FS/KCMP_VM, pidfs and unshare(CLONE_FS); 60s/512M/2048 tasks/NOFILE 524288; serial"]
+fn actual_kcmp_fs_shared_vm_does_not_imply_shared_filesystem_context() {
+    for (mode, same_mm, same_fs) in [
+        ("clone-shared-fs", true, true),
+        ("clone-split-fs", true, false),
+        ("threads", true, true),
+        ("split-fs-threads", true, false),
+        ("fork", false, false),
+    ] {
+        let fixture = MemoryFixture::start(mode);
+        fixture.sharing(same_mm);
+        fixture.seal();
+        assert_eq!(linux::same_filesystem_context(fixture.parent, fixture.member).unwrap(), same_fs,
+            "KCMP_FS must distinguish actual kernel contexts for {mode}");
+        assert_eq!(linux::same_filesystem_context(fixture.member, fixture.parent).unwrap(), same_fs);
+        fixture.seal();
+        fixture.finish();
+    }
+}
+
+#[test]
+#[ignore = "isolated host-root Linux: KCMP_FS/KCMP_VM/KCMP_FILES, pidfs, pidfd_getfd, map_files and unshare(CLONE_FS); 60s/512M/2048 tasks/NOFILE 524288; serial"]
+fn actual_split_filesystem_contexts_keep_every_shared_mapping_candidate() {
+    memory_class_case("clone-shared-fs", true);
+    memory_class_case("clone-split-fs", true);
+    memory_class_case("split-fs-threads", true);
 }

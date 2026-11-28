@@ -4,6 +4,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/kcmp.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -16,9 +17,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+_Static_assert(KCMP_VM == 1 && KCMP_FILES == 2 && KCMP_FS == 3,
+    "native kcmp UAPI must match the narrow Rust syscall boundary");
+
 static pid_t owner;
 static const size_t stack_size = 65536;
 static void *candidate_mapping;
+static int thread_ready[2];
+static int split_filesystem;
 
 static void fail(const char *what) { perror(what); exit(1); }
 
@@ -61,8 +67,11 @@ static int child_ready(void *unused) {
     return 5;
 }
 
-static int thread_wait(void *unused) {
-    (void)unused;
+static int thread_wait(void *split) {
+    char ready = 'R';
+    if (split != NULL && syscall(SYS_unshare, CLONE_FS) != 0) ready = 'E';
+    if (syscall(SYS_write, thread_ready[1], &ready, 1) != 1)
+        syscall(SYS_exit_group, 11);
     for (;;) syscall(SYS_pause);
     return 0;
 }
@@ -77,7 +86,9 @@ int main(int argc, char **argv) {
     }
     owner = getpid();
     map_candidate(argv[2]);
-    if (!strcmp(argv[1], "threads") || !strcmp(argv[1], "large-threads")) {
+    split_filesystem = !strcmp(argv[1], "split-fs-threads");
+    if (!strcmp(argv[1], "threads") || !strcmp(argv[1], "large-threads") || split_filesystem) {
+        if (pipe2(thread_ready, O_CLOEXEC)) fail("thread ready pipe");
         pid_t last = 0;
         int count = !strcmp(argv[1], "large-threads") ? 128 : 8;
         for (int index = 0; index < count; ++index) {
@@ -85,9 +96,17 @@ int main(int argc, char **argv) {
                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
             if (stack == MAP_FAILED) fail("thread stack");
             last = clone(thread_wait, (char *)stack + stack_size,
-                CLONE_VM | CLONE_THREAD | CLONE_SIGHAND | CLONE_FILES | CLONE_FS, NULL);
+                CLONE_VM | CLONE_THREAD | CLONE_SIGHAND | CLONE_FILES | CLONE_FS,
+                split_filesystem && index == count - 1 ? &split_filesystem : NULL);
             if (last < 0) fail("thread clone");
         }
+        for (int index = 0; index < count; ++index) {
+            char ready;
+            ssize_t result;
+            do { result = read(thread_ready[0], &ready, 1); } while (result < 0 && errno == EINTR);
+            if (result != 1 || ready != 'R') fail("thread filesystem readiness");
+        }
+        if (close(thread_ready[0]) || close(thread_ready[1])) fail("close thread ready pipe");
         printf("READY %ld %ld\n", (long)owner, (long)last);
         if (fflush(stdout)) fail("thread ready");
         char byte;
@@ -97,12 +116,14 @@ int main(int argc, char **argv) {
     }
     pid_t child;
     void *stack = MAP_FAILED;
-    if (!strcmp(argv[1], "clone") || !strcmp(argv[1], "vfork")) {
+    if (!strcmp(argv[1], "clone") || !strcmp(argv[1], "vfork") ||
+        !strcmp(argv[1], "clone-shared-fs") || !strcmp(argv[1], "clone-split-fs")) {
         stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
             MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
         if (stack == MAP_FAILED) fail("clone stack");
         int flags = CLONE_VM | SIGCHLD;
         if (!strcmp(argv[1], "vfork")) flags |= CLONE_VFORK;
+        if (!strcmp(argv[1], "clone-shared-fs")) flags |= CLONE_FS;
         child = clone(child_ready, (char *)stack + stack_size, flags, NULL);
     } else if (!strcmp(argv[1], "fork") || !strcmp(argv[1], "exec")) {
         child = fork();

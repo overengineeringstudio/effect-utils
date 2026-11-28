@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CString, OsStr};
 use std::fs::File;
@@ -21,6 +21,7 @@ mod scope_devices;
 mod shmem;
 use scope_devices::{CandidateView, ScopeLedger};
 use shmem::ShmemWitness;
+use worktree_holder_proc::scopes::{MappingContext, References as NativeReferences, TaskScope};
 
 #[cfg(test)]
 #[path = "worktree-holder-evidence-namespace-fixture.rs"]
@@ -141,6 +142,26 @@ pub struct CandidateSet {
     // Listed native superblocks own their bytes; keep the actual root and
     // namespace independently from a deleted regular object's missing spelling.
     independent_native: RefCell<Vec<(Rc<CandidateView>, u64, mounts::NativeLocation)>>,
+    mapping_proofs: RefCell<BTreeMap<usize, Vec<MappingProof>>>,
+    mapping_proof_contexts: Cell<usize>,
+}
+
+struct MappingProof {
+    context: MappingContext,
+    view: Rc<CandidateView>,
+    revision: (usize, bool),
+    closing: bool,
+    outcomes: Rc<Vec<MatchOutcome>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static MAPPING_PROOF_WORK: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+#[cfg(test)]
+fn mapping_proof_work(reset: bool) -> (usize, usize) {
+    MAPPING_PROOF_WORK.with(|work| if reset { work.replace((0, 0)) } else { work.get() })
 }
 
 fn bound(deadline: Instant) -> io::Result<()> {
@@ -256,7 +277,8 @@ impl CandidateSet {
         Ok(Self { kind: request.kind, uid, roots, scopes, devices, enrolled_view, namespace_cache, scope_ledger,
             witness: RefCell::new(None), store_inventory: RefCell::new(None), native_view: RefCell::new(None),
             retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()),
-            independent_native: RefCell::new(Vec::new()) })
+            independent_native: RefCell::new(Vec::new()), mapping_proofs: RefCell::new(BTreeMap::new()),
+            mapping_proof_contexts: Cell::new(0) })
     }
 
     /// End an interrupted task's cache ownership; its graph stays retained.
@@ -400,6 +422,72 @@ impl CandidateSet {
     {
         self.scope_ledger.borrow().require_frozen()?;
         self.matches_with_coverage(file, task_scope, kind, coverage, deadline)
+    }
+
+    /// One census collection/closure pass, never a cross-query result cache.
+    /// Existing logical references retain their Rc-owned positive/negative
+    /// vectors; clearing here only retires eligibility for further reuse.
+    pub fn begin_mapping_proof_phase(&self) {
+        self.mapping_proofs.borrow_mut().clear();
+        self.mapping_proof_contexts.set(0);
+    }
+
+    pub fn mapping_matches(&self, resources: &NativeReferences, task: &TaskScope,
+        coverage: Option<&MountCoverage>, closing: bool, deadline: Instant)
+        -> io::Result<Rc<Vec<MatchOutcome>>> {
+        bound(deadline)?;
+        if closing { self.scope_ledger.borrow().require_frozen()?; }
+        if resources.mappings.is_empty() { return Ok(Rc::new(Vec::new())); }
+        // Enroll the selected task's native view BEFORE examining the ledger
+        // revision: a newly contributed backing must invalidate old negatives.
+        let view = if closing {
+            Rc::clone(&coverage.ok_or_else(|| io::Error::other("missing mapping proof coverage"))?.view)
+        } else {
+            let mut current = self.native_view.borrow_mut();
+            if current.is_none() { *current = Some(self.pin_task_view(&task.scope, deadline)?); }
+            let view = current.as_ref().unwrap();
+            if !view.view.is_task(&task.scope)? { return Err(io::Error::other("mapping proof task view changed")); }
+            Rc::clone(view)
+        };
+        view.recheck(deadline)?;
+        let revision = self.scope_ledger.borrow().mapping_proof_revision();
+        let key = Rc::as_ptr(&resources.mappings) as usize;
+        for entry in self.mapping_proofs.borrow().get(&key).into_iter().flatten() {
+            if entry.closing != closing || entry.revision != revision { continue; }
+            if !entry.context.covers(task, resources, deadline)? { continue; }
+            // Namespace identity is not a mount-graph seal. Reclose the actual
+            // representative graph once per alias, not once per mapped file.
+            entry.view.recheck(deadline)?;
+            view.recheck(deadline)?;
+            return Ok(Rc::clone(&entry.outcomes));
+        }
+        let context = resources.mapping_context(task, deadline)?;
+        let mut outcomes = Vec::with_capacity(resources.mappings.len());
+        #[cfg(test)]
+        MAPPING_PROOF_WORK.with(|work| { let (misses, pins) = work.get(); work.set((misses + 1, pins)); });
+        for (_, held) in resources.mappings.iter() {
+            #[cfg(test)]
+            MAPPING_PROOF_WORK.with(|work| { let (misses, pins) = work.get(); work.set((misses, pins + 1)); });
+            outcomes.push(if closing {
+                self.recheck_matches(&held.file, &task.scope, ReferenceKind::Map, coverage, deadline)?
+            } else { self.matches(&held.file, &task.scope, ReferenceKind::Map, deadline)? });
+        }
+        if !context.covers(task, resources, deadline)? {
+            // A denied FS comparison is allowed to fall back to this complete
+            // native proof, but it must not enroll an unqualified shared cache.
+            return Ok(Rc::new(outcomes));
+        }
+        view.recheck(deadline)?;
+        let outcomes = Rc::new(outcomes);
+        if revision == self.scope_ledger.borrow().mapping_proof_revision() {
+            if self.mapping_proof_contexts.get() >= 262144 {
+                return Err(io::Error::other("mapping proof context capacity"));
+            }
+            self.mapping_proof_contexts.set(self.mapping_proof_contexts.get() + 1);
+            self.mapping_proofs.borrow_mut().entry(key).or_default().push(MappingProof {
+                context, view, revision, closing, outcomes: Rc::clone(&outcomes) });
+        }
+        Ok(outcomes)
     }
 
     /// Match in an explicitly retained task view during collection or closure.
@@ -600,7 +688,97 @@ mod tests {
             roots, scopes, devices, enrolled_view, namespace_cache, scope_ledger, witness: RefCell::new(None),
             store_inventory: RefCell::new(None), native_view: RefCell::new(None),
             retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()),
-            independent_native: RefCell::new(Vec::new()) }
+            independent_native: RefCell::new(Vec::new()), mapping_proofs: RefCell::new(BTreeMap::new()),
+            mapping_proof_contexts: Cell::new(0) }
+    }
+
+    #[test]
+    #[ignore = "isolated host-root Linux, native temp filesystem, KCMP_VM/FS; HOLDER_MEMORY_FIXTURE; serial"]
+    fn actual_mapping_proof_work_is_per_native_memory_and_filesystem_context() {
+        use std::io::BufRead;
+        use std::process::{Child, ChildStdin, Command, Stdio};
+        use worktree_holder_proc::scopes::{MemoryClasses, ProcessScope};
+        struct Owned {
+            child: Child,
+            input: Option<ChildStdin>,
+        }
+        impl Drop for Owned {
+            fn drop(&mut self) { self.input.take(); let _ = self.child.wait(); }
+        }
+        let executable = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .or_else(|| option_env!("HOLDER_MEMORY_FIXTURE").map(std::ffi::OsString::from))
+            .expect("provide the packaged native memory fixture in HOLDER_MEMORY_FIXTURE");
+        for (mode, tasks, contexts) in [
+            ("large-threads", 129usize, 1usize),
+            ("split-fs-threads", 9, 2),
+            ("fork", 2, 2),
+        ] {
+            let root = Fixture::new();
+            let candidate = root.0.join("candidate");
+            std::fs::create_dir(&candidate).unwrap();
+            std::fs::write(candidate.join("payload"), [0u8; 4096]).unwrap();
+            let mut child = Command::new(&executable).arg(mode).arg(candidate.join("payload"))
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let input = child.stdin.take();
+            let output = child.stdout.take().unwrap();
+            let owner = Owned { child, input };
+            let mut output = std::io::BufReader::new(output);
+            let mut ready = String::new();
+            assert_ne!(output.read_line(&mut ready).unwrap(), 0);
+            let ready = ready.split_whitespace().collect::<Vec<_>>();
+            assert_eq!(ready.len(), 3);
+            assert_eq!(ready[0], "READY");
+            let parent = ready[1].parse::<u32>().unwrap();
+            let member = ready[2].parse::<u32>().unwrap();
+            assert_eq!(parent, owner.child.id());
+            let deadline = Instant::now() + std::time::Duration::from_secs(30);
+            let classes = MemoryClasses::new();
+            let mut processes = vec![ProcessScope::discover(parent, deadline).unwrap()];
+            if mode == "fork" { processes.push(ProcessScope::discover(member, deadline).unwrap()); }
+            for process in &mut processes { process.use_memory_classes(Rc::clone(&classes)).unwrap(); }
+            assert_eq!(processes.iter().map(|process| process.tasks.len()).sum::<usize>(), tasks);
+            let phases = processes.iter().map(|process| process.resource_phase(deadline).unwrap()).collect::<Vec<_>>();
+            let candidates = fixture_set(std::slice::from_ref(&candidate));
+            candidates.begin_mapping_proof_phase();
+            mapping_proof_work(true);
+            let mut retained = Vec::new();
+            let mut physical_lengths = Vec::new();
+            for (process_index, process) in processes.iter().enumerate() {
+                for (index, task) in process.tasks.iter().enumerate() {
+                    let pins = process.collect_resources(index, deadline, None).unwrap().unwrap();
+                    let outcomes = candidates.mapping_matches(&pins, task, None, false, deadline).unwrap();
+                    assert!(outcomes.iter().any(|outcome| matches!(outcome, MatchOutcome::Native(matches)
+                        if matches.iter().any(|matched| matched.root_index == 0
+                            && matched.relative_path == "payload" && matched.effect == ReferenceEffect::RetainedBytes))),
+                        "every logical alias retains the actual mapped candidate");
+                    physical_lengths.push(pins.mappings.len());
+                    let coverage = candidates.capture_mounts(&task.scope, deadline).unwrap();
+                    retained.push((process_index, index, pins, coverage));
+                }
+            }
+            let (misses, native_maps) = mapping_proof_work(false);
+            assert_eq!(misses, contexts, "shared MM alone must not share a split-FS proof");
+            assert!(native_maps > 0);
+            assert!(native_maps <= contexts * physical_lengths.iter().copied().max().unwrap(),
+                "actual expensive backing matches must scale with native proof contexts, not task aliases");
+            candidates.freeze_scope_devices(deadline).unwrap();
+            candidates.recheck(deadline).unwrap();
+            candidates.begin_mapping_proof_phase();
+            mapping_proof_work(true);
+            for (process_index, index, pins, coverage) in &retained {
+                let task = &processes[*process_index].tasks[*index];
+                let outcomes = candidates.mapping_matches(pins, task, Some(coverage), true, deadline).unwrap();
+                assert!(outcomes.iter().any(|outcome| matches!(outcome, MatchOutcome::Native(matches)
+                    if matches.iter().any(|matched| matched.root_index == 0 && matched.relative_path == "payload"))));
+            }
+            assert_eq!(mapping_proof_work(false), (misses, native_maps),
+                "closing must recompute once per context, not reuse collection negatives");
+            for (process_index, process) in processes.iter().enumerate() {
+                process.finish_resource_phase(retained.iter().filter_map(|(owner, index, pins, _)|
+                    (*owner == process_index).then_some((*index, pins))), deadline, None).unwrap();
+            }
+            drop(phases);
+        }
     }
 
     #[test]

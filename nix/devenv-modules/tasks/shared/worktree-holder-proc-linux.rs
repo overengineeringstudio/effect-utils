@@ -297,6 +297,18 @@ pub fn same_memory_space(first: u32, second: u32) -> io::Result<bool> {
     if answer < 0 { return Err(io::Error::last_os_error()); }
     Ok(answer == 0)
 }
+/// Compare native fs_struct identity, not matching root/cwd spellings or TGID.
+/// Linux uapi/linux/kcmp.h orders FILE=0, VM=1, FILES=2, FS=3.
+/// Callers must seal retained generations, credentials, roots and mount
+/// namespaces separately; equality here alone never authorizes proof reuse.
+pub fn same_filesystem_context(first: u32, second: u32) -> io::Result<bool> {
+    // SAFETY: KCMP_FS=3 reads scalar task IDs; unused indices are exactly zero.
+    let answer = unsafe {
+        syscall(SYS_KCMP, c_long::from(first), c_long::from(second), 3 as c_int, 0 as c_long, 0 as c_long)
+    };
+    if answer < 0 { return Err(io::Error::last_os_error()); }
+    Ok(answer == 0)
+}
 fn require_cloexec(fd: OwnedFd) -> io::Result<OwnedFd> {
     // SAFETY: F_GETFD=1 reads flags of this fresh owned descriptor.
     let flags = unsafe { fcntl(fd.as_raw_fd(), 1) };

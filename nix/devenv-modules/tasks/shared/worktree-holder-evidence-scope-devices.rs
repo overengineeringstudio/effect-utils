@@ -162,6 +162,10 @@ impl ScopeLedger {
     }
 
     pub fn contains(&self, device: u64) -> bool { self.devices.contains(&device) }
+
+    /// Devices only grow until freeze; cardinality therefore changes on every
+    /// possible invalidation of an earlier scope-relative negative.
+    pub fn mapping_proof_revision(&self) -> (usize, bool) { (self.devices.len(), self.frozen) }
 }
 
 #[cfg(test)]
@@ -186,5 +190,21 @@ mod tests {
         assert!(ledger.register_devices(&BTreeSet::from([11, 13])).is_err());
         assert_eq!(ledger.devices, BTreeSet::from([7, 11]));
         assert_eq!((ledger.captured, ledger.retained), (1, 1));
+    }
+
+    #[test]
+    fn mapping_proof_revision_invalidates_growth_and_collection_to_closing() {
+        let mut ledger = ScopeLedger { devices: BTreeSet::from([7]),
+            captured: 0, retained: 0, frozen: false };
+        let first = ledger.mapping_proof_revision();
+        ledger.register_devices(&BTreeSet::from([7])).unwrap();
+        ledger.retain().unwrap();
+        assert_eq!(ledger.mapping_proof_revision(), first);
+        ledger.register_devices(&BTreeSet::from([7, 11])).unwrap();
+        ledger.retain().unwrap();
+        let expanded = ledger.mapping_proof_revision();
+        assert_ne!(expanded, first, "new backing invalidates cached scope-negative mappings");
+        ledger.freeze(true).unwrap();
+        assert_ne!(ledger.mapping_proof_revision(), expanded);
     }
 }
