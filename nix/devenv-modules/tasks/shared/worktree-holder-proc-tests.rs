@@ -1288,7 +1288,7 @@ fn mapping_reuse_case(initial: &str, replacement: &'static str, expect_hold: boo
             loop {
                 let mut line = String::new();
                 assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
-                if line.trim() == "MAPPING-ACK" { break; }
+                if line.trim_end().ends_with("MAPPING-ACK") { break; }
             }
         }
         fn replace(&mut self, name: &str) {
