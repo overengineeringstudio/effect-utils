@@ -307,20 +307,20 @@
       "version": "0.1.0"
     },
     {
-      "artifactUrl": "https://overeng-effect-utils.cachix.org/serve/ds4613cl5acsj4f2zmspr030yhwvanry/overeng-notion-effect-client.tgz",
+      "artifactUrl": "https://overeng-effect-utils.cachix.org/serve/l2x82hwcn8bf3wk0x1r9gm1cvycxa5zg/overeng-notion-effect-client.tgz",
       "name": "@overeng/notion-effect-client",
       "provenance": {
-        "producerCommit": "55cceba1821e3c0cf190c722c2822ef415528d2a",
-        "productDigest": "a04df1a0f83160cf86f67145a6f4d572c27e024e774a87ac6d9240c1b5396b8e",
+        "producerCommit": "f11005dea30029941e7a8036d6ee2efb2cffbba5",
+        "productDigest": "03048a6c7f848ed3ee9367c5169343ceff0b5e6c4f30887e942950c41a6b4650",
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-effect-client:dist-package"
       },
-      "recipeIdentity": "387bcc6758724f08ffac9e505390cf77470fe7fea56b4e408e104705f1052b2c",
-      "sha256": "a04df1a0f83160cf86f67145a6f4d572c27e024e774a87ac6d9240c1b5396b8e",
-      "size": 338589,
-      "sourceEvidenceSha256": "664df1fba7b3a3bed57537cf0bb89df6e5a81a1a7d639d3068c80e4711e4aee1",
-      "sourceEvidenceStorePath": "/nix/store/831f55smc1hkw34ra01ncidvj53c3fry-overeng-notion-effect-client-source-evidence",
-      "storePath": "/nix/store/ds4613cl5acsj4f2zmspr030yhwvanry-overeng-notion-effect-client-buck2-from-source-0.1.0",
+      "recipeIdentity": "a2603f799fcbc53d890adac8d5042d2566fdb24900ba10a9fc34fd10ce684e99",
+      "sha256": "03048a6c7f848ed3ee9367c5169343ceff0b5e6c4f30887e942950c41a6b4650",
+      "size": 340254,
+      "sourceEvidenceSha256": "f2ebc848264f13849084136e04524780ca881db0e0d814a11bc4d815f3da3a76",
+      "sourceEvidenceStorePath": "/nix/store/63zhr3fzynrp1zdzq3n0w0sr7x678k5b-overeng-notion-effect-client-source-evidence",
+      "storePath": "/nix/store/l2x82hwcn8bf3wk0x1r9gm1cvycxa5zg-overeng-notion-effect-client-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
     {
@@ -349,11 +349,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-md:dist-package"
       },
-      "recipeIdentity": "cda2042fda28bb7b9ce6f4cb700d0863ea309b73ac8d1f84ff6150ac911a5747",
+      "recipeIdentity": "56dfa0565af28153600feaeb93a2baef08a1c4f9b1bc9928e82db1a9b1e6eaeb",
       "sha256": "38dbc4c8f127b813154dfff45a5b8c090525be3a158bc6892deae27d05cc5562",
       "size": 568167,
-      "sourceEvidenceSha256": "3da32b8881cee566dc6477de9b456198e11cc85e23bb80eda841e75b65b001c2",
-      "sourceEvidenceStorePath": "/nix/store/iicnbsa2qa2ap4l9lvvl0h8y8b3f96i2-overeng-notion-md-source-evidence",
+      "sourceEvidenceSha256": "ad384b84d9ff0defd6dfdac6e9fa145e82d0232aea217bc69422a2bae660dabc",
+      "sourceEvidenceStorePath": "/nix/store/8dfdvkyc5krjrdch6qja16ch7iz0l86q-overeng-notion-md-source-evidence",
       "storePath": "/nix/store/my2jm6l3xiyy3bn4q2w6gndqsspwwn3w-overeng-notion-md-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -383,11 +383,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-react:dist-package"
       },
-      "recipeIdentity": "878b2172af8be52af6d761e44971368425bac8ef48f82cee6644873bb590be71",
+      "recipeIdentity": "aa5a84e1aec3235c317437eb9e9297789bdaeefee55935d5049da046fe58051a",
       "sha256": "03f4f4d4558234f6a2e848a04b05adc0e6113fc94b6e3901c5f2013a3361ae89",
       "size": 652789,
-      "sourceEvidenceSha256": "051dbc5bcbad75b515a7f9e3246e98e6e006f6e5b4ea5fad5d4ac4950751da36",
-      "sourceEvidenceStorePath": "/nix/store/23lkdcqf767my41qgn2whkgdmyvvwbhl-overeng-notion-react-source-evidence",
+      "sourceEvidenceSha256": "48f0ab3fcb988150cf43ea3845d3b576849cf094d494d9286c92a93e254415dd",
+      "sourceEvidenceStorePath": "/nix/store/1jdjanfnpn2fxbyidqxm5x8j421v41mc-overeng-notion-react-source-evidence",
       "storePath": "/nix/store/z54vsc6zs5m1p5drwwasn04n3wpmfnza-overeng-notion-react-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -843,11 +843,11 @@
       "version": "0.0.0"
     },
     {
-      "artifactUrl": "https://overeng-effect-utils.cachix.org/serve/1g314qk5bzzsiyqrs18w5j257pg36gz2/notion.js",
+      "artifactUrl": "https://overeng-effect-utils.cachix.org/serve/9k5dfyqy6y192mdmbp1k0fhp54vpvysj/notion.js",
       "descriptor": {
         "externalCapabilities": [],
         "externalModules": [],
-        "integrity": "sha256-G0a0YuBxlbZSugUJl2T4GB/0lwEd7F1IrShHuMGhEM8=",
+        "integrity": "sha256-ZKRu6FsufWdg/HPdjSgKLSBToRFWnw8Zm4+HHaYlDyc=",
         "modulePath": "notion.js",
         "platform": {
           "abi": "any",
@@ -865,27 +865,27 @@
         "runtimeContractVersion": "v1",
         "runtimeKind": "node",
         "schema": "effect-utils/javascript-product/v2",
-        "sizeBytes": 3159139,
+        "sizeBytes": 3159782,
         "target": "effect_utils//packages/@overeng/notion-cli:notion-cli-candidate"
       },
-      "descriptorSha256": "ad955316e756e363c3324c11875bbb3699fb12754852142228406ebe097f3c90",
+      "descriptorSha256": "494d66ba3624be1ccfea9600337f168a0b00c99447b19fc0ae9160e41f102e86",
       "name": "notion-cli",
       "provenance": {
-        "producerCommit": "55cceba1821e3c0cf190c722c2822ef415528d2a",
-        "productDigest": "1b46b462e07195b652ba05099764f8181ff497011dec5d48ad2847b8c1a110cf",
+        "producerCommit": "f11005dea30029941e7a8036d6ee2efb2cffbba5",
+        "productDigest": "64a46ee85b2e7d6760fc73dd8d280a2d2053a111569f0f199b8f871da6250f27",
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-cli:notion-cli-candidate"
       },
-      "recipeIdentity": "51a3639d4337f727c172ee9083300fae65206bf15d9294a37ce42d6c8bb599b8",
-      "sha256": "1b46b462e07195b652ba05099764f8181ff497011dec5d48ad2847b8c1a110cf",
-      "size": 3159139,
-      "sourceEvidenceSha256": "0ab3e196fccbae7834372c50166d6c29a1302fe983cc9672abf2487a92314c7e",
-      "sourceEvidenceStorePath": "/nix/store/nigl2sxlcv2pdccrl82lk6admh2bqk69-notion-cli-source-evidence",
-      "storePath": "/nix/store/1g314qk5bzzsiyqrs18w5j257pg36gz2-notion-cli-buck2-from-source-0.0.0",
+      "recipeIdentity": "08495e2429761878e683d6e7e8ba1164b46a4443658c8394b47f42ee6ed2c361",
+      "sha256": "64a46ee85b2e7d6760fc73dd8d280a2d2053a111569f0f199b8f871da6250f27",
+      "size": 3159782,
+      "sourceEvidenceSha256": "2301a7eb6bacff07fa1edd085d95b58ac571929980ebd82b456c1172f77095d6",
+      "sourceEvidenceStorePath": "/nix/store/fr7rkddpwbx6wavld83fismp0za69265-notion-cli-source-evidence",
+      "storePath": "/nix/store/9k5dfyqy6y192mdmbp1k0fhp54vpvysj-notion-cli-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
     {
-      "artifactUrl": "https://overeng-effect-utils.cachix.org/serve/d35z7lxs03vgvarnbs3hmxz30bv7xh4s/notion-db.js",
+      "artifactUrl": "https://overeng-effect-utils.cachix.org/serve/wzcbbzq8ii7pm1j71fl5ya0ysis05sha/notion-db.js",
       "descriptor": {
         "externalCapabilities": [
           "opentui-core-native"
@@ -900,7 +900,7 @@
           "@opentui/core-win32-arm64",
           "@opentui/core-win32-x64"
         ],
-        "integrity": "sha256-ld3I2G2h3srWiWdeS0REzvQ7fqKaRsxeJRcZ+YYT9/A=",
+        "integrity": "sha256-XdW0fQjMr3mtRgTofTGGwUmrQeMcbKIjy0h9rCFJhiw=",
         "modulePath": "notion-db.js",
         "platform": {
           "abi": "any",
@@ -918,31 +918,31 @@
         "runtimeContractVersion": "v1",
         "runtimeKind": "node",
         "schema": "effect-utils/javascript-product/v2",
-        "sizeBytes": 5845090,
+        "sizeBytes": 5845741,
         "target": "effect_utils//packages/@overeng/notion-cli:notion-db-candidate"
       },
-      "descriptorSha256": "be18c91bddc355b4cfe64b5540678a58f25631be662d09096279110a798c7c39",
+      "descriptorSha256": "58db0f2278b020092b83e8b652356bf8f5ae33e56471823a5a77edfaf10c2db6",
       "name": "notion-db-runtime",
       "provenance": {
-        "producerCommit": "55cceba1821e3c0cf190c722c2822ef415528d2a",
-        "productDigest": "95ddc8d86da1decad689675e4b4444cef43b7ea29a46cc5e251719f98613f7f0",
+        "producerCommit": "f11005dea30029941e7a8036d6ee2efb2cffbba5",
+        "productDigest": "5dd5b47d08ccaf79ad4604e87d3186c149ab41e31c6ca223cb487dac2149862c",
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-cli:notion-db-candidate"
       },
-      "recipeIdentity": "78fc5be66c36ccfaf094b66f84a7a11aa83d41e09e534c2f75c19f36fab77fd8",
-      "sha256": "95ddc8d86da1decad689675e4b4444cef43b7ea29a46cc5e251719f98613f7f0",
-      "size": 5845090,
-      "sourceEvidenceSha256": "b1df41ff154153105aa70442ea0d8c7f9d12558c85d20500640cf2bf026510f7",
-      "sourceEvidenceStorePath": "/nix/store/yq15yrz9idh0r3fivqp3nvxrfi0m7ps9-notion-db-runtime-source-evidence",
-      "storePath": "/nix/store/d35z7lxs03vgvarnbs3hmxz30bv7xh4s-notion-db-runtime-buck2-from-source-0.0.0",
+      "recipeIdentity": "99e8a1b1315547e18cddb1c2f77c83ca7fdc75d439da2d00d63d57b02f48ee95",
+      "sha256": "5dd5b47d08ccaf79ad4604e87d3186c149ab41e31c6ca223cb487dac2149862c",
+      "size": 5845741,
+      "sourceEvidenceSha256": "ae316200c4d0b355719b41436cac330970f76e4cfc1b9ea3cf83ccbe03c370c2",
+      "sourceEvidenceStorePath": "/nix/store/lgv26fah8vill22f9fq8619plsssdx74-notion-db-runtime-source-evidence",
+      "storePath": "/nix/store/wzcbbzq8ii7pm1j71fl5ya0ysis05sha-notion-db-runtime-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
     {
-      "artifactUrl": "https://overeng-effect-utils.cachix.org/serve/5j9ps92pv2cw4wbcn523db8pky9a2zir/notion-md.js",
+      "artifactUrl": "https://overeng-effect-utils.cachix.org/serve/cpjplhm76aw8dv42qj0qg1vhv0x3id4i/notion-md.js",
       "descriptor": {
         "externalCapabilities": [],
         "externalModules": [],
-        "integrity": "sha256-X587zOxJGsmhCwpnigoUAouQJnv0aPS9IgFdmvV4mhM=",
+        "integrity": "sha256-Tz1tyQh2Cqbrs72Rrcsa1jzAsGC5H3XVdvlKwPvfJCE=",
         "modulePath": "notion-md.js",
         "platform": {
           "abi": "any",
@@ -960,23 +960,23 @@
         "runtimeContractVersion": "v1",
         "runtimeKind": "node",
         "schema": "effect-utils/javascript-product/v2",
-        "sizeBytes": 1710340,
+        "sizeBytes": 1710991,
         "target": "effect_utils//packages/@overeng/notion-md:notion-md-candidate"
       },
-      "descriptorSha256": "7af494f6646149287b0fa90ad3bfefef534bcb87c640d4af92b3de62e1445f3b",
+      "descriptorSha256": "b7fc5695810699e528487f8b3def96ded44c87f68969d93b3ac9984ac021046e",
       "name": "notion-md",
       "provenance": {
-        "producerCommit": "55cceba1821e3c0cf190c722c2822ef415528d2a",
-        "productDigest": "5f9f3bccec491ac9a10b0a678a0a14028b90267bf468f4bd22015d9af5789a13",
+        "producerCommit": "f11005dea30029941e7a8036d6ee2efb2cffbba5",
+        "productDigest": "4f3d6dc908760aa6ebb3bd91adcb1ad63cc0b060b91f75d576f94ac0fbdf2421",
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-md:notion-md-candidate"
       },
-      "recipeIdentity": "d37b7a9c9c0000ce3c20170487b27c680c8e7d193bfc7750fb50b036e85829d3",
-      "sha256": "5f9f3bccec491ac9a10b0a678a0a14028b90267bf468f4bd22015d9af5789a13",
-      "size": 1710340,
-      "sourceEvidenceSha256": "4d30c83ae2cc2f8b2cf28522efe2da6ad00433d41a0daedb3a3b76fc3b170d3d",
-      "sourceEvidenceStorePath": "/nix/store/bpj1ybmia6jxj5vw74jb6hf622y6ykan-notion-md-source-evidence",
-      "storePath": "/nix/store/5j9ps92pv2cw4wbcn523db8pky9a2zir-notion-md-buck2-from-source-0.0.0",
+      "recipeIdentity": "4e2799633e576e615282da7925f7a858b71ffd217fbb73fd2165daf2aaa6ae40",
+      "sha256": "4f3d6dc908760aa6ebb3bd91adcb1ad63cc0b060b91f75d576f94ac0fbdf2421",
+      "size": 1710991,
+      "sourceEvidenceSha256": "29425ef0d047ed5f58859509bf1b5f14001f4df05a2c13cee4aa3b2c0f95ccee",
+      "sourceEvidenceStorePath": "/nix/store/dffybjf8cwanxh2nz5w966mjs5yhcyzm-notion-md-source-evidence",
+      "storePath": "/nix/store/cpjplhm76aw8dv42qj0qg1vhv0x3id4i-notion-md-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
     {
