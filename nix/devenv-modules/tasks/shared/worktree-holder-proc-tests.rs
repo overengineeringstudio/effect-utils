@@ -946,6 +946,11 @@ fn missing_fd_case(case: MissingFdCase) {
             return;
         }
         if matches!(case, MissingFdCase::ExitLeader) {
+            let siblings = process.tasks.iter().enumerate().filter_map(|(member, _)|
+                (member != index).then_some(member)).map(|member|
+                (member, process.collect_resources(member, deadline, None).unwrap().unwrap()))
+                .collect::<Vec<_>>();
+            assert!(!siblings.is_empty());
             worker.borrow_mut().command("exit-leader");
             while !matches!(process::process(pid).unwrap().state, b'Z' | b'X') {
                 assert!(Instant::now() < deadline, "owned leader did not exit");
@@ -953,23 +958,25 @@ fn missing_fd_case(case: MissingFdCase) {
             }
             assert!(!witness.terminated().unwrap(), "a dead leader is not a dead thread group");
             assert!(!process.terminated().unwrap());
-            while !process.task_departed(index, deadline).unwrap() {
-                assert!(Instant::now() < deadline, "owned leader must reach native thread-terminal readiness");
-                std::thread::yield_now();
-            }
-            assert!(!process.task_present(index, deadline).unwrap());
-            let siblings = process.tasks.iter().enumerate().filter_map(|(member, _)|
-                (member != index).then_some(member)).collect::<Vec<_>>();
-            assert!(!siblings.is_empty());
-            for sibling in siblings {
+            // PIDFD_THREAD permits opening a non-leader TID, but pidfd_poll
+            // deliberately delays a zombie group leader until its last sibling
+            // exits. Never turn stat Z into a fabricated departure witness.
+            assert!(!process.task_departed(index, deadline).unwrap());
+            for (sibling, live) in siblings {
                 assert!(process.task_present(sibling, deadline).unwrap());
                 assert!(!process.task_departed(sibling, deadline).unwrap());
-                let live = process.collect_resources(sibling, deadline, None).unwrap().unwrap();
-                assert!(live.descriptors.iter().any(|(_, held)| held.identity == candidate),
-                    "leader-only departure must retain every live sibling's candidate FD");
-                process.recheck_resources(sibling, &live, deadline, None).unwrap();
+                process.tasks[sibling].recheck(deadline).unwrap();
+                let (fd, held) = live.descriptors.iter().find(|(_, held)| held.identity == candidate)
+                    .expect("leader-only exit cannot erase a retained sibling candidate FD");
+                scopes::qualify_object(held).unwrap();
+                let pin = linux::pin_task(process.tasks[sibling].identity.pid).unwrap();
+                let current = linux::inspect_process_fd(&pin, i32::try_from(*fd).unwrap()).unwrap();
+                assert_eq!(objects::identity(&current).unwrap(), candidate,
+                    "each authenticated live sibling still holds the actual candidate inode");
+                live.qualify_retained(deadline).unwrap();
             }
-            process.recheck(deadline).unwrap();
+            assert!(process.recheck(deadline).is_err(),
+                "unprovable leader-only departure keeps the process UNKNOWN");
             prior.qualify_retained(deadline).unwrap();
         }
         worker.borrow_mut().child.kill().unwrap();
@@ -1460,17 +1467,17 @@ impl MemoryFixture {
         assert_eq!(fixture.parent, fixture.child.id());
         assert_ne!(fixture.parent, fixture.member);
         let mut pinned = vec![fixture.parent, fixture.member];
-        if matches!(mode, "many-clone" | "leader-exit") {
+        if matches!(mode, "many-clone" | "member-exit") {
             line.clear();
             assert_ne!(fixture.output.read_line(&mut line).unwrap(), 0);
             let mut fields = line.split_whitespace();
-            assert_eq!(fields.next(), Some(if mode == "leader-exit" { "SURVIVORS" } else { "MEMBERS" }));
+            assert_eq!(fields.next(), Some(if mode == "member-exit" { "SURVIVORS" } else { "MEMBERS" }));
             fixture.members = fields.map(|pid| pid.parse::<u32>().unwrap()).collect();
-            assert_eq!(fixture.members.len(), if mode == "leader-exit" { 2 } else { 32 });
+            assert_eq!(fixture.members.len(), if mode == "member-exit" { 2 } else { 32 });
             assert_eq!(fixture.members[0], fixture.member);
             pinned = std::iter::once(fixture.parent).chain(fixture.members.iter().copied()).collect();
         }
-        if mode == "leader-exit" {
+        if mode == "member-exit" {
             line.clear();
             assert_ne!(fixture.output.read_line(&mut line).unwrap(), 0);
             let fields = line.split_whitespace().collect::<Vec<_>>();
@@ -1483,7 +1490,7 @@ impl MemoryFixture {
         for pid in pinned {
             let generation = process::process(pid).unwrap();
             let pidfd = if (matches!(mode, "threads" | "large-threads" | "split-fs-threads") && pid == fixture.member)
-                || (mode == "leader-exit" && pid != fixture.parent) {
+                || (mode == "member-exit" && pid != fixture.parent) {
                 linux::pin_task(pid).unwrap()
             } else { linux::pin_process(pid).unwrap() };
             assert!(process::process(pid).unwrap().same_identity(&generation));
@@ -1526,14 +1533,15 @@ impl MemoryFixture {
         assert_eq!(line, "EXECUTED\n");
     }
 
-    fn exit_leader(&mut self) {
+
+    fn exit_member(&mut self) {
         use std::io::{BufRead, Write};
         assert_eq!(self.members.len(), 2);
-        self.input.as_mut().unwrap().write_all(b"l").unwrap();
+        self.input.as_mut().unwrap().write_all(b"n").unwrap();
         self.input.as_mut().unwrap().flush().unwrap();
         let mut line = String::new();
         assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
-        assert_eq!(line, "LEADER-EXIT\n");
+        assert_eq!(line, "MEMBER-EXIT\n");
     }
 
     fn close_negative_slot(&mut self) {
@@ -1851,18 +1859,21 @@ fn actual_cross_process_memory_class_closure_is_linear_and_foreign_exec_holds() 
 }
 
 #[test]
-#[ignore = "isolated host-root Linux: PIDFD_THREAD terminal readiness, KCMP_VM/KCMP_FILES, pidfd_getfd, map_files and real pthread_exit; 60s/512M/2048 tasks/NOFILE 524288; serial"]
-fn actual_departed_memory_class_leader_hands_off_to_live_candidate_survivors() {
+#[ignore = "isolated host-root Linux: PIDFD_THREAD terminal readiness, KCMP_VM/KCMP_FILES, pidfd_getfd, map_files and actual non-leader pthread cancellation; 60s/512M/2048 tasks/NOFILE 524288; serial"]
+fn actual_departed_memory_class_representative_hands_off_to_live_candidate_survivors() {
     use std::{os::unix::fs::MetadataExt, rc::Rc, time::{Duration, Instant}};
-    let mut fixture = MemoryFixture::start("leader-exit");
+    let mut fixture = MemoryFixture::start("member-exit");
     let deadline = Instant::now() + Duration::from_secs(30);
-    let leader = linux::pin_task(fixture.parent).unwrap();
+    let departing = fixture.members[1];
+    let representative = linux::pin_task(departing).unwrap();
     let group = linux::pin_process(fixture.parent).unwrap();
     let classes = scopes::MemoryClasses::new();
     let mut process = scopes::ProcessScope::discover(fixture.parent, deadline).unwrap();
     process.use_memory_classes(Rc::clone(&classes)).unwrap();
     assert_eq!(process.tasks.len(), 3, "leader and both acknowledged native pthread survivors");
     let phase = process.resource_phase(deadline).unwrap();
+    let first = process.tasks.iter().position(|task| task.identity.pid == departing).unwrap();
+    let original = process.collect_resources(first, deadline, None).unwrap().unwrap();
     let references = (0..process.tasks.len()).map(|index|
         process.collect_resources(index, deadline, None).unwrap().unwrap()).collect::<Vec<_>>();
     let metadata = std::fs::metadata(fixture.root.join("candidate")).unwrap();
@@ -1875,35 +1886,35 @@ fn actual_departed_memory_class_leader_hands_off_to_live_candidate_survivors() {
     process.finish_resource_phase(references.iter().enumerate(), deadline, None).unwrap();
     classes.recheck(deadline).unwrap();
     drop(phase);
-    fixture.exit_leader();
-    while !linux::pidfd_terminated(&leader).unwrap() {
-        assert!(Instant::now() < deadline, "acknowledged leader must reach native task-terminal state");
+    fixture.exit_member();
+    while !linux::pidfd_terminated(&representative).unwrap() {
+        assert!(Instant::now() < deadline, "owned non-leader must reach native terminal readiness");
         std::thread::yield_now();
     }
     assert!(!linux::pidfd_terminated(&group).unwrap(),
-        "leader pthread_exit must not be confused with whole-group termination");
+        "representative exit must not be confused with whole-group termination");
     for (generation, pidfd) in fixture.generations.iter().zip(&fixture.pidfds) {
-        assert!(!linux::pidfd_terminated(pidfd).unwrap());
-        if generation.pid != fixture.parent {
+        assert_eq!(linux::pidfd_terminated(pidfd).unwrap(), generation.pid == departing);
+        if generation.pid != departing {
             assert!(process::process(generation.pid).unwrap().same_identity(generation));
         }
     }
-    assert!(linux::same_memory_space(fixture.members[0], fixture.members[1]).unwrap(),
-        "both surviving native tasks still share the actual mm after leader exit");
+    assert!(linux::same_memory_space(fixture.parent, fixture.member).unwrap(),
+        "the actual leader and surviving non-leader still share the retained mm");
     process.recheck(deadline).unwrap();
     classes.recheck(deadline).unwrap();
     let phase = process.resource_phase(deadline).unwrap();
     let mut survivors = Vec::new();
     for (index, task) in process.tasks.iter().enumerate() {
-        if task.identity.pid == fixture.parent {
+        if task.identity.pid == departing {
             assert!(!process.task_present(index, deadline).unwrap());
             assert!(process.task_departed(index, deadline).unwrap(),
-                "leader departure needs native task proof, not whole-group liveness");
+                "representative departure needs native task proof, not whole-group liveness");
             continue;
         }
         assert!(process.task_present(index, deadline).unwrap());
         let captured = process.collect_resources(index, deadline, None).unwrap()
-            .expect("live survivor's resources cannot disappear with departed leader");
+            .expect("live survivor's resources cannot disappear with departed representative");
         assert!(Rc::ptr_eq(&references[0].mappings, &captured.mappings),
             "representative handoff retains the same physical candidate pins");
         process.recheck_resources(index, &captured, deadline, None).unwrap();
@@ -1913,9 +1924,10 @@ fn actual_departed_memory_class_leader_hands_off_to_live_candidate_survivors() {
     process.finish_resource_phase(survivors.iter().map(|(index, captured)| (*index, captured)),
         deadline, None).unwrap();
     classes.recheck(deadline).unwrap();
-    for captured in references.iter().chain(survivors.iter().map(|(_, captured)| captured)) {
+    for captured in std::iter::once(&original).chain(references.iter())
+        .chain(survivors.iter().map(|(_, captured)| captured)) {
         let held = &captured.mappings.iter().find(|(_, held)| held.identity == candidate)
-            .expect("departed leader must not erase old or current candidate-positive pins").1;
+            .expect("departed representative must not erase old or current candidate-positive pins").1;
         scopes::qualify_object(held).unwrap();
         let veto: std::io::Result<()> = if held.identity == candidate {
             Err(std::io::Error::other("owned survivor candidate mapping HOLD"))
@@ -1926,6 +1938,7 @@ fn actual_departed_memory_class_leader_hands_off_to_live_candidate_survivors() {
     drop(phase);
     drop(survivors);
     drop(references);
+    drop(original);
     drop(process);
     drop(classes);
     fixture.finish();
@@ -1933,26 +1946,27 @@ fn actual_departed_memory_class_leader_hands_off_to_live_candidate_survivors() {
 }
 
 #[test]
-#[ignore = "isolated host-root Linux: PIDFD_THREAD, actual KCMP_VM, KCMP_FILES, pidfd_getfd, map_files and pthread_exit; 60s/512M/2048 tasks/NOFILE 524288; serial"]
+#[ignore = "isolated host-root Linux: PIDFD_THREAD, actual KCMP_VM, KCMP_FILES, pidfd_getfd, map_files and non-leader pthread cancellation; 60s/512M/2048 tasks/NOFILE 524288; serial"]
 fn actual_memory_class_admission_recovers_only_native_proven_representative_departure() {
     use std::{cell::{Cell, RefCell}, os::unix::fs::MetadataExt, rc::Rc, time::{Duration, Instant}};
     struct Hook;
     impl Drop for Hook {
         fn drop(&mut self) { scopes::descriptor_capture_hook(None); }
     }
-    let fixture = Rc::new(RefCell::new(MemoryFixture::start("leader-exit")));
+    let fixture = Rc::new(RefCell::new(MemoryFixture::start("member-exit")));
     let pid = fixture.borrow().parent;
+    let departing = fixture.borrow().members[1];
     let survivor = fixture.borrow().member;
     let deadline = Instant::now() + Duration::from_secs(30);
-    let leader = Rc::new(linux::pin_task(pid).unwrap());
+    let representative = Rc::new(linux::pin_task(departing).unwrap());
     let group = linux::pin_process(pid).unwrap();
     let mut process = scopes::ProcessScope::discover(pid, deadline).unwrap();
     assert_eq!(process.tasks.len(), 3, "all tasks must be enrolled before the injected departure");
     let classes = scopes::MemoryClasses::new();
     process.use_memory_classes(Rc::clone(&classes)).unwrap();
     let phase = process.resource_phase(deadline).unwrap();
-    let leader_index = process.tasks.iter().position(|task| task.identity.pid == pid).unwrap();
-    let old = process.collect_resources(leader_index, deadline, None).unwrap().unwrap();
+    let original_index = process.tasks.iter().position(|task| task.identity.pid == departing).unwrap();
+    let old = process.collect_resources(original_index, deadline, None).unwrap().unwrap();
     let metadata = std::fs::metadata(fixture.borrow().root.join("candidate")).unwrap();
     let candidate = (metadata.dev(), metadata.ino());
     assert!(old.mappings.iter().any(|(_, held)| held.identity == candidate),
@@ -1962,18 +1976,18 @@ fn actual_memory_class_admission_recovers_only_native_proven_representative_depa
     let hook_fired = Rc::clone(&fired);
     let hook_comparisons = Rc::clone(&comparisons);
     let hook_fixture = Rc::clone(&fixture);
-    let hook_leader = Rc::clone(&leader);
+    let hook_representative = Rc::clone(&representative);
     scopes::descriptor_capture_hook(Some(Box::new(move |stage| {
         if let scopes::DescriptorCaptureStage::MemoryComparison(first, second) = stage {
             hook_comparisons.set(hook_comparisons.get() + 1);
-            if ((first == pid && second == survivor) || (first == survivor && second == pid))
+            if ((first == departing && second == survivor) || (first == survivor && second == departing))
                 && !hook_fired.replace(true) {
-                hook_fixture.borrow_mut().exit_leader();
-                while !linux::pidfd_terminated(&*hook_leader).unwrap() {
-                    assert!(Instant::now() < deadline, "owned leader must become native task-terminal");
+                hook_fixture.borrow_mut().exit_member();
+                while !linux::pidfd_terminated(&*hook_representative).unwrap() {
+                    assert!(Instant::now() < deadline, "owned non-leader must become native-terminal");
                     std::thread::yield_now();
                 }
-                match linux::same_memory_space(pid, survivor) {
+                match linux::same_memory_space(departing, survivor) {
                     Ok(false) => (),
                     Err(error) if error.raw_os_error() == Some(3) => (),
                     other => panic!("departed native representative must compare false or ESRCH: {other:?}"),
@@ -1989,13 +2003,13 @@ fn actual_memory_class_admission_recovers_only_native_proven_representative_depa
     assert!(comparisons.get() <= 3 * process.tasks.len() + 3,
         "representative-departure admission repair must remain bounded");
     drop(hook);
-    assert!(linux::pidfd_terminated(&*leader).unwrap());
+    assert!(linux::pidfd_terminated(&*representative).unwrap());
     assert!(!linux::pidfd_terminated(&group).unwrap());
     process.recheck(deadline).unwrap();
     classes.recheck(deadline).unwrap();
     let mut survivors = vec![(first_index, first_survivor)];
     for (index, task) in process.tasks.iter().enumerate() {
-        if task.identity.pid == pid {
+        if task.identity.pid == departing {
             assert!(process.task_departed(index, deadline).unwrap());
             continue;
         }
@@ -2032,8 +2046,8 @@ fn actual_memory_class_admission_recovers_only_native_proven_representative_depa
 }
 
 #[test]
-#[ignore = "isolated host-root Linux: PIDFD_THREAD, KCMP_VM/KCMP_FILES, pidfd_getfd, map_files and pthread_exit; 60s/512M/2048 tasks/NOFILE 524288; serial"]
-fn actual_departed_leader_missing_fd_repair_closes_survivors_and_keeps_map_veto() {
+#[ignore = "isolated host-root Linux: PIDFD_THREAD, KCMP_VM/KCMP_FILES, pidfd_getfd, map_files and non-leader pthread cancellation; 60s/512M/2048 tasks/NOFILE 524288; serial"]
+fn actual_departed_representative_missing_fd_repair_closes_survivors_and_keeps_map_veto() {
     use std::{cell::{Cell, RefCell}, collections::BTreeSet, os::unix::fs::MetadataExt,
         rc::Rc, time::{Duration, Instant}};
     struct Hook;
@@ -2041,22 +2055,23 @@ fn actual_departed_leader_missing_fd_repair_closes_survivors_and_keeps_map_veto(
         fn drop(&mut self) { scopes::descriptor_capture_hook(None); }
     }
     for positive in [false, true] {
-        let fixture = Rc::new(RefCell::new(MemoryFixture::start("leader-exit")));
+        let fixture = Rc::new(RefCell::new(MemoryFixture::start("member-exit")));
         let pid = fixture.borrow().parent;
+        let departing = fixture.borrow().members[1];
         let survivor = fixture.borrow().member;
         let slot = fixture.borrow().negative_slot.unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
-        let leader = linux::pin_task(pid).unwrap();
+        let representative = linux::pin_task(departing).unwrap();
         let group = linux::pin_process(pid).unwrap();
         let classes = scopes::MemoryClasses::new();
         let mut process = scopes::ProcessScope::discover(pid, deadline).unwrap();
         process.use_memory_classes(Rc::clone(&classes)).unwrap();
-        let leader_index = process.tasks.iter().position(|task| task.identity.pid == pid).unwrap();
+        let original_index = process.tasks.iter().position(|task| task.identity.pid == departing).unwrap();
         let index = process.tasks.iter().position(|task| task.identity.pid == survivor).unwrap();
         let phase = process.resource_phase(deadline).unwrap();
-        let old = process.collect_resources(leader_index, deadline, None).unwrap().unwrap();
+        let old = process.collect_resources(original_index, deadline, None).unwrap().unwrap();
         assert!(old.descriptors.iter().any(|(fd, _)| *fd == slot));
-        process.finish_resource_phase(std::iter::once((leader_index, &old)), deadline, None).unwrap();
+        process.finish_resource_phase(std::iter::once((original_index, &old)), deadline, None).unwrap();
         classes.recheck(deadline).unwrap();
         drop(phase);
         let mapped = std::fs::metadata(fixture.borrow().root.join("candidate")).unwrap();
@@ -2066,13 +2081,13 @@ fn actual_departed_leader_missing_fd_repair_closes_survivors_and_keeps_map_veto(
             if positive { "candidate" } else { "unmapped" })).unwrap();
         let requested = (requested.dev(), requested.ino());
         if !positive { assert_ne!(requested, mapped); }
-        fixture.borrow_mut().exit_leader();
-        while !linux::pidfd_terminated(&leader).unwrap() {
-            assert!(Instant::now() < deadline, "leader must reach owned native terminal state");
+        fixture.borrow_mut().exit_member();
+        while !linux::pidfd_terminated(&representative).unwrap() {
+            assert!(Instant::now() < deadline, "non-leader must reach owned native terminal state");
             std::thread::yield_now();
         }
         assert!(!linux::pidfd_terminated(&group).unwrap());
-        assert!(process.task_departed(leader_index, deadline).unwrap());
+        assert!(process.task_departed(original_index, deadline).unwrap());
         let phase = process.resource_phase(deadline).unwrap();
         let fired = Rc::new(Cell::new(false));
         let missing = Rc::new(Cell::new(false));
@@ -2116,8 +2131,8 @@ fn actual_departed_leader_missing_fd_repair_closes_survivors_and_keeps_map_veto(
             assert!(!candidate_seen.get());
             assert!(captured.closing_context_pin_count() > 0,
                 "exercise actual full-process closing witness and final survivor inventory check");
-            for tid in &fixture.borrow().members {
-                assert!(covered.borrow().contains(tid), "closing proof covers every live survivor");
+            for tid in [pid, survivor] {
+                assert!(covered.borrow().contains(&tid), "closing proof covers every live survivor");
             }
             process.recheck_resources(index, &captured, deadline, Some(&mut negative)).unwrap();
             process.finish_resource_phase(std::iter::once((index, &captured)), deadline,
@@ -2126,7 +2141,7 @@ fn actual_departed_leader_missing_fd_repair_closes_survivors_and_keeps_map_veto(
             captured.qualify_retained(deadline).unwrap();
         }
         assert!(old.mappings.iter().any(|(_, held)| held.identity == mapped),
-            "neither missing FD nor departed leader may erase prior candidate-positive pins");
+            "neither missing FD nor departed representative may erase prior candidate-positive pins");
         old.qualify_retained(deadline).unwrap();
         assert!(!linux::pidfd_terminated(&group).unwrap());
         drop(phase);

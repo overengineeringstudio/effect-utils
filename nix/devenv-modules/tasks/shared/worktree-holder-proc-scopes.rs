@@ -1355,8 +1355,8 @@ impl ProcessScope {
 
     pub fn descriptor_class_count(&self) -> usize { self.file_classes.len() }
 
-    /// An authenticated thread pidfd may prove leader-only departure while
-    /// siblings live. Without it, retain the original group/task-list proof.
+    /// An authenticated thread pidfd may prove non-leader departure while
+    /// siblings live. Leader-only exit remains unproven until group termination.
     pub fn task_present(&self, index: usize, deadline: Instant) -> io::Result<bool> {
         deadline_check(deadline)?;
         let task = self.tasks.get(index).ok_or_else(|| io::Error::other("unknown task index"))?;

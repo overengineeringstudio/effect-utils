@@ -478,21 +478,23 @@ The ignored census test
 uses four owned kernel processes, records two independent generation failures,
 proves one survivor and preserves the fourth as unvisited.
 
-Task departure may use an authenticated native `PIDFD_THREAD` terminal witness,
-including leader-only `pthread_exit` while siblings and the whole-group pidfd
-remain live. Opening that pin is bracketed by generation and both retained proc-
-directory identities; one physical pin is shared between its retained contexts.
-Unsupported/denied thread pinning retains the distinct original group/task-list
-fallback: only a missing nonleader re-proven absent qualifies there. Whole-process
-departure still requires the retained proc capability and whole-group pidfd death;
-an exited leader never dismisses its live siblings. ENOENT/ESRCH alone, stale
-identities and opaque failures remain protective.
+Non-leader departure may use an authenticated native `PIDFD_THREAD` terminal
+witness. Linux deliberately delays a premature group leader's pidfd readiness
+until its last sibling exits, so leader-only `pthread_exit` remains UNKNOWN;
+stat Z is never a substitute for the native witness. Opening a thread pin is
+bracketed by generation and both retained proc-directory identities; one physical
+pin is shared between its retained contexts. Unsupported/denied thread pinning
+retains the distinct original group/task-list fallback: only a missing nonleader
+re-proven absent qualifies there. Whole-process departure still requires the
+retained proc capability and whole-group pidfd death; an exited leader never
+dismisses its live siblings. ENOENT/ESRCH alone, stale identities and opaque
+failures remain protective.
 
 Memory/files representative handoff selects only native-proven live enrolled
 members and recloses every live native class member. Admission/departure retries
 are bounded; an established live mismatch remains HOLD. Missing-FD repair uses
 the same live files representative with full native class/selected-task seals,
-retaining every old table, repair and positive pin. Actual pthread-exit,
+retaining every old table, repair and positive pin. Actual non-leader exit,
 comparison-boundary departure and missing-FD repair controls require survivor
 closure and preserve the candidate-mapping veto.
 

@@ -177,7 +177,6 @@ static int many_members(void) {
     return success ? 0 : 17;
 }
 
-static int survivor_start[2];
 static _Atomic pid_t survivor_tids[2];
 static int survivor_indices[2] = { 0, 1 };
 static _Atomic pid_t warm_tid;
@@ -192,16 +191,11 @@ static void *survivor_worker(void *argument) {
     int index = *(int *)argument;
     atomic_store(&survivor_tids[index], (pid_t)syscall(SYS_gettid));
     if (write(thread_ready[1], "R", 1) != 1) _exit(19);
-    char start;
-    ssize_t result;
-    do { result = read(survivor_start[0], &start, 1); } while (result < 0 && errno == EINTR);
-    if (result != 1 || start != 'S') _exit(20);
-    if (index == 0) _exit(mapping_commands());
-    for (;;) syscall(SYS_ppoll, NULL, 0, NULL, NULL, 8);
+    for (;;) pause();
     return NULL;
 }
 
-static int leader_exit_members(void) {
+static int member_exit_fixture(void) {
     char negative_path[4096];
     int path_length = snprintf(negative_path, sizeof(negative_path), "%s.negative", candidate_path);
     if (path_length <= 0 || (size_t)path_length >= sizeof(negative_path)) return 25;
@@ -222,8 +216,7 @@ static int leader_exit_members(void) {
     if (length <= 0 || (size_t)length >= sizeof(warm_path)) return 22;
     while (access(warm_path, F_OK) == 0) sched_yield();
     if (errno != ENOENT) fail("warm pthread departure");
-    if (pipe2(thread_ready, O_CLOEXEC) || pipe2(survivor_start, O_CLOEXEC))
-        fail("survivor readiness pipes");
+    if (pipe2(thread_ready, O_CLOEXEC)) fail("survivor readiness pipe");
     pthread_t survivors[2];
     for (int index = 0; index < 2; ++index) {
         error = pthread_create(&survivors[index], NULL, survivor_worker, &survivor_indices[index]);
@@ -243,10 +236,17 @@ static int leader_exit_members(void) {
     ssize_t result;
     do { result = read(STDIN_FILENO, &command, 1); } while (result < 0 && errno == EINTR);
     if (result == 0) return 0;
-    if (result != 1 || command != 'l') return 21;
-    if (printf("LEADER-EXIT\n") < 0 || fflush(stdout)) fail("leader exit acknowledgement");
-    if (write(survivor_start[1], "SS", 2) != 2) fail("release survivors");
-    pthread_exit(NULL);
+    if (result == 1 && command == 'n') {
+        /* A non-leader pidfd becomes readable on this actual task's exit.
+         * Keep the leader as command owner and the other sibling alive. */
+        error = pthread_cancel(survivors[1]);
+        if (error) { errno = error; fail("cancel owned representative"); }
+        error = pthread_join(survivors[1], NULL);
+        if (error) { errno = error; fail("join owned representative"); }
+        if (printf("MEMBER-EXIT\n") < 0 || fflush(stdout)) fail("member exit acknowledgement");
+        return mapping_commands();
+    }
+    return 21;
 }
 
 int main(int argc, char **argv) {
@@ -267,7 +267,7 @@ int main(int argc, char **argv) {
     owner = getpid();
     map_candidate(argv[2]);
     if (!strcmp(argv[1], "many-clone")) return many_members();
-    if (!strcmp(argv[1], "leader-exit")) return leader_exit_members();
+    if (!strcmp(argv[1], "member-exit")) return member_exit_fixture();
     split_filesystem = !strcmp(argv[1], "split-fs-threads");
     if (!strcmp(argv[1], "threads") || !strcmp(argv[1], "large-threads") || split_filesystem) {
         if (pipe2(thread_ready, O_CLOEXEC)) fail("thread ready pipe");
