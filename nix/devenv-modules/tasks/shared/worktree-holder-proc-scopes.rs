@@ -1714,7 +1714,8 @@ fn pin_task_liveness(tgid: u32, identity: &Process, scope: &File, mapping: &File
 }
 
 impl TaskScope {
-    fn capture(tgid: u32, tid: u32, scope: &File, deadline: Instant) -> io::Result<Self> {
+    /// Capture and authenticate a real task from its retained group proc scope.
+    pub fn capture(tgid: u32, tid: u32, scope: &File, deadline: Instant) -> io::Result<Self> {
         deadline_check(deadline)?;
         let identity = process::process(tid)?;
         let task_scope = objects::pin_magic(format!("{}/task/{tid}", scope_path(scope)))?;

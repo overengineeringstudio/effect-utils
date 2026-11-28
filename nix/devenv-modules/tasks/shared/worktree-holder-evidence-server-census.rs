@@ -1417,10 +1417,15 @@ mod tests {
     }
 
     fn task() -> TaskScope {
-        TaskScope { tgid: 7, identity: Process { pid: 8, parent: 1, start: 101, state: b'S' },
-            uids: [9, 10, 11, 12], scope: File::open("/proc/self").unwrap(),
-            mapping_scope: File::open("/proc/self").unwrap(),
-            namespaces: Vec::new() }
+        let pid = std::process::id();
+        let scope = File::open("/proc/self").unwrap();
+        let mut task = TaskScope::capture(pid, pid, &scope, Instant::now() + std::time::Duration::from_secs(5)).unwrap();
+        // Receipt-only data below deliberately differs in every credential;
+        // these tests do not query native liveness of the modified metadata.
+        task.tgid = 7;
+        task.identity = Process { pid: 8, parent: 1, start: 101, state: b'S' };
+        task.uids = [9, 10, 11, 12];
+        task
     }
 
     fn observation() -> protocol::Observation {
@@ -1555,11 +1560,10 @@ mod tests {
         });
         let tid = ready_rx.recv().unwrap();
         let pid = std::process::id();
-        let scope = File::open(format!("/proc/{pid}/task/{tid}")).unwrap();
-        let task = TaskScope { tgid: pid, identity: client::process(tid).unwrap(),
-            uids: [0; 4], mapping_scope: scope.try_clone().unwrap(), scope, namespaces: Vec::new() };
-        let leader = client::process(pid).unwrap();
+        let scope = File::open(format!("/proc/{pid}")).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
+        let task = TaskScope::capture(pid, tid, &scope, deadline).unwrap();
+        let leader = client::process(pid).unwrap();
         let held = Held::pin(format!("/proc/{tid}/fd/{number}"), deadline).unwrap();
         let proof = LeaderFdAlias::capture(&leader, &task, number, &held, deadline).unwrap();
         proof.recheck(deadline).unwrap();

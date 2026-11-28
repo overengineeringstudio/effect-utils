@@ -953,8 +953,24 @@ fn missing_fd_case(case: MissingFdCase) {
             }
             assert!(!witness.terminated().unwrap(), "a dead leader is not a dead thread group");
             assert!(!process.terminated().unwrap());
-            assert!(!process.task_departed(index, deadline).unwrap(),
-                "leader-only exit cannot waive live siblings or their resources");
+            while !process.task_departed(index, deadline).unwrap() {
+                assert!(Instant::now() < deadline, "owned leader must reach native thread-terminal readiness");
+                std::thread::yield_now();
+            }
+            assert!(!process.task_present(index, deadline).unwrap());
+            let siblings = process.tasks.iter().enumerate().filter_map(|(member, _)|
+                (member != index).then_some(member)).collect::<Vec<_>>();
+            assert!(!siblings.is_empty());
+            for sibling in siblings {
+                assert!(process.task_present(sibling, deadline).unwrap());
+                assert!(!process.task_departed(sibling, deadline).unwrap());
+                let live = process.collect_resources(sibling, deadline, None).unwrap().unwrap();
+                assert!(live.descriptors.iter().any(|(_, held)| held.identity == candidate),
+                    "leader-only departure must retain every live sibling's candidate FD");
+                process.recheck_resources(sibling, &live, deadline, None).unwrap();
+            }
+            process.recheck(deadline).unwrap();
+            prior.qualify_retained(deadline).unwrap();
         }
         worker.borrow_mut().child.kill().unwrap();
         worker.borrow_mut().child.wait().unwrap();
