@@ -51,7 +51,7 @@ fn probe() {
     }
     let oracle = mounts::parse(&objects::bounded_text(&oracle_path, 1_048_576).unwrap()).unwrap();
     assert_profile();
-    let candidates = super::tests::fixture_set(std::slice::from_ref(&candidate));
+    let candidates = super::owned_kernel_test_support::fixture_set(std::slice::from_ref(&candidate));
     assert_profile();
     // This is the production NativeView/NamespaceSnapshot path, not oracle
     // replay or a privileged alternate query. Any kernel refusal fails the test.
@@ -83,7 +83,7 @@ fn probe() {
     assert!(filtered.len() < oracle.len());
     assert_profile();
     view.recheck(deadline).unwrap();
-    let jailed_candidates = super::tests::fixture_set(std::slice::from_ref(&jail));
+    let jailed_candidates = super::owned_kernel_test_support::fixture_set(std::slice::from_ref(&jail));
     assert!(jailed_candidates.matches(&pins.root.as_ref().unwrap().file, &task.scope,
         super::protocol::ReferenceKind::Root, deadline).is_err(),
         "stripping a jail prefix must never report its own candidate root as non-holding");
