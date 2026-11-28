@@ -713,15 +713,19 @@ impl CandidateSet {
                 return Ok(MatchOutcome::Native(Vec::new()));
             }
         }
-        // Only fixed native objects can use ancestor-only exclusion.
-        // Direct candidate devices and every descendant mount still veto;
-        // directories and overlay/FUSE never enter this proof.
+        // An unlinked native directory requires complete ledger disjointness:
+        // candidate aliases and their covering/descendant mounts (even covered
+        // records) must exclude its device. A candidate descendant bind thus
+        // vetoes this proof even when its own device differs from the directory.
+        // Only fixed inodes may use the weaker ancestor-only exclusion. This
+        // does not qualify directory traversal/`..` authority; dircap still does.
         if matches!(kind, ReferenceKind::Fd | ReferenceKind::Map)
-            && (metadata.is_file() || (kind == ReferenceKind::Fd && metadata.file_type().is_fifo()))
+            && (metadata.is_file() || (kind == ReferenceKind::Fd
+                && (metadata.file_type().is_fifo() || metadata.is_dir())))
             && metadata.nlink() == 0
             && objects::native_filesystem_type(filesystem, identity.dev)
             && (!self.scope_ledger.borrow().contains(identity.dev)
-                || self.nontraversing_device_disjoint(identity.dev, deadline)?)
+                || (!metadata.is_dir() && self.nontraversing_device_disjoint(identity.dev, deadline)?))
         {
             if let Some(mount) = view.view.mounts().find(|mount| mount.id == identity.mount_id) {
                 let location = view.view.pin_mount_root(mount, deadline)?;
@@ -1151,7 +1155,7 @@ wait "$child"
             set.matches(object, &task, kind, deadline()).unwrap().require_native_negative().unwrap();
         }
         assert!(set.matches(&directory, &task, ReferenceKind::Fd, deadline()).is_err(),
-            "an unlinked directory is not a nontraversing object proof");
+            "an ancestor-ledger directory must not use the nontraversing object proof");
         let coverage = set.capture_mounts(&task, deadline()).unwrap();
         set.freeze_scope_devices(deadline()).unwrap();
         for (object, kind) in [(&file, ReferenceKind::Map), (&fifo, ReferenceKind::Fd)] {
@@ -1247,6 +1251,74 @@ read -r _ || :
         assert!(!covered.fixed_descriptor_disjoint(&fifo, deadline()).unwrap());
         assert!(covered.matches(&file, &task, ReferenceKind::Map, deadline()).is_err());
         assert!(covered.matches(&fifo, &task, ReferenceKind::Fd, deadline()).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires controlled guest root with CAP_SYS_ADMIN and native temp filesystem; serial"]
+    fn actual_unlinked_directory_requires_disjoint_graph_and_descendant_candidate_holds() {
+        use std::process::Command;
+        struct Unmount(PathBuf);
+        impl Drop for Unmount {
+            fn drop(&mut self) { let _ = Command::new("umount").arg("-l").arg(&self.0).status(); }
+        }
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        let outside = fixture.0.join("outside");
+        for path in [&candidate, &outside] { std::fs::create_dir(path).unwrap(); }
+        assert!(Command::new("mount").args(["-t", "tmpfs", "-o", "size=4m", "tmpfs"])
+            .arg(&outside).status().unwrap().success());
+        let _outside = Unmount(outside.clone());
+        let deleted = outside.join("deleted");
+        std::fs::create_dir(&deleted).unwrap();
+        let directory = File::open(&deleted).unwrap();
+        std::fs::remove_dir(&deleted).unwrap();
+        assert!(directory.metadata().unwrap().is_dir());
+        assert_eq!(directory.metadata().unwrap().nlink(), 0);
+        let device = directory.metadata().unwrap().dev();
+        let task = objects::pin_magic("/proc/self").unwrap();
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        assert!(!set.scope_ledger.borrow().contains(device));
+        assert!(set.enrolled_view.view.location(&directory, deadline()).is_err());
+        assert!(!set.fixed_descriptor_disjoint(&directory, deadline()).unwrap(),
+            "directory FD seals must not use the fixed-inode shortcut");
+        set.matches(&directory, &task, ReferenceKind::Fd, deadline()).unwrap()
+            .require_native_negative().unwrap();
+        assert_eq!(set.independent_native.borrow().len(), 1);
+        let coverage = set.capture_mounts(&task, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        set.recheck_matches(&directory, &task, ReferenceKind::Fd, Some(&coverage), deadline()).unwrap()
+            .require_native_negative().unwrap();
+        coverage.recheck(&set, deadline()).unwrap();
+        set.recheck(deadline()).unwrap();
+
+        // Device mismatch alone is unsafe for a directory: this real native
+        // bind makes the candidate reachable below a different-device parent.
+        // Conservatively veto even our deleted sibling on that parent device.
+        let bridge = outside.join("bridge");
+        std::fs::create_dir(&bridge).unwrap();
+        assert!(Command::new("mount").arg("--bind").arg(&candidate).arg(&bridge)
+            .status().unwrap().success());
+        let _bridge = Unmount(bridge.clone());
+        let parent = File::open(&outside).unwrap();
+        let member = File::open(bridge.join(".")).unwrap();
+        assert_ne!(parent.metadata().unwrap().dev(), member.metadata().unwrap().dev());
+        let held = fixture_set(std::slice::from_ref(&candidate));
+        assert!(held.scope_ledger.borrow().contains(device),
+            "candidate alias's actual covering native device must enter the ledger");
+        assert!(!held.fixed_descriptor_disjoint(&parent, deadline()).unwrap());
+        assert!(held.matches(&directory, &task, ReferenceKind::Fd, deadline()).is_err(),
+            "unlinked ancestor-device directory must HOLD, never use ancestor-only exclusion");
+        assert!(held.independent_native.borrow().is_empty());
+        let positive = held.capture_mounts(&task, deadline()).unwrap();
+        assert!(positive.references().iter().any(|reference|
+            reference.root_index == 0 && reference.effect == ReferenceEffect::InUse),
+            "actual descendant candidate mount must produce a positive HOLD");
+        held.freeze_scope_devices(deadline()).unwrap();
+        assert!(held.recheck_matches(&directory, &task, ReferenceKind::Fd,
+            Some(&positive), deadline()).is_err());
+        positive.recheck(&held, deadline()).unwrap();
+        held.recheck(deadline()).unwrap();
+        assert!(set.recheck(deadline()).is_err(), "mount generation change must veto the old proof");
     }
 
     #[test]
