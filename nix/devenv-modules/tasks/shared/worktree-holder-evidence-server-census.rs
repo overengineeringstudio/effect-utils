@@ -1057,7 +1057,8 @@ mod tests {
             calls += 1;
             Ok(false)
         }).unwrap_err();
-        assert_eq!(expired.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(expired.kind(), io::ErrorKind::Other);
+        assert_eq!(expired.to_string(), "process census deadline");
         assert_eq!(calls, 0, "an expired census cannot start a fresh admission window");
 
         let count = Cell::new(OBJECT_LIMIT - 5);
