@@ -970,7 +970,8 @@ fn missing_fd_case(case: MissingFdCase) {
                     .expect("leader-only exit cannot erase a retained sibling candidate FD");
                 scopes::qualify_object(held).unwrap();
                 let pin = linux::pin_task(process.tasks[sibling].identity.pid).unwrap();
-                let current = linux::inspect_process_fd(&pin, i32::try_from(*fd).unwrap()).unwrap();
+                let current = std::fs::File::from(
+                    linux::inspect_process_fd(&pin, i32::try_from(*fd).unwrap()).unwrap());
                 assert_eq!(objects::identity(&current).unwrap(), candidate,
                     "each authenticated live sibling still holds the actual candidate inode");
                 live.qualify_retained(deadline).unwrap();
@@ -1532,7 +1533,6 @@ impl MemoryFixture {
         assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
         assert_eq!(line, "EXECUTED\n");
     }
-
 
     fn exit_member(&mut self) {
         use std::io::{BufRead, Write};
