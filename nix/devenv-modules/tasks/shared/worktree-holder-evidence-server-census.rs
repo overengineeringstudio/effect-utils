@@ -83,6 +83,13 @@ impl<'a> ProcessSurvey<'a> {
         self.visited.insert(pid);
         if !self.failed.contains(&pid) { self.proven.insert(pid); }
     }
+    fn prove_departed(&mut self, pid: u32) {
+        self.failed.remove(&pid);
+        self.failures.retain(|failure| failure.pid != pid);
+        self.prove(pid);
+        eprintln!("worktree-holder-evidence: census-native-departure nonce={} producer={} pid={} proof=retained-process-pidfd",
+            self.nonce, super::PRODUCER, pid);
+    }
     fn incomplete(&self) -> bool {
         self.global_failure || !self.failed.is_empty() || self.discovered != Some(self.proven.len())
     }
@@ -211,6 +218,7 @@ pub struct Census<'a, 'nonce> {
     runtime: Option<Runtime>,
     processes: Vec<ObservedProcess>,
     witnesses: Vec<ProcessWitness>,
+    deferred_exits: Vec<DeferredExit>,
     memory_classes: std::rc::Rc<MemoryClasses>,
     seen: std::collections::BTreeSet<u32>,
     total_tasks: usize,
@@ -226,6 +234,36 @@ pub struct Census<'a, 'nonce> {
 struct ObservedProcess {
     scope: ProcessScope,
     references: Vec<Option<References>>,
+    witness_index: usize,
+}
+
+/// Only a typed lifecycle error can enroll this one generation for recovery.
+/// A later native process-pidfd exit, not a missing numeric PID, closes it.
+struct DeferredExit {
+    pid: u32,
+    witness_index: usize,
+    process_index: Option<usize>,
+    resolved: bool,
+}
+impl DeferredExit {
+    fn new(pid: u32, witness_index: usize, process_index: Option<usize>, error: &io::Error)
+        -> Option<Self> {
+        process_lifecycle_error(error).then_some(Self { pid, witness_index, process_index, resolved: false })
+    }
+
+    fn prove(&mut self, witness: &ProcessWitness, retained: impl FnOnce() -> io::Result<()>,
+        survey: &mut ProcessSurvey<'_>, deadline: Instant) -> io::Result<bool> {
+        deadline_check(deadline)?;
+        if self.resolved { return Ok(false); }
+        if witness.pid != self.pid { return Err(io::Error::other("deferred exit witness mismatch")); }
+        if !witness.terminated()? { return Ok(false); }
+        // Retained positive/opaque capabilities cannot be forgotten. Failed
+        // retained qualification stays sticky and is never retried as absence.
+        self.resolved = true;
+        retained()?;
+        survey.prove_departed(self.pid);
+        Ok(true)
+    }
 }
 // Only the source-authenticated bootstrap uses a local resource classification.
 // Its metadata FDs are created by this server; its real root/cwd/exe/stdio and
@@ -930,7 +968,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         }
         let object_count = std::rc::Rc::new(Cell::new(0));
         let mut census = Self { runtime: None, processes: Vec::new(), self_role, request,
-            witnesses: Vec::new(),
+            witnesses: Vec::new(), deferred_exits: Vec::new(),
             memory_classes: MemoryClasses::with_budget(std::rc::Rc::clone(&object_count), OBJECT_LIMIT),
             seen: Default::default(), total_tasks: 0, reference_count: 0,
             scope_frozen: false, aliases: AliasSeal {
@@ -962,6 +1000,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
     /// proc inode capabilities remain retained; numeric reuse is a new admission.
     fn reconcile_global(&mut self, candidates: &CandidateSet, store_client: Option<&Client>,
         deadline: Instant) -> io::Result<()> {
+        self.reconcile_departed(candidates, deadline)?;
         reconcile_additions(deadline, || {
             let pending = pending_processes(&self.witnesses, &self.survey.borrow().failed,
                 numbers("/proc", deadline)?, deadline)?;
@@ -981,6 +1020,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 let captured = witness.discover(deadline);
                 let exited = witness.terminated()?;
                 self.witnesses.push(witness);
+                let witness_index = self.witnesses.len() - 1;
                 let mut scope = match captured {
                     Ok(scope) => scope,
                     Err(error) if error.kind() == io::ErrorKind::NotFound && exited => {
@@ -988,6 +1028,9 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                         continue;
                     }
                     Err(error) => {
+                        if let Some(exit) = DeferredExit::new(pid, witness_index, None, &error) {
+                            self.deferred_exits.push(exit);
+                        }
                         self.survey.borrow_mut().fail(pid, None, "discover", &error,
                             NativeStatus::Unknown, NativeStatus::Unknown);
                         continue;
@@ -996,7 +1039,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 scope.use_memory_classes(std::rc::Rc::clone(&self.memory_classes))?;
                 self.total_tasks = self.total_tasks.checked_add(scope.tasks.len())
                     .ok_or_else(|| io::Error::other("task count overflow"))?;
-                let mut process = ObservedProcess { scope, references: Vec::new() };
+                let mut process = ObservedProcess { scope, references: Vec::new(), witness_index };
                 let captured = if self.total_tasks > TASK_LIMIT {
                     Err(io::Error::other("task census capacity"))
                 } else {
@@ -1007,6 +1050,9 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 match captured {
                     Ok(()) => self.survey.borrow_mut().prove(pid),
                     Err(error) => {
+                        if let Some(exit) = DeferredExit::new(pid, witness_index, Some(self.processes.len()), &error) {
+                            self.deferred_exits.push(exit);
+                        }
                         if candidates.retain_failed_task_view().is_err() { self.survey.borrow_mut().global_failure = true; }
                         let (cwd, maps) = diagnostic_cwd_maps(&process.scope, candidates, deadline, Some(&process.references));
                         self.survey.borrow_mut().fail(pid, Some(&process.scope), "resources", &error, cwd, maps);
@@ -1020,6 +1066,24 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             .map_err(|_| io::Error::other("process count overflow"))?;
         self.observation.task_count = u32::try_from(self.total_tasks)
             .map_err(|_| io::Error::other("task count overflow"))?;
+        Ok(())
+    }
+
+    fn reconcile_departed(&mut self, candidates: &CandidateSet, deadline: Instant) -> io::Result<()> {
+        for exit in &mut self.deferred_exits {
+            if exit.resolved { continue; }
+            let witness = &self.witnesses[exit.witness_index];
+            let process_index = exit.process_index;
+            let retained = || match process_index {
+                Some(index) => self.processes[index].recheck_retained(candidates, deadline),
+                None => Ok(()), // Discovery never collected resource capabilities.
+            };
+            if let Err(error) = exit.prove(witness, retained, &mut self.survey.borrow_mut(), deadline) {
+                // The original process failure remains authoritative. Never
+                // turn a failed retained proof into a global absence claim.
+                if !exit.resolved { return Err(error); }
+            }
+        }
         Ok(())
     }
 
@@ -1067,7 +1131,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             let mut survey = self.survey.borrow_mut();
             survey.global_failure = true; survey.phase = "global-opening";
         }
-        for process in &mut self.processes {
+        for (process_index, process) in self.processes.iter_mut().enumerate() {
             if Instant::now() >= deadline { self.survey.borrow_mut().phase = "deadline"; break; }
             if self.survey.borrow().failed.contains(&process.scope.identity.pid) { continue; }
             // Only typed births may reopen admission. Opaque/unsupported errors
@@ -1098,6 +1162,10 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             match closed {
                 Ok(()) => self.survey.borrow_mut().prove(process.scope.identity.pid),
                 Err(error) => {
+                    if let Some(exit) = DeferredExit::new(process.scope.identity.pid,
+                        process.witness_index, Some(process_index), &error) {
+                        self.deferred_exits.push(exit);
+                    }
                     let (cwd, maps) = diagnostic_cwd_maps(&process.scope, candidates, deadline, Some(&process.references));
                     self.survey.borrow_mut().fail(process.scope.identity.pid, Some(&process.scope),
                         "closure", &error, cwd, maps);
@@ -1236,7 +1304,7 @@ mod tests {
                     identity: Some(candidates.get(0).identity.clone()), complete: true,
                     status: Status::NoCurrentReference, references_complete: true,
                     references: Vec::new(), unknown_reasons: Vec::new() }] };
-            let mut observed = ObservedProcess { scope, references: Vec::new() };
+            let mut observed = ObservedProcess { scope, references: Vec::new(), witness_index: 0 };
             let mut runtime = None;
             let mut references = 0;
             let mut aliases = AliasSeal::default();
@@ -1626,6 +1694,55 @@ mod tests {
         assert_eq!(survey.discovered.unwrap() - survey.visited.len(), 1);
         assert!(survey.incomplete());
         assert!(!survey.truncated);
+    }
+
+    #[test]
+    fn deferred_departure_admits_only_typed_lifecycle_errors() {
+        for errno in [2, 3] {
+            assert!(DeferredExit::new(1, 0, None, &io::Error::from_raw_os_error(errno)).is_some());
+        }
+        for errno in [1, 4, 13, 95, 110] {
+            assert!(DeferredExit::new(1, 0, None, &io::Error::from_raw_os_error(errno)).is_none());
+        }
+        assert!(DeferredExit::new(1, 0, None, &io::Error::other("candidate positive")).is_none());
+        assert!(DeferredExit::new(1, 0, None, &io::Error::other("unsupported path-bearing kernel object")).is_none());
+    }
+
+    #[test]
+    #[ignore = "real-root Linux native process pidfds; owned children; serial"]
+    fn actual_deferred_lifecycle_failure_requires_its_native_exit_and_is_consumed_once() {
+        struct Owned(std::process::Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let mut first = Owned(std::process::Command::new("sleep").arg("30").spawn().unwrap());
+        let second = Owned(std::process::Command::new("sleep").arg("30").spawn().unwrap());
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let first_witness = ProcessWitness::capture(first.0.id(), deadline).unwrap().unwrap();
+        let second_witness = ProcessWitness::capture(second.0.id(), deadline).unwrap().unwrap();
+        let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+        survey.discovered = Some(3); // One independent failure and one unvisited process survive.
+        let missing = io::Error::from_raw_os_error(2);
+        survey.fail(first.0.id(), None, "discover", &missing, NativeStatus::Unknown, NativeStatus::Unknown);
+        survey.fail(second.0.id(), None, "resources", &io::Error::from_raw_os_error(13),
+            NativeStatus::Unknown, NativeStatus::Unknown);
+        let mut exit = DeferredExit::new(first.0.id(), 0, None, &missing).unwrap();
+        assert!(!exit.prove(&first_witness, || panic!("live process cannot discharge"), &mut survey, deadline).unwrap());
+        assert!(exit.prove(&second_witness, || panic!("wrong witness cannot discharge"), &mut survey, deadline).is_err());
+        assert_eq!(survey.failed.len(), 2);
+        first.0.kill().unwrap();
+        first.0.wait().unwrap();
+        assert!(exit.prove(&first_witness, || Ok(()), &mut survey, deadline).unwrap());
+        assert!(survey.proven.contains(&first.0.id()));
+        assert_eq!(survey.failed.len(), 1);
+        assert!(survey.failed.contains(&second.0.id()));
+        assert_eq!(survey.discovered.unwrap() - survey.visited.len(), 1);
+        assert!(survey.incomplete());
+        // An old exited generation cannot clear a later failure for that PID.
+        survey.fail(first.0.id(), None, "resources", &io::Error::from_raw_os_error(13),
+            NativeStatus::Unknown, NativeStatus::Unknown);
+        assert!(!exit.prove(&first_witness, || panic!("consumed exit cannot discharge"), &mut survey, deadline).unwrap());
+        assert_eq!(survey.failed.len(), 2);
     }
 
 }

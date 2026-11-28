@@ -528,6 +528,15 @@ recaptured; old pins, positive references and uncertainty remain retained.
 Reused generations or exhausted deadlines/budgets remain UNKNOWN. No
 whole-request ENOENT restart discards the evidence graph.
 
+A typed lifecycle failure may defer exactly its retained process generation to
+a later reconciliation. Only readiness of that generation's native process
+pidfd and successful qualification of every retained capability discharge the
+failure. The consumed departure cannot clear a later failure after numeric PID
+reuse; new live generations still require admission. Permission, unsupported,
+positive, resource-instability and deadline failures stay sticky. Positive root
+references and all retained pins remain intact; no missing-PID or dead-leader
+shortcut grants absence.
+
 The final response seal owns the complete retained process/resource/witness
 and runtime graph through emission, then recloses generation, resources,
 namespace/classes, mounts, candidates and global membership after serialization.
