@@ -154,14 +154,10 @@ struct MappingProof {
     outcomes: Rc<Vec<MatchOutcome>>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, holder_owned_kernel_tests))]
 thread_local! {
     static MAPPING_PROOF_WORK: std::cell::Cell<(usize, usize)> =
         const { std::cell::Cell::new((0, 0)) };
-}
-#[cfg(test)]
-pub(crate) fn mapping_proof_work(reset: bool) -> (usize, usize) {
-    MAPPING_PROOF_WORK.with(|work| if reset { work.replace((0, 0)) } else { work.get() })
 }
 
 fn bound(deadline: Instant) -> io::Result<()> {
@@ -467,10 +463,10 @@ impl CandidateSet {
         }
         let context = resources.mapping_context(task, deadline)?;
         let mut outcomes = Vec::with_capacity(snapshot.len());
-        #[cfg(test)]
+        #[cfg(any(test, holder_owned_kernel_tests))]
         MAPPING_PROOF_WORK.with(|work| { let (misses, pins) = work.get(); work.set((misses + 1, pins)); });
         for (_, held) in snapshot.iter() {
-            #[cfg(test)]
+            #[cfg(any(test, holder_owned_kernel_tests))]
             MAPPING_PROOF_WORK.with(|work| { let (misses, pins) = work.get(); work.set((misses, pins + 1)); });
             outcomes.push(if closing {
                 self.recheck_matches(&held.file, &task.scope, ReferenceKind::Map, coverage, deadline)?
@@ -639,10 +635,52 @@ impl CandidateSet {
         Ok(matched)
     }
 }
+// Built only for the owned-kernel qualification artifact, never the ordinary
+// mounted library linked by the product server.
+#[cfg(any(test, holder_owned_kernel_tests))]
+pub mod owned_kernel_test_support {
+    use super::*;
+
+    fn deadline() -> Instant { Instant::now() + std::time::Duration::from_secs(5) }
+
+    pub fn mapping_proof_work(reset: bool) -> (usize, usize) {
+        MAPPING_PROOF_WORK.with(|work| if reset { work.replace((0, 0)) } else { work.get() })
+    }
+
+    // Requires a native temporary filesystem, not overlay/FUSE. This is the
+    // existing real fixture construction, not a production enrollment override.
+    pub fn fixture_set(paths: &[PathBuf]) -> CandidateSet {
+        let task = objects::pin_magic("/proc/self").unwrap();
+        let mut roots = Vec::new();
+        let mut scopes = Vec::new();
+        let mut devices = BTreeSet::new();
+        for path in paths {
+            let root = pin_absolute(path).unwrap();
+            let identity = object_identity(&root).unwrap();
+            devices.insert(identity.dev);
+            scopes.push(Scope { enrollment_path: path.clone(),
+                enrollment: root.try_clone().unwrap(),
+                enrollment_identity: (objects::identity(&root).unwrap(), identity.mount_id),
+                location: mounts::native_location(&root, &task, deadline()).unwrap() });
+            roots.push(Candidate { path: path.clone(), root, identity });
+        }
+        let namespace_cache = super::super::namespace::NamespaceCache::new();
+        let enrolled_view = CandidateView::capture(&task, &scopes, &namespace_cache, deadline()).unwrap();
+        let scope_ledger = RefCell::new(ScopeLedger::new(devices.clone(), &enrolled_view));
+        CandidateSet { kind: Kind::Worktree, uid: roots[0].root.metadata().unwrap().uid(),
+            roots, scopes, devices, enrolled_view, namespace_cache, scope_ledger, witness: RefCell::new(None),
+            store_inventory: RefCell::new(None), native_view: RefCell::new(None),
+            retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()),
+            independent_native: RefCell::new(Vec::new()), mapping_proofs: RefCell::new(BTreeMap::new()),
+            mapping_proof_contexts: Cell::new(0) }
+    }
+}
+
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
+    use super::owned_kernel_test_support::{fixture_set, mapping_proof_work};
 
     #[test]
     fn membership_is_component_scoped_not_a_string_prefix() {
@@ -670,33 +708,6 @@ pub(crate) mod tests {
 
     fn deadline() -> Instant { Instant::now() + std::time::Duration::from_secs(5) }
 
-    // Native fixture boundary: the test runner must provide a native temporary
-    // filesystem, not overlay/FUSE. No production enrollment/proc override.
-    pub(crate) fn fixture_set(paths: &[PathBuf]) -> CandidateSet {
-        let task = objects::pin_magic("/proc/self").unwrap();
-        let mut roots = Vec::new();
-        let mut scopes = Vec::new();
-        let mut devices = BTreeSet::new();
-        for path in paths {
-            let root = pin_absolute(path).unwrap();
-            let identity = object_identity(&root).unwrap();
-            devices.insert(identity.dev);
-            scopes.push(Scope { enrollment_path: path.clone(),
-                enrollment: root.try_clone().unwrap(),
-                enrollment_identity: (objects::identity(&root).unwrap(), identity.mount_id),
-                location: mounts::native_location(&root, &task, deadline()).unwrap() });
-            roots.push(Candidate { path: path.clone(), root, identity });
-        }
-        let namespace_cache = super::super::namespace::NamespaceCache::new();
-        let enrolled_view = CandidateView::capture(&task, &scopes, &namespace_cache, deadline()).unwrap();
-        let scope_ledger = RefCell::new(ScopeLedger::new(devices.clone(), &enrolled_view));
-        CandidateSet { kind: Kind::Worktree, uid: roots[0].root.metadata().unwrap().uid(),
-            roots, scopes, devices, enrolled_view, namespace_cache, scope_ledger, witness: RefCell::new(None),
-            store_inventory: RefCell::new(None), native_view: RefCell::new(None),
-            retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()),
-            independent_native: RefCell::new(Vec::new()), mapping_proofs: RefCell::new(BTreeMap::new()),
-            mapping_proof_contexts: Cell::new(0) }
-    }
 
     #[test]
     #[ignore = "isolated host-root Linux, native temp filesystem, KCMP_VM/FS; HOLDER_MEMORY_FIXTURE; serial"]

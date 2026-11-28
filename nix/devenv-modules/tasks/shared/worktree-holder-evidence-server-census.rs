@@ -454,11 +454,12 @@ fn reference_kind(kind: ResourceKind) -> ReferenceKind {
 
 enum ProofCoverage<'a> {
     Collect(&'a mut std::collections::BTreeMap<u32, MountCoverage>),
-    Retained { process: &'a ProcessScope, references: &'a [Option<References>] },
+    Retained { references: &'a [Option<References>] },
 }
 struct CandidateNegativeProof<'a> {
     candidates: &'a CandidateSet,
     object_count: &'a Cell<usize>,
+    process: &'a ProcessScope,
     coverage: ProofCoverage<'a>,
     collecting: bool,
     deadline: Instant,
@@ -474,8 +475,8 @@ impl CandidateNegativeProof<'_> {
                 };
                 Ok(Some(coverage))
             }
-            ProofCoverage::Retained { process, references } => {
-                let index = process.task_index(task.identity.pid)?;
+            ProofCoverage::Retained { references } => {
+                let index = self.process.task_index(task.identity.pid)?;
                 Ok(references.get(index).and_then(Option::as_ref).and_then(|references| references.mounted.as_ref()))
             }
         }
@@ -510,6 +511,21 @@ impl NativeProof for CandidateNegativeProof<'_> {
         #[cfg(test)]
         NATIVE_PROOF_WORK.with(|work| { let (objects, batches, pins) = work.get();
             work.set((objects, batches + 1, pins + snapshot.len())); });
+        snapshot.qualify()?;
+        let index = self.process.task_index(task.identity.pid)?;
+        let departed = self.process.terminated()? || !self.process.task_present(index, self.deadline)?;
+        if departed {
+            // A retained process-closing witness may outlive its task. Only
+            // native-qualified departure selects this complete per-pin path;
+            // no live context, PID reopening, or cached negative is required.
+            for (_, held) in snapshot.iter() {
+                self.object(task, held, ResourceKind::Map, false)?;
+            }
+            if !self.process.task_departed(index, self.deadline)? {
+                return Err(io::Error::other("mapping witness departure did not remain qualified"));
+            }
+            return Ok(());
+        }
         let (candidates, collecting, deadline) = (self.candidates, self.collecting, self.deadline);
         let coverage = self.coverage(task)?;
         let outcomes = candidates.mapping_matches(references, snapshot, task, coverage, !collecting, deadline)?;
@@ -553,7 +569,7 @@ impl References {
             }
             Pins::Management(ManagementReferences { root, cwd, exe, descriptors, mappings })
         } else {
-            let mut prove_negative = CandidateNegativeProof { candidates, object_count,
+            let mut prove_negative = CandidateNegativeProof { candidates, object_count, process,
                 coverage: ProofCoverage::Collect(&mut closing_mounts), collecting: true, deadline };
             let Some(pins) = process.collect_resources(index, deadline, Some(&mut prove_negative))?
                 else { return Ok(None); };
@@ -648,8 +664,8 @@ impl References {
         let pid = process.identity.pid;
         let base = scope_path(&task.scope);
         let mapping_base = scope_path(&task.mapping_scope);
-        let mut prove_negative = CandidateNegativeProof { candidates, object_count,
-            coverage: ProofCoverage::Retained { process, references: all_resources }, collecting: false, deadline };
+        let mut prove_negative = CandidateNegativeProof { candidates, object_count, process,
+            coverage: ProofCoverage::Retained { references: all_resources }, collecting: false, deadline };
         for coverage in &self.closing_mounts { coverage.recheck(candidates, deadline)?; }
         match &self.pins {
             Pins::Ordinary(pins) => process.recheck_resources(index, pins, deadline, Some(&mut prove_negative))?,
@@ -855,8 +871,8 @@ impl ObservedProcess {
             match references.as_ref().map(|references| &references.pins) {
                 Some(Pins::Ordinary(pins)) => Some((index, pins)), _ => None,
             });
-        let mut prove = CandidateNegativeProof { candidates, object_count,
-            coverage: ProofCoverage::Retained { process: &self.scope, references: &self.references },
+        let mut prove = CandidateNegativeProof { candidates, object_count, process: &self.scope,
+            coverage: ProofCoverage::Retained { references: &self.references },
             collecting, deadline };
         self.scope.finish_resource_phase(ordinary, deadline, Some(&mut prove))
     }
@@ -1155,7 +1171,7 @@ mod tests {
         use std::io::{BufRead, Write};
         use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
         use std::rc::Rc;
-        use super::super::candidates::{mapping_proof_work, tests::fixture_set};
+        use super::super::candidates::owned_kernel_test_support::{mapping_proof_work, fixture_set};
         struct Owned {
             child: Child, input: Option<ChildStdin>,
             output: std::io::BufReader<ChildStdout>, root: std::path::PathBuf,
@@ -1206,7 +1222,8 @@ mod tests {
             let candidates = fixture_set(std::slice::from_ref(&candidate));
             let request = protocol::Request { version: 2, nonce: "00000000000000000000000000000000".into(),
                 kind: protocol::Kind::Worktree, paths: vec![candidate.clone()], store: None };
-            let mut observation = protocol::Observation { complete: true, process_count: 1, task_count: tasks,
+            let mut observation = protocol::Observation { complete: true, process_count: 1,
+                task_count: u32::try_from(tasks).unwrap(),
                 receipt: Vec::new(), roots: vec![RootEvidence { path: candidate,
                     identity: Some(candidates.get(0).identity.clone()), complete: true,
                     status: Status::NoCurrentReference, references_complete: true,
@@ -1259,6 +1276,31 @@ mod tests {
                     assert_eq!(pins.mapping_generation(), 1);
                 }
             }
+            // Exercise the retained process-closing witness boundary after
+            // native pidfd-qualified group departure, without live proc reads.
+            owner.input.take();
+            assert!(owner.child.wait().unwrap().success());
+            assert!(observed.scope.terminated().unwrap());
+            native_proof_work(true);
+            mapping_proof_work(true);
+            let index = observed.references.iter().position(Option::is_some).unwrap();
+            assert!(observed.scope.task_departed(index, deadline).unwrap());
+            let references = observed.references[index].as_ref().unwrap();
+            let Pins::Ordinary(pins) = &references.pins else { unreachable!() };
+            let mut proof = CandidateNegativeProof { candidates: &candidates, object_count: &count,
+                process: &observed.scope,
+                coverage: ProofCoverage::Retained { references: &observed.references },
+                collecting: true, deadline };
+            let result = proof.mappings(&observed.scope.tasks[index], pins, &pins.mappings);
+            if positive {
+                assert!(result.unwrap_err().to_string().contains("lacks native negative proof"));
+            } else { result.unwrap(); }
+            let (objects, batches, logical_maps) = native_proof_work(false);
+            assert_eq!(batches, 1);
+            assert_eq!(logical_maps, initial_maps);
+            assert!(objects > 0 && objects <= initial_maps);
+            if !positive { assert_eq!(objects, initial_maps); }
+            assert_eq!(mapping_proof_work(false), (0, 0), "departed witnesses never require a live context cache");
         }
     }
 

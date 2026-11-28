@@ -120,17 +120,16 @@ let
         externs=(
           --extern holder_evidence_protocol=${protocol}/lib/libholder_evidence_protocol.rlib
           --extern worktree_holder_proc=${kernel}/lib/libworktree_holder_proc.rlib
-          --extern holder_evidence_mounted=${mounted}/lib/libholder_evidence_mounted.rlib
           -L dependency=${protocol}/lib
           -L dependency=${kernel}/lib
           -L dependency=${mounted}/lib
           ${lib.optionalString withClients "--cfg holder_evidence_clients"}
         )
         HOLDER_EVIDENCE_DAEMON_PAIR_FIXTURE=${daemonPairFixture} \
-          rustc --edition=2024 -D warnings "''${externs[@]}" --test worktree-holder-evidence-server.rs -o server-tests
+          rustc --edition=2024 -D warnings "''${externs[@]}" --extern holder_evidence_mounted=${mounted}/lib/libholder_evidence_mounted_owned_kernel.rlib --test worktree-holder-evidence-server.rs -o server-tests
         ./server-tests
         mkdir -p "$out/bin" "$out/share/holder-evidence-server/src"
-        rustc --edition=2024 -D warnings -O -C panic=abort "''${externs[@]}" \
+        rustc --edition=2024 -D warnings -O -C panic=abort "''${externs[@]}" --extern holder_evidence_mounted=${mounted}/lib/libholder_evidence_mounted.rlib \
           worktree-holder-evidence-server.rs -o "$out/bin/worktree-holder-evidence"
         cp worktree-holder-evidence*.rs "$out/share/holder-evidence-server/src/"
       '';
