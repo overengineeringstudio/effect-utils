@@ -236,7 +236,9 @@ impl NamespaceSnapshot {
     pub fn id(&self) -> u64 { self.id }
 
     pub fn covered_mount(&self, id: u64, deadline: Instant) -> io::Result<bool> {
-        covered_mount(&self.records, id, deadline)
+        covered_mount(&self.records, id, deadline).map_err(|error|
+            namespace_incomplete(self.id, format_args!(
+                "topology mount={id} deadline_elapsed={} error={error}", Instant::now() >= deadline)))
     }
 
     pub fn same_namespace(&self, namespace: &File) -> io::Result<bool> {
@@ -302,8 +304,11 @@ impl CachedNamespace {
     pub(super) fn snapshot(&self) -> &NamespaceSnapshot { &self.snapshot }
 
     pub(super) fn recheck(&self, deadline: Instant) -> io::Result<()> {
-        bound(deadline)?;
-        let owner = self.epoch.upgrade().ok_or_else(incomplete)?;
+        if Instant::now() >= deadline {
+            return Err(namespace_incomplete(self.snapshot.id(), "cached-closure-deadline"));
+        }
+        let owner = self.epoch.upgrade()
+            .ok_or_else(|| namespace_incomplete(self.snapshot.id(), "request-owner-gone"))?;
         let epoch = owner.get();
         if self.validated.get() != epoch {
             self.snapshot.recheck(deadline)?;
@@ -324,7 +329,9 @@ impl NamespaceCache {
         bound(deadline)?;
         let identity = objects::identity(&namespace)?;
         if let Some(snapshot) = self.snapshots.borrow().get(&identity) {
-            if !snapshot.snapshot.same_namespace(&namespace)? { return Err(incomplete()); }
+            if !snapshot.snapshot.same_namespace(&namespace)? {
+                return Err(namespace_incomplete(snapshot.snapshot.id(), "cache-identity"));
+            }
             return Ok(Rc::clone(snapshot));
         }
         let snapshot = NamespaceSnapshot::capture(namespace, deadline)?;
@@ -335,8 +342,12 @@ impl NamespaceCache {
     }
 
     pub fn recheck_all(&self, deadline: Instant) -> io::Result<()> {
-        bound(deadline)?;
-        self.epoch.set(self.epoch.get().checked_add(1).ok_or_else(incomplete)?);
+        if Instant::now() >= deadline {
+            return Err(io::Error::other(
+                "incomplete kernel mount namespace snapshot scope=all invariant=closure-deadline"));
+        }
+        self.epoch.set(self.epoch.get().checked_add(1).ok_or_else(||
+            io::Error::other("incomplete kernel mount namespace snapshot scope=all invariant=epoch-overflow"))?);
         // Compare every record and the independently counted full namespace,
         // once per namespace per closure, even if its original task departed.
         for snapshot in self.snapshots.borrow().values() { snapshot.recheck(deadline)?; }
