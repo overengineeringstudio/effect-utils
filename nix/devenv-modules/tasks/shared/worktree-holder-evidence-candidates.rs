@@ -62,6 +62,12 @@ impl std::ops::Deref for NativeMatches {
     }
 }
 
+impl<'a> IntoIterator for &'a NativeMatches {
+    type Item = &'a MatchedReference;
+    type IntoIter = std::slice::Iter<'a, MatchedReference>;
+    fn into_iter(self) -> Self::IntoIter { self.iter() }
+}
+
 pub enum MatchOutcome {
     Native(NativeMatches),
     NeedsProxy,
