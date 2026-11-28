@@ -25,6 +25,12 @@ static const size_t stack_size = 65536;
 static void *candidate_mapping;
 static int thread_ready[2];
 static int split_filesystem;
+enum { MANY_MEMBERS = 32 };
+static int member_controls[MANY_MEMBERS][2];
+static int member_indices[MANY_MEMBERS];
+static const char *program_path;
+static const char *candidate_path;
+extern char **environ;
 
 static void fail(const char *what) { perror(what); exit(1); }
 
@@ -60,7 +66,7 @@ static int child_ready(void *unused) {
     if (syscall(SYS_prctl, PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
         syscall(SYS_exit, 2);
     if ((pid_t)syscall(SYS_getppid) != owner) syscall(SYS_exit, 3);
-    syscall(SYS_alarm, 35);
+    alarm(35);
     char line[96];
     int length = snprintf(line, sizeof(line), "READY %ld %ld\n",
         (long)owner, (long)syscall(SYS_getpid));
@@ -76,13 +82,102 @@ static int thread_wait(void *split) {
     if (split != NULL && syscall(SYS_unshare, CLONE_FS) != 0) ready = 'E';
     if (syscall(SYS_write, thread_ready[1], &ready, 1) != 1)
         syscall(SYS_exit_group, 11);
-    for (;;) syscall(SYS_pause);
+    for (;;) syscall(SYS_ppoll, NULL, 0, NULL, NULL, 8);
     return 0;
+}
+
+static int many_member(void *argument) {
+    int selected = *(int *)argument;
+    if (syscall(SYS_prctl, PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0)
+        syscall(SYS_exit, 12);
+    if ((pid_t)syscall(SYS_getppid) != owner) syscall(SYS_exit, 13);
+    alarm(35);
+    for (int index = 0; index < MANY_MEMBERS; ++index) {
+        syscall(SYS_close, member_controls[index][1]);
+        if (index != selected) syscall(SYS_close, member_controls[index][0]);
+    }
+    if (syscall(SYS_dup3, member_controls[selected][0], STDIN_FILENO, 0) != STDIN_FILENO)
+        syscall(SYS_exit, 14);
+    syscall(SYS_close, member_controls[selected][0]);
+    syscall(SYS_close, thread_ready[0]);
+    if (syscall(SYS_write, thread_ready[1], "R", 1) != 1) syscall(SYS_exit, 15);
+    syscall(SYS_close, thread_ready[1]);
+    char command;
+    long result;
+    do { result = syscall(SYS_read, STDIN_FILENO, &command, 1); }
+    while (result < 0 && errno == EINTR);
+    if (result == 0) syscall(SYS_exit, 0);
+    if (result == 1 && command == 'e') {
+        char *arguments[] = { (char *)program_path, "foreign-exec", (char *)candidate_path, NULL };
+        syscall(SYS_execve, program_path, arguments, environ);
+    }
+    syscall(SYS_exit, 16);
+    return 16;
+}
+
+static int many_members(void) {
+    pid_t members[MANY_MEMBERS];
+    void *stacks[MANY_MEMBERS];
+    if (pipe2(thread_ready, O_CLOEXEC)) fail("member ready pipe");
+    for (int index = 0; index < MANY_MEMBERS; ++index) {
+        if (pipe2(member_controls[index], O_CLOEXEC)) fail("member control pipe");
+        member_indices[index] = index;
+    }
+    for (int index = 0; index < MANY_MEMBERS; ++index) {
+        stacks[index] = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+        if (stacks[index] == MAP_FAILED) fail("member stack");
+        members[index] = clone(many_member, (char *)stacks[index] + stack_size,
+            CLONE_VM | SIGCHLD, &member_indices[index]);
+        if (members[index] < 0) fail("member clone");
+    }
+    if (close(thread_ready[1])) fail("close member readiness writer");
+    for (int index = 0; index < MANY_MEMBERS; ++index) {
+        char ready;
+        ssize_t result;
+        do { result = read(thread_ready[0], &ready, 1); } while (result < 0 && errno == EINTR);
+        if (result != 1 || ready != 'R') fail("member readiness");
+        if (close(member_controls[index][0])) fail("close member control reader");
+    }
+    if (close(thread_ready[0])) fail("close member readiness reader");
+    printf("READY %ld %ld\nMEMBERS", (long)owner, (long)members[0]);
+    for (int index = 0; index < MANY_MEMBERS; ++index) printf(" %ld", (long)members[index]);
+    if (printf("\n") < 0 || fflush(stdout)) fail("members ready");
+    int success = 1;
+    for (;;) {
+        char command;
+        ssize_t result;
+        do { result = read(STDIN_FILENO, &command, 1); } while (result < 0 && errno == EINTR);
+        if (result == 0) break;
+        if (result != 1 || command != 'e' ||
+            write(member_controls[MANY_MEMBERS - 1][1], "e", 1) != 1) {
+            success = 0;
+            break;
+        }
+    }
+    for (int index = 0; index < MANY_MEMBERS; ++index) {
+        if (close(member_controls[index][1])) success = 0;
+    }
+    for (int index = 0; index < MANY_MEMBERS; ++index) {
+        int status;
+        pid_t waited;
+        do { waited = waitpid(members[index], &status, 0); } while (waited < 0 && errno == EINTR);
+        if (waited != members[index] || !WIFEXITED(status) || WEXITSTATUS(status) != 0) success = 0;
+        if (munmap(stacks[index], stack_size)) success = 0;
+    }
+    return success ? 0 : 17;
 }
 
 int main(int argc, char **argv) {
     if (argc != 3) return 64;
     alarm(40);
+    program_path = argv[0];
+    candidate_path = argv[2];
+    if (!strcmp(argv[1], "foreign-exec")) {
+        map_candidate(argv[2]);
+        if (write(STDOUT_FILENO, "EXECUTED\n", 9) != 9) return 18;
+        return mapping_commands();
+    }
     if (!strcmp(argv[1], "exec-child")) {
         owner = getppid();
         map_candidate(argv[2]);
@@ -90,6 +185,7 @@ int main(int argc, char **argv) {
     }
     owner = getpid();
     map_candidate(argv[2]);
+    if (!strcmp(argv[1], "many-clone")) return many_members();
     split_filesystem = !strcmp(argv[1], "split-fs-threads");
     if (!strcmp(argv[1], "threads") || !strcmp(argv[1], "large-threads") || split_filesystem) {
         if (pipe2(thread_ready, O_CLOEXEC)) fail("thread ready pipe");

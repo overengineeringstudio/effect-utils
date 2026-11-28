@@ -1405,6 +1405,7 @@ struct MemoryFixture {
     root: std::path::PathBuf,
     parent: u32,
     member: u32,
+    members: Vec<u32>,
     generations: Vec<process::Process>,
     pidfds: Vec<std::os::fd::OwnedFd>,
 }
@@ -1428,7 +1429,7 @@ impl MemoryFixture {
         // Install ownership before any protocol assertions can unwind. Closing
         // stdin releases clone/vfork children; their owner waits/reaps them.
         let mut fixture = Self { child, input, output: std::io::BufReader::new(output),
-            root, parent: 0, member: 0, generations: Vec::new(), pidfds: Vec::new() };
+            root, parent: 0, member: 0, members: Vec::new(), generations: Vec::new(), pidfds: Vec::new() };
         let mut line = String::new();
         assert_ne!(fixture.output.read_line(&mut line).unwrap(), 0);
         let fields = line.split_whitespace().collect::<Vec<_>>();
@@ -1438,7 +1439,18 @@ impl MemoryFixture {
         fixture.member = fields[2].parse().unwrap();
         assert_eq!(fixture.parent, fixture.child.id());
         assert_ne!(fixture.parent, fixture.member);
-        for pid in [fixture.parent, fixture.member] {
+        let mut pinned = vec![fixture.parent, fixture.member];
+        if mode == "many-clone" {
+            line.clear();
+            assert_ne!(fixture.output.read_line(&mut line).unwrap(), 0);
+            let mut fields = line.split_whitespace();
+            assert_eq!(fields.next(), Some("MEMBERS"));
+            fixture.members = fields.map(|pid| pid.parse::<u32>().unwrap()).collect();
+            assert_eq!(fixture.members.len(), 32);
+            assert_eq!(fixture.members[0], fixture.member);
+            pinned = std::iter::once(fixture.parent).chain(fixture.members.iter().copied()).collect();
+        }
+        for pid in pinned {
             let generation = process::process(pid).unwrap();
             let pidfd = if matches!(mode, "threads" | "large-threads" | "split-fs-threads") && pid == fixture.member {
                 linux::pin_task(pid).unwrap()
@@ -1471,6 +1483,16 @@ impl MemoryFixture {
         let mut line = String::new();
         assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
         assert_eq!(line, "REMAPPED\n");
+    }
+
+    fn exec_foreign_member(&mut self) {
+        use std::io::{BufRead, Write};
+        assert_eq!(self.members.len(), 32);
+        self.input.as_mut().unwrap().write_all(b"e").unwrap();
+        self.input.as_mut().unwrap().flush().unwrap();
+        let mut line = String::new();
+        assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
+        assert_eq!(line, "EXECUTED\n");
     }
 
     fn finish(mut self) {
@@ -1521,7 +1543,7 @@ fn memory_class_case(mode: &str, shared: bool) {
     let mut processes = vec![parent];
     if !matches!(mode, "threads" | "large-threads" | "split-fs-threads") {
         let mut member = scopes::ProcessScope::discover(fixture.member, deadline).unwrap();
-        member.use_memory_classes(classes).unwrap();
+        member.use_memory_classes(Rc::clone(&classes)).unwrap();
         processes.push(member);
     } else {
         let expected = if mode == "large-threads" { 129 } else { 9 };
@@ -1589,6 +1611,7 @@ fn memory_class_case(mode: &str, shared: bool) {
             .filter(|(owner, _, _)| std::ptr::eq(*owner, process))
             .map(|(_, index, captured)| (*index, captured)), deadline, None).unwrap();
     }
+    classes.recheck(deadline).unwrap();
     if mode == "large-threads" {
         let count = references.len();
         let (members, comparisons) = scopes::memory_class_work(false);
@@ -1701,4 +1724,75 @@ fn actual_split_filesystem_contexts_keep_every_shared_mapping_candidate() {
     memory_class_case("clone-shared-fs", true);
     memory_class_case("clone-split-fs", true);
     memory_class_case("split-fs-threads", true);
+}
+
+#[test]
+#[ignore = "isolated host-root Linux: KCMP_VM/KCMP_FILES, pidfs, pidfd_getfd, map_files and owned cross-TGID clone/exec; 60s/512M/2048 tasks/NOFILE 524288; serial"]
+fn actual_cross_process_memory_class_closure_is_linear_and_foreign_exec_holds() {
+    use std::{os::unix::fs::MetadataExt, rc::Rc, time::{Duration, Instant}};
+    let mut fixture = MemoryFixture::start("many-clone");
+    fixture.seal();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let classes = scopes::MemoryClasses::new();
+    let mut processes = Vec::new();
+    for pid in std::iter::once(fixture.parent).chain(fixture.members.iter().copied()) {
+        let mut process = scopes::ProcessScope::discover(pid, deadline).unwrap();
+        assert_eq!(process.tasks.len(), 1, "each actual CLONE_VM member owns a distinct TGID");
+        process.use_memory_classes(Rc::clone(&classes)).unwrap();
+        processes.push(process);
+    }
+    let count = processes.len();
+    assert_eq!(count, 33);
+    let phases = processes.iter().map(|process| process.resource_phase(deadline).unwrap())
+        .collect::<Vec<_>>();
+    let references = processes.iter().map(|process|
+        process.collect_resources(0, deadline, None).unwrap().unwrap()).collect::<Vec<_>>();
+    let candidate = std::fs::metadata(fixture.root.join("candidate")).unwrap();
+    let candidate = (candidate.dev(), candidate.ino());
+    let candidate_veto = |_: &scopes::TaskScope, held: &scopes::Held,
+        kind: scopes::ResourceKind, _: bool| -> std::io::Result<()> {
+        scopes::qualify_object(held)?;
+        if matches!(kind, scopes::ResourceKind::Map) && held.identity == candidate {
+            return Err(std::io::Error::other("owned candidate mapping HOLD"));
+        }
+        Ok(())
+    };
+    for (process, captured) in processes.iter().zip(&references) {
+        assert!(Rc::ptr_eq(&references[0].mappings, &captured.mappings));
+        let held = captured.mappings.iter().find(|(_, held)| held.identity == candidate)
+            .expect("every distinct process retains the candidate-positive shared mapping");
+        assert_eq!(candidate_veto(&process.tasks[0], &held.1, scopes::ResourceKind::Map, false)
+            .unwrap_err().to_string(), "owned candidate mapping HOLD");
+        process.finish_resource_phase(std::iter::once((0, captured)), deadline, None).unwrap();
+    }
+    drop(phases);
+    scopes::memory_class_work(true);
+    for process in &processes { process.recheck(deadline).unwrap(); }
+    let (members, comparisons) = scopes::memory_class_work(true);
+    assert!(members > 0 && comparisons > 0);
+    assert!(members <= 4 * count && comparisons <= count,
+        "local closures must visit only owned aliases: scopes={count}, members={members}, kcmp={comparisons}");
+    classes.recheck(deadline).unwrap();
+    let (members, comparisons) = scopes::memory_class_work(false);
+    assert!(members > 0 && comparisons > 0);
+    assert!(members <= 4 * count && comparisons <= count,
+        "one transaction-wide closure must be linear: scopes={count}, members={members}, kcmp={comparisons}");
+    fixture.exec_foreign_member();
+    processes[0].recheck(deadline).unwrap();
+    assert!(processes.last().unwrap().recheck(deadline).is_err(),
+        "the execing foreign process cannot discharge its old shared-mm membership");
+    assert!(classes.recheck(deadline).is_err(),
+        "global closure must reject a retained foreign alias that execed out of the class");
+    for (process, captured) in processes.iter().zip(&references) {
+        let held = captured.mappings.iter().find(|(_, held)| held.identity == candidate)
+            .expect("foreign exec cannot erase any previously retained candidate-positive");
+        assert_eq!(candidate_veto(&process.tasks[0], &held.1, scopes::ResourceKind::Map, false)
+            .unwrap_err().to_string(), "owned candidate mapping HOLD");
+        captured.qualify_retained(deadline).unwrap();
+    }
+    fixture.seal();
+    drop(references);
+    drop(processes);
+    drop(classes);
+    fixture.finish();
 }

@@ -454,6 +454,16 @@ impl MemoryClasses {
             members: Cell::new(0), comparison_available: Cell::new(true),
             budget: Rc::new(MappingBudget { count, limit }) })
     }
+
+    /// Close every retained member once at a complete transaction boundary.
+    /// ProcessScope closes only its own aliases; callers sharing this registry
+    /// must also perform this seal after all process/resource closures.
+    /// There is no epoch exemption: every call repeats the native proofs.
+    pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
+        deadline_check(deadline)?;
+        for class in self.classes.borrow().iter() { class.recheck(deadline)?; }
+        deadline_check(deadline)
+    }
 }
 
 struct MappingBudget {
@@ -911,6 +921,8 @@ fn proven_task_departure(leader: &Process, pidfd: &OwnedFd, scope: &File,
 
 impl ProcessScope {
     /// Attach the transaction-owned registry before any resource collection.
+    /// A shared-registry owner must additionally call MemoryClasses::recheck
+    /// at the complete transaction boundary, including post-emission closure.
     pub fn use_memory_classes(&mut self, classes: Rc<MemoryClasses>) -> io::Result<()> {
         if self.resource_epoch.get() != 0 || !self.task_memory_class.borrow().is_empty() {
             return Err(io::Error::other("memory registry changed after collection"));
@@ -989,10 +1001,12 @@ impl ProcessScope {
         Ok(alias)
     }
 
-    fn recheck_memory_classes(&self, deadline: Instant) -> io::Result<()> {
-        let mut seen = BTreeSet::new();
-        for class in self.task_memory_class.borrow().iter().flatten() {
-            if seen.insert(Rc::as_ptr(&class.class) as usize) { class.class.recheck(deadline)?; }
+    fn recheck_memory_aliases(&self, deadline: Instant) -> io::Result<()> {
+        // Each retained slot is one logical member, not one distinct class.
+        // Cross-TGID classes must not make every process close all foreign
+        // members again; their complete closure belongs to MemoryClasses.
+        for alias in self.task_memory_class.borrow().iter().flatten() {
+            alias.recheck(deadline)?;
         }
         Ok(())
     }
@@ -1374,7 +1388,7 @@ impl ProcessScope {
     pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
         self.recheck_task_scopes(deadline)?;
         self.recheck_file_classes(deadline)?;
-        self.recheck_memory_classes(deadline)?;
+        self.recheck_memory_aliases(deadline)?;
         self.recheck_leader(deadline).map(|_| ())
     }
 

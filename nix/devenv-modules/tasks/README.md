@@ -164,14 +164,19 @@ store-inode membership wins before this exclusion. Detached/unlisted tmpfs
 objects, detached directories and tmpfs mounted inside a candidate stay
 protective; matching only the candidate root's device is insufficient.
 
-A separate listed-native-mount proof may qualify an unlinked regular FD or
-mapping only through its actual pinned mount root. Both objects must meet the
-existing native-filesystem allowlist, device/filesystem/mount identity must
-match, the complete conservative scope ledger must be disjoint, and retained
-namespace/mount coordinates must close again. Later ledger expansion vetoes an
-earlier negative. This is not a generic deleted-file, FIFO, device-inequality or
-detached-mount exemption; exact store positives and overlay/FUSE protection
-still precede it. The EROFS block-device requirement remains unchanged.
+A separate listed-native-mount proof may qualify an unlinked regular FD,
+regular mapping or FIFO FD only through its actual pinned native mount root.
+Device/filesystem/mount identity and the existing filesystem allowlist still
+apply. Normally the complete conservative scope ledger must be disjoint.
+A fixed, nontraversing regular inode or FIFO may instead use an object-specific
+ancestor-only proof: its device differs from every actual candidate root, and
+every enrolled and retained native graph excludes that device at or below every
+candidate alias, including covered kernel mount records. Final closure repeats
+the appropriate ledger or alias-graph proof; later descendant mounts veto an
+earlier negative. The conservative dircap/shmem ledger is never relaxed, and
+unlinked directories remain protective. Exact store positives, same-filesystem
+candidate protection, overlay/FUSE protection and the EROFS block-device
+requirement remain unchanged; this is not a generic deleted-object exemption.
 
 Text mount roots share the native `NamespaceRoot` type. Valid nsfs namespace
 object names are not pathnames and cannot produce backing coordinates; actual
@@ -332,6 +337,17 @@ Root/cwd/executable/FD proofs and task-specific candidate/backing context remain
 independent: shared address space does not imply shared filesystem context.
 Real clone/vfork, fork/exec controls and multi-thread candidate mappings exercise
 native class sharing, unique physical charges and every task's positive effect.
+Complete-process closure checks only that process's own logical memory aliases,
+including their selected/representative native generation and sharing proofs.
+It does not rescan every foreign member of a globally shared class. Callers
+sharing a `MemoryClasses` registry must also close the complete registry at each
+transaction boundary. Census does so after global selection/resource seals,
+then transfers the same retained registry into the emission seal, which repeats
+the complete native closure unconditionally. No epoch or earlier success waives
+this final proof. A real 33-process shared-VM regression bounds local and global
+member work independently and requires foreign exec to veto both foreign-local
+and global closure while preserving every retained candidate-positive pin.
+
 
 Expensive mapping membership vectors may be reused only within one proof phase
 after additionally proving `KCMP_FS`, all UID fields, retained namespace/root/

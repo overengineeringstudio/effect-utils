@@ -139,11 +139,18 @@ pub struct CandidateSet {
     native_view: RefCell<Option<Rc<CandidateView>>>,
     retained_views: RefCell<Vec<Rc<CandidateView>>>,
     failed_coverages: RefCell<Vec<MountCoverage>>,
-    // Listed native superblocks own their bytes; keep the actual root and
-    // namespace independently from a deleted regular object's missing spelling.
-    independent_native: RefCell<Vec<(Rc<CandidateView>, u64, mounts::NativeLocation)>>,
+    // Actual native mount roots remain pinned independently of missing names.
+    independent_native: RefCell<Vec<IndependentNative>>,
     mapping_proofs: RefCell<BTreeMap<usize, Vec<MappingProof>>>,
     mapping_proof_contexts: Cell<usize>,
+}
+
+enum NativeExclusionScope { DisjointLedger, AncestorOnly }
+struct IndependentNative {
+    view: Rc<CandidateView>,
+    mount_id: u64,
+    location: mounts::NativeLocation,
+    scope: NativeExclusionScope,
 }
 
 struct MappingProof {
@@ -304,11 +311,16 @@ impl CandidateSet {
         // reopen a departed task's proc entries.
         for view in self.retained_views.borrow().iter() { view.recheck_retained(deadline)?; }
         for coverage in self.failed_coverages.borrow().iter() { coverage.recheck_retained(self, deadline)?; }
-        for (view, mount_id, location) in self.independent_native.borrow().iter() {
+        for proof in self.independent_native.borrow().iter() {
+            let IndependentNative { view, mount_id, location, scope } = proof;
             bound(deadline)?;
             view.recheck_retained(deadline)?;
             let current = view.view.location(location.object(), deadline)?;
-            if self.scope_ledger.borrow().contains(location.device)
+            let disjoint = match scope {
+                NativeExclusionScope::DisjointLedger => !self.scope_ledger.borrow().contains(location.device),
+                NativeExclusionScope::AncestorOnly => self.nontraversing_device_disjoint(location.device, deadline)?,
+            };
+            if !disjoint
                 || objects::mount_id(location.object())? != *mount_id
                 || current.device != location.device
                 || !objects::native_filesystem_type(current.filesystem, current.device)
@@ -555,6 +567,53 @@ impl CandidateSet {
         Ok(PreparedMatch::Native(NativeMatch { metadata, identity, effect, filesystem }))
     }
 
+    /// Fixed native inodes cannot follow `..` or look up a child across a mount;
+    /// FIFOs cannot transport SCM_RIGHTS. Covering ancestors remain in the dircap
+    /// ledger, but only actual candidate devices and descendant mounts can own
+    /// these objects. Covered records remain vetoes. Final closure repeats this
+    /// proof against every retained graph, including subsequently captured ones.
+    fn nontraversing_device_disjoint(&self, device: u64, deadline: Instant) -> io::Result<bool> {
+        if self.devices.contains(&device) { return Ok(false); }
+        let check = |view: &CandidateView| -> io::Result<bool> {
+            let mut aliases = BTreeSet::new();
+            for mount in view.view.mounts() {
+                bound(deadline)?;
+                for scope in &self.scopes {
+                    bound(deadline)?;
+                    if mounts::device_pair(scope.location.device) != (mount.device_major, mount.device_minor) {
+                        continue;
+                    }
+                    let root = mount.root.path()?;
+                    let alias = if let Ok(relative) = scope.location.path.strip_prefix(root) {
+                        if relative.as_os_str().is_empty() { mount.point.clone() }
+                        else { mount.point.join(relative) }
+                    } else if root.starts_with(&scope.location.path) {
+                        mount.point.clone()
+                    } else { continue };
+                    if !mounts::canonical(&alias) { return Err(io::Error::other("noncanonical fixed-object candidate alias")); }
+                    aliases.insert(alias);
+                    if aliases.len() > protocol::MAX_REFERENCES {
+                        return Err(io::Error::other("fixed-object candidate alias capacity"));
+                    }
+                }
+            }
+            for mount in view.view.mounts() {
+                bound(deadline)?;
+                if mounts::device_pair(device) != (mount.device_major, mount.device_minor) { continue; }
+                for alias in &aliases {
+                    bound(deadline)?;
+                    if mount.point.starts_with(alias) { return Ok(false); }
+                }
+            }
+            Ok(true)
+        };
+        if !check(&self.enrolled_view)? { return Ok(false); }
+        for view in self.retained_views.borrow().iter() {
+            if !check(view)? { return Ok(false); }
+        }
+        Ok(true)
+    }
+
     fn match_in_view(&self, file: &File, kind: ReferenceKind, native: NativeMatch,
         view: &Rc<CandidateView>, deadline: Instant) -> io::Result<MatchOutcome>
     {
@@ -573,15 +632,15 @@ impl CandidateSet {
                 return Ok(MatchOutcome::Native(Vec::new()));
             }
         }
-        // An actually pinned, already-qualified native superblock owns these
-        // bytes. Overlay/FUSE and unsupported EROFS modes never reach this proof;
-        // device inequality or a mountinfo name alone is insufficient.
-        // The ledger includes every retained candidate alias and covering mount;
-        // if any later task expands it onto this device, final closure vetoes.
+        // Only fixed native objects can use ancestor-only exclusion.
+        // Direct candidate devices and every descendant mount still veto;
+        // directories and overlay/FUSE never enter this proof.
         if matches!(kind, ReferenceKind::Fd | ReferenceKind::Map)
-            && metadata.is_file() && metadata.nlink() == 0
+            && (metadata.is_file() || (kind == ReferenceKind::Fd && metadata.file_type().is_fifo()))
+            && metadata.nlink() == 0
             && objects::native_filesystem_type(filesystem, identity.dev)
-            && !self.scope_ledger.borrow().contains(identity.dev)
+            && (!self.scope_ledger.borrow().contains(identity.dev)
+                || self.nontraversing_device_disjoint(identity.dev, deadline)?)
         {
             if let Some(mount) = view.view.mounts().find(|mount| mount.id == identity.mount_id) {
                 let location = view.view.pin_mount_root(mount, deadline)?;
@@ -590,10 +649,13 @@ impl CandidateSet {
                     || file.metadata()?.nlink() != 0
                 { return Err(io::Error::other("independent native object changed")); }
                 let mut retained = self.independent_native.borrow_mut();
-                if !retained.iter().any(|(previous, id, _)|
-                    previous.view.namespace_id() == view.view.namespace_id() && *id == mount.id)
+                if !retained.iter().any(|proof|
+                    proof.view.view.namespace_id() == view.view.namespace_id() && proof.mount_id == mount.id)
                 {
-                    retained.push((Rc::clone(view), mount.id, location));
+                    let scope = if self.scope_ledger.borrow().contains(identity.dev) {
+                        NativeExclusionScope::AncestorOnly
+                    } else { NativeExclusionScope::DisjointLedger };
+                    retained.push(IndependentNative { view: Rc::clone(view), mount_id: mount.id, location, scope });
                 }
                 bound(deadline)?;
                 return Ok(MatchOutcome::Native(Vec::new()));
@@ -796,6 +858,76 @@ mod tests {
             }
             drop(phases);
         }
+    }
+
+    #[test]
+    #[ignore = "requires controlled guest root with CAP_SYS_ADMIN and native temp filesystem"]
+    fn actual_ancestor_only_unlinked_files_and_fifos_require_no_descendant_mounts() {
+        use std::process::Command;
+        struct Unmount(PathBuf);
+        impl Drop for Unmount {
+            fn drop(&mut self) { let _ = Command::new("umount").arg("-l").arg(&self.0).status(); }
+        }
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        let outside = fixture.0.join("outside");
+        std::fs::create_dir(&candidate).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        assert!(Command::new("mount").args(["-t", "tmpfs", "-o", "size=4m", "tmpfs"])
+            .arg(&candidate).status().unwrap().success());
+        let _candidate = Unmount(candidate.clone());
+        let path = outside.join("payload");
+        std::fs::write(&path, b"ancestor-owned bytes").unwrap();
+        let file = File::open(&path).unwrap();
+        let fifo_path = outside.join("fifo");
+        assert!(Command::new("mkfifo").arg(&fifo_path).status().unwrap().success());
+        let fifo = std::fs::OpenOptions::new().read(true).write(true).open(&fifo_path).unwrap();
+        let deleted_dir = outside.join("directory");
+        std::fs::create_dir(&deleted_dir).unwrap();
+        let directory = File::open(&deleted_dir).unwrap();
+        let task = objects::pin_magic("/proc/self").unwrap();
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        let device = file.metadata().unwrap().dev();
+        assert!(set.scope_ledger.borrow().contains(device), "actual covering ancestor must be in ledger");
+        assert!(!set.devices.contains(&device));
+        assert!(set.nontraversing_device_disjoint(device, deadline()).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(&fifo_path).unwrap();
+        std::fs::remove_dir(&deleted_dir).unwrap();
+        for (object, kind) in [(&file, ReferenceKind::Fd), (&file, ReferenceKind::Map), (&fifo, ReferenceKind::Fd)] {
+            assert_eq!(object.metadata().unwrap().nlink(), 0);
+            assert!(set.enrolled_view.view.location(object, deadline()).is_err());
+            set.matches(object, &task, kind, deadline()).unwrap().require_native_negative().unwrap();
+        }
+        assert!(set.matches(&directory, &task, ReferenceKind::Fd, deadline()).is_err(),
+            "an unlinked directory is not a nontraversing object proof");
+        let coverage = set.capture_mounts(&task, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        for (object, kind) in [(&file, ReferenceKind::Map), (&fifo, ReferenceKind::Fd)] {
+            set.recheck_matches(object, &task, kind, Some(&coverage), deadline()).unwrap()
+                .require_native_negative().unwrap();
+        }
+        set.recheck(deadline()).unwrap();
+
+        let bridge = candidate.join("bridge");
+        std::fs::create_dir(&bridge).unwrap();
+        assert!(Command::new("mount").arg("--bind").arg(&outside).arg(&bridge).status().unwrap().success());
+        let _bridge = Unmount(bridge.clone());
+        let descendant = fixture_set(std::slice::from_ref(&candidate));
+        assert!(!descendant.nontraversing_device_disjoint(device, deadline()).unwrap());
+        assert!(descendant.matches(&file, &task, ReferenceKind::Map, deadline()).is_err());
+        assert!(descendant.matches(&fifo, &task, ReferenceKind::Fd, deadline()).is_err());
+        assert!(set.recheck(deadline()).is_err(), "a later graph bridge must veto the earlier proof");
+
+        // Cover, rather than remove, the actual ancestor-filesystem bridge.
+        // Its hidden kernel record must still forbid fixed-object exclusion.
+        assert!(Command::new("mount").args(["-t", "tmpfs", "-o", "size=4m", "tmpfs"])
+            .arg(&bridge).status().unwrap().success());
+        let _cover = Unmount(bridge);
+        let covered = fixture_set(std::slice::from_ref(&candidate));
+        assert!(!covered.nontraversing_device_disjoint(device, deadline()).unwrap());
+        assert!(covered.matches(&file, &task, ReferenceKind::Map, deadline()).is_err());
+        assert!(covered.matches(&fifo, &task, ReferenceKind::Fd, deadline()).is_err());
     }
 
     #[test]

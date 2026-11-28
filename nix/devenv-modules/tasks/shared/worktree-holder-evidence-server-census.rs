@@ -260,6 +260,7 @@ pub struct AliasSeal {
     retained_witnesses: Vec<ProcessWitness>,
     retained_runtime: Option<Runtime>,
     retained_object_count: std::rc::Rc<Cell<usize>>,
+    retained_memory_classes: Option<std::rc::Rc<MemoryClasses>>,
 }
 struct LeaderFdAlias {
     leader: Process,
@@ -366,6 +367,7 @@ impl AliasSeal {
             }
             if !covered { return Err(io::Error::other("new process after final census seal")); }
         }
+        if let Some(classes) = &self.retained_memory_classes { classes.recheck(deadline)?; }
         deadline_check(deadline)
     }
 }
@@ -1106,6 +1108,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             self.self_role.recheck(deadline)?;
             if let (Some(store), Some(client)) = (&self.request.store, store_client) { client.recheck(store)?; }
             self.aliases.recheck(deadline)?;
+            self.memory_classes.recheck(deadline)?;
             deadline_check(deadline)
         })();
         if closing.is_err() {
@@ -1158,6 +1161,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         self.aliases.retained_witnesses = self.witnesses;
         self.aliases.retained_runtime = self.runtime;
         self.aliases.retained_object_count = self.object_count;
+        self.aliases.retained_memory_classes = Some(self.memory_classes);
         (self.observation, self.aliases)
     }
 }
