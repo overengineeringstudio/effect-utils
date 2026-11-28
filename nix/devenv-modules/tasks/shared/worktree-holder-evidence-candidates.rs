@@ -138,6 +138,9 @@ pub struct CandidateSet {
     native_view: RefCell<Option<Rc<CandidateView>>>,
     retained_views: RefCell<Vec<Rc<CandidateView>>>,
     failed_coverages: RefCell<Vec<MountCoverage>>,
+    // Mounted tmpfs is distinct from the kernel-internal shmem witness. Keep
+    // its actual root and owning namespace, not a deleted object's spelling.
+    independent_tmpfs: RefCell<Vec<(Rc<CandidateView>, u64, mounts::NativeLocation)>>,
 }
 
 fn bound(deadline: Instant) -> io::Result<()> {
@@ -252,7 +255,8 @@ impl CandidateSet {
         let scope_ledger = RefCell::new(ScopeLedger::new(devices.clone(), &enrolled_view));
         Ok(Self { kind: request.kind, uid, roots, scopes, devices, enrolled_view, namespace_cache, scope_ledger,
             witness: RefCell::new(None), store_inventory: RefCell::new(None), native_view: RefCell::new(None),
-            retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()) })
+            retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()),
+            independent_tmpfs: RefCell::new(Vec::new()) })
     }
 
     /// End an interrupted task's cache ownership; its graph stays retained.
@@ -282,6 +286,17 @@ impl CandidateSet {
         // reopen a departed task's proc entries.
         for view in self.retained_views.borrow().iter() { view.recheck_retained(deadline)?; }
         for coverage in self.failed_coverages.borrow().iter() { coverage.recheck_retained(self, deadline)?; }
+        for (view, mount_id, location) in self.independent_tmpfs.borrow().iter() {
+            bound(deadline)?;
+            view.recheck_retained(deadline)?;
+            let current = view.view.location(location.object(), deadline)?;
+            if self.scope_ledger.borrow().contains(location.device)
+                || objects::mount_id(location.object())? != *mount_id
+                || current.device != location.device || current.filesystem != shmem::TMPFS
+                || current.filesystem != location.filesystem || current.path != location.path
+            { return Err(io::Error::other("independent tmpfs backing changed")); }
+            view.recheck_retained(deadline)?;
+        }
         let self_task = objects::pin_magic("/proc/self")?;
         for (root, scope) in self.roots.iter().zip(&self.scopes) {
             bound(deadline)?;
@@ -450,7 +465,7 @@ impl CandidateSet {
     }
 
     fn match_in_view(&self, file: &File, kind: ReferenceKind, native: NativeMatch,
-        view: &CandidateView, deadline: Instant) -> io::Result<MatchOutcome>
+        view: &Rc<CandidateView>, deadline: Instant) -> io::Result<MatchOutcome>
     {
         bound(deadline)?;
         let NativeMatch { metadata, identity, effect, filesystem } = native;
@@ -463,6 +478,31 @@ impl CandidateSet {
             if witness.as_ref().ok_or_else(|| io::Error::other("missing internal shmem witness"))?
                 .same_mount(&identity)?
             {
+                bound(deadline)?;
+                return Ok(MatchOutcome::Native(Vec::new()));
+            }
+        }
+        // Only actual mounted tmpfs has this additional proof: its native
+        // superblock owns these bytes, with no overlay/FUSE backing origin to
+        // infer from a name. Device inequality alone never reaches this branch.
+        // The ledger includes every retained candidate alias and covering mount;
+        // if any later task expands it onto this device, final closure vetoes.
+        if matches!(kind, ReferenceKind::Fd | ReferenceKind::Map)
+            && metadata.is_file() && metadata.nlink() == 0 && filesystem == shmem::TMPFS
+            && !self.scope_ledger.borrow().contains(identity.dev)
+        {
+            if let Some(mount) = view.view.mounts().find(|mount| mount.id == identity.mount_id) {
+                let location = view.view.pin_mount_root(mount, deadline)?;
+                if location.device != identity.dev || location.filesystem != filesystem
+                    || !same_identity(&object_identity(file)?, &identity)
+                    || file.metadata()?.nlink() != 0
+                { return Err(io::Error::other("independent tmpfs object changed")); }
+                let mut retained = self.independent_tmpfs.borrow_mut();
+                if !retained.iter().any(|(previous, id, _)|
+                    previous.view.namespace_id() == view.view.namespace_id() && *id == mount.id)
+                {
+                    retained.push((Rc::clone(view), mount.id, location));
+                }
                 bound(deadline)?;
                 return Ok(MatchOutcome::Native(Vec::new()));
             }
@@ -557,7 +597,100 @@ mod tests {
         CandidateSet { kind: Kind::Worktree, uid: roots[0].root.metadata().unwrap().uid(),
             roots, scopes, devices, enrolled_view, namespace_cache, scope_ledger, witness: RefCell::new(None),
             store_inventory: RefCell::new(None), native_view: RefCell::new(None),
-            retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()) }
+            retained_views: RefCell::new(Vec::new()), failed_coverages: RefCell::new(Vec::new()),
+            independent_tmpfs: RefCell::new(Vec::new()) }
+    }
+
+    #[test]
+    #[ignore = "requires controlled guest root with CAP_SYS_ADMIN and native temp filesystem"]
+    fn actual_unlinked_mounted_tmpfs_requires_retained_disjoint_backing() {
+        use std::process::Command;
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        let outside = fixture.0.join("outside");
+        std::fs::create_dir(&candidate).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        assert!(Command::new("mount").args(["-t", "tmpfs", "-o", "size=4m", "tmpfs"])
+            .arg(&outside).status().unwrap().success());
+        struct Unmount(PathBuf);
+        impl Drop for Unmount {
+            fn drop(&mut self) {
+                let _ = Command::new("umount").arg("-l").arg(&self.0).status();
+            }
+        }
+        let _mounted = Unmount(outside.clone());
+        let path = outside.join("payload");
+        std::fs::write(&path, b"independent native bytes").unwrap();
+        let file = File::open(&path).unwrap();
+        let same_candidate = fixture_set(std::slice::from_ref(&outside));
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        let task = objects::pin_magic("/proc/self").unwrap();
+        assert_eq!(linux::filesystem_type(&file).unwrap(), shmem::TMPFS);
+        assert!(!set.scope_ledger.borrow().contains(file.metadata().unwrap().dev()));
+        let MatchOutcome::Native(positive) = same_candidate.matches(&file, &task,
+            ReferenceKind::Fd, deadline()).unwrap() else { panic!("native candidate lost") };
+        assert_eq!(positive.len(), 1);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().nlink(), 0);
+        assert!(set.enrolled_view.view.location(&file, deadline()).is_err(),
+            "actual deleted object must not have a reopenable coordinate");
+        for kind in [ReferenceKind::Fd, ReferenceKind::Map] {
+            set.matches(&file, &task, kind, deadline()).unwrap().require_native_negative().unwrap();
+            assert!(same_candidate.matches(&file, &task, kind, deadline()).is_err(),
+                "unlinked candidate bytes MUST HOLD, never native absence");
+        }
+        assert_eq!(set.independent_tmpfs.borrow().len(), 1, "one retained mount proof");
+        assert!(same_candidate.independent_tmpfs.borrow().is_empty());
+        let coverage = set.capture_mounts(&task, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        for kind in [ReferenceKind::Fd, ReferenceKind::Map] {
+            set.recheck_matches(&file, &task, kind, Some(&coverage), deadline()).unwrap()
+                .require_native_negative().unwrap();
+        }
+        coverage.recheck(&set, deadline()).unwrap();
+        set.recheck(deadline()).unwrap();
+        assert!(set.scope_ledger.borrow_mut().register(&same_candidate.enrolled_view).is_err(),
+            "closure cannot enlarge the frozen physical scope");
+        // During collection, a later actual scope contribution is retained and
+        // invalidates the earlier negative instead of being dropped.
+        let expanding = fixture_set(std::slice::from_ref(&candidate));
+        expanding.matches(&file, &task, ReferenceKind::Fd, deadline()).unwrap()
+            .require_native_negative().unwrap();
+        let added = Rc::new(CandidateView::capture(&task, &same_candidate.scopes,
+            &expanding.namespace_cache, deadline()).unwrap());
+        expanding.scope_ledger.borrow_mut().register(&added).unwrap();
+        expanding.retained_views.borrow_mut().push(added);
+        expanding.scope_ledger.borrow_mut().retain().unwrap();
+        assert!(expanding.recheck(deadline()).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires controlled full-root namespace VM and native temp filesystem"]
+    fn actual_unlinked_candidate_fifo_remains_unknown_and_protective() {
+        let fixture = Fixture::new();
+        let root = fixture.0.join("candidate");
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("fifo");
+        assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+        let file = std::fs::OpenOptions::new().read(true).write(true).open(&path).unwrap();
+        let set = fixture_set(std::slice::from_ref(&root));
+        let task = objects::pin_magic("/proc/self").unwrap();
+        assert!(file.metadata().unwrap().file_type().is_fifo());
+        let MatchOutcome::Native(positive) = set.matches(&file, &task, ReferenceKind::Fd,
+            deadline()).unwrap() else { panic!("native FIFO candidate lost") };
+        assert_eq!(positive.len(), 1);
+        assert_eq!(positive[0].effect, ReferenceEffect::InUse);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().nlink(), 0);
+        assert!(set.matches(&file, &task, ReferenceKind::Fd, deadline()).is_err(),
+            "unlinked candidate FIFO MUST HOLD, not become pipefs or native absence");
+        let coverage = set.capture_mounts(&task, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        assert!(set.recheck_matches(&file, &task, ReferenceKind::Fd, Some(&coverage),
+            deadline()).is_err());
+        assert!(set.independent_tmpfs.borrow().is_empty());
+        coverage.recheck(&set, deadline()).unwrap();
+        set.recheck(deadline()).unwrap();
     }
 
     #[test]

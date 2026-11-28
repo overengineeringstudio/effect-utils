@@ -113,7 +113,7 @@ impl Runtime {
         let graph = mounts::parse(&snapshot).map_err(unknown)?;
         let root_id = objects::mount_id(&root)?;
         let root_mount = graph.get(&root_id).ok_or_else(|| unknown("runtime root mount absent"))?;
-        if root_mount.point != Path::new("/") || root_mount.root != Path::new("/") || root_mount.kind != "overlay" { return Err(unknown("actual overlay root mismatch")); }
+        if root_mount.point != Path::new("/") || root_mount.root.path()? != Path::new("/") || root_mount.kind != "overlay" { return Err(unknown("actual overlay root mismatch")); }
         let docker = objects::pin_magic("/var/lib/docker/overlay2")?;
         if !objects::native_filesystem(&docker)? || docker.metadata()?.uid() != 0 || docker.metadata()?.mode() & 0o022 != 0 { return Err(unknown("unsafe Docker backing root")); }
         let overlay = options(&root_mount.super_options)?;
@@ -301,15 +301,15 @@ fn qualify_pseudo(mount: &mounts::Mount, object: &File, container: &str, graph: 
         _ => ("tmpfs",0x01021994),
     };
     if mount.kind != kind || linux::filesystem_type(object)? != magic || !mount.optional.is_empty() { return Err(unknown("unsupported pseudo mount provenance")); }
-    if point == "/sys/fs/cgroup" && mount.root != Path::new(&format!("/system.slice/docker-{container}.scope")) { return Err(unknown("foreign cgroup mount root")); }
+    if point == "/sys/fs/cgroup" && mount.root.path()? != Path::new(&format!("/system.slice/docker-{container}.scope")) { return Err(unknown("foreign cgroup mount root")); }
     if ["/proc/interrupts","/proc/kcore","/proc/keys","/proc/timer_list"].contains(&point) {
         let null = rooted(root,Path::new("/dev/null"))?;
-        if objects::identity(object)? != objects::identity(&null)? || mount.root != Path::new("/null") { return Err(unknown("masked proc device differs from private dev/null")); }
+        if objects::identity(object)? != objects::identity(&null)? || mount.root.path()? != Path::new("/null") { return Err(unknown("masked proc device differs from private dev/null")); }
     } else if point.starts_with("/proc/") && kind == "proc" {
         let proc_mount = graph.values().find(|m| m.point == Path::new("/proc")).ok_or_else(|| unknown("missing proc parent"))?;
         if (mount.device_major,mount.device_minor) != (proc_mount.device_major,proc_mount.device_minor)
-            || mount.root != Path::new(point.strip_prefix("/proc").ok_or_else(|| unknown("bad proc point"))?) { return Err(unknown("proc submount origin differs")); }
-    } else if point != "/sys/fs/cgroup" && mount.root != Path::new("/") { return Err(unknown("unexpected pseudo mount root")); }
+            || mount.root.path()? != Path::new(point.strip_prefix("/proc").ok_or_else(|| unknown("bad proc point"))?) { return Err(unknown("proc submount origin differs")); }
+    } else if point != "/sys/fs/cgroup" && mount.root.path()? != Path::new("/") { return Err(unknown("unexpected pseudo mount root")); }
     if point.starts_with("/sys") || (point.starts_with("/proc/") && !["/proc/interrupts","/proc/kcore","/proc/keys","/proc/timer_list"].contains(&point)) {
         if !options(&mount.options)?.contains_key("ro") { return Err(unknown("unmasked writable kernel interface")); }
     }

@@ -26,7 +26,7 @@ impl NamespaceRoot {
     }
 }
 
-fn mount_root(bytes: &[u8], filesystem: u64, kind: &str) -> io::Result<NamespaceRoot> {
+pub(super) fn mount_root(bytes: &[u8], filesystem: u64, kind: &str) -> io::Result<NamespaceRoot> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::path::Path::new(std::ffi::OsStr::from_bytes(bytes));
     if mounts::canonical(path) { return Ok(NamespaceRoot::Path(path.to_owned())); }

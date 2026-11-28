@@ -164,6 +164,20 @@ store-inode membership wins before this exclusion. Detached/unlisted tmpfs
 objects, detached directories and tmpfs mounted inside a candidate stay
 protective; matching only the candidate root's device is insufficient.
 
+A separate mounted-tmpfs proof may qualify an unlinked regular FD or mapping
+only through its actual listed, pinned native mount root: device, filesystem
+and mount identity must match, the complete conservative scope ledger must be
+disjoint, and retained namespace/mount coordinates must close again. Later
+ledger expansion vetoes an earlier negative. This is not a generic deleted-file,
+FIFO, device-inequality or detached-mount exemption; exact store positives and
+overlay/FUSE protection still precede it.
+
+Text mount roots share the native `NamespaceRoot` type. Valid nsfs namespace
+object names are not pathnames and cannot produce backing coordinates; actual
+native filesystem/object identity remains required separately. Ordinary relative
+roots, including overlay roots, remain errors. Runtime path-specific checks
+require `NamespaceRoot::path()` rather than treating an nsfs object name as `/`.
+
 The real `internal_memfd_bind_is_einval_and_preserves_frozen_scope` fixture
 asserts exact bind-mount errno EINVAL, rather than skipping an impossible
 construction. Linux 6.18.62 `fs/namespace.c:2984-3018` rejects an unmounted
