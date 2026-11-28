@@ -288,6 +288,9 @@ static int reparent_fixture(void) {
     do { result = read(ready[0], &representative, sizeof(representative)); }
     while (result < 0 && errno == EINTR);
     if (result != (ssize_t)sizeof(representative)) fail("reparent readiness");
+    char closed;
+    do { result = read(ready[0], &closed, 1); } while (result < 0 && errno == EINTR);
+    if (result != 0) fail("owned readiness descriptor closure");
     close(ready[0]);
     printf("READY %ld %ld\n", (long)parent, (long)representative);
     if (fflush(stdout)) fail("reparent ready");
