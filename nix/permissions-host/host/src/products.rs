@@ -154,6 +154,21 @@ fn execute(executable: &Path, request: &str, output_limit: usize, timeout: Durat
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fixture_executable(name: &str) -> PathBuf {
+        std::env::split_paths(&std::env::var_os("PATH").expect("Fixture PATH is required"))
+            .map(|directory| directory.join(name))
+            .find(|path| path.metadata().is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0))
+            .unwrap_or_else(|| panic!("Required fixture executable is absent from PATH: {name}"))
+            .canonicalize().expect("Fixture executable must resolve")
+    }
+    #[test] fn production_bounds_are_fixed() {
+        assert_eq!(REQUEST_LIMIT, 16_384);
+        assert_eq!(OUTPUT_LIMIT, 32 * 1024 * 1024);
+        assert_eq!(TIMEOUT, Duration::from_secs(115));
+    }
+    #[test] fn production_stdout_limit_is_enforced() {
+        assert_eq!(execute(&fixture_executable("yes"), "", OUTPUT_LIMIT, TIMEOUT, &|| false).unwrap_err().code, "output-limit-exceeded");
+    }
     #[test] fn undeclared_operations_and_disabled_grants_fail_closed() {
         let mut registry = Registry::new();
         let input = |product: &str, operation: &str| Input { product_id: product.into(), operation_id: operation.into(), request: "private request".into() };
@@ -169,23 +184,23 @@ mod tests {
     }
     #[test] fn exact_utf8_round_trip_and_request_bound() {
         let request = " {\"text\":\"é\\n\"}\n\0";
-        let output = execute(Path::new("/bin/cat"), request, OUTPUT_LIMIT, Duration::from_secs(2), &|| false).unwrap();
+        let output = execute(&fixture_executable("cat"), request, OUTPUT_LIMIT, Duration::from_secs(2), &|| false).unwrap();
         assert_eq!(output.response, request);
         assert_eq!(output.exit_code, 0);
-        assert_eq!(execute(Path::new("/bin/cat"), &"x".repeat(REQUEST_LIMIT + 1), OUTPUT_LIMIT, TIMEOUT, &|| false).unwrap_err().code, "invalid-request");
-        assert_eq!(execute(Path::new("/bin/cat"), &"x".repeat(REQUEST_LIMIT), OUTPUT_LIMIT, Duration::from_secs(2), &|| false).unwrap().response.len(), REQUEST_LIMIT);
+        assert_eq!(execute(&fixture_executable("cat"), &"x".repeat(REQUEST_LIMIT + 1), OUTPUT_LIMIT, TIMEOUT, &|| false).unwrap_err().code, "invalid-request");
+        assert_eq!(execute(&fixture_executable("cat"), &"x".repeat(REQUEST_LIMIT), OUTPUT_LIMIT, Duration::from_secs(2), &|| false).unwrap().response.len(), REQUEST_LIMIT);
     }
     #[test] fn stdout_limit_and_deadline_are_enforced() {
-        assert_eq!(execute(Path::new("/bin/cat"), "12345", 4, Duration::from_secs(2), &|| false).unwrap_err().code, "output-limit-exceeded");
-        assert_eq!(execute(Path::new("/bin/cat"), "", OUTPUT_LIMIT, Duration::ZERO, &|| false).unwrap_err().code, "deadline-exceeded");
-        assert_eq!(execute(Path::new("/usr/bin/yes"), "", usize::MAX, Duration::from_millis(1), &|| false).unwrap_err().code, "deadline-exceeded");
+        assert_eq!(execute(&fixture_executable("cat"), "12345", 4, Duration::from_secs(2), &|| false).unwrap_err().code, "output-limit-exceeded");
+        assert_eq!(execute(&fixture_executable("cat"), "", OUTPUT_LIMIT, Duration::ZERO, &|| false).unwrap_err().code, "deadline-exceeded");
+        assert_eq!(execute(&fixture_executable("yes"), "", usize::MAX, Duration::from_millis(1), &|| false).unwrap_err().code, "deadline-exceeded");
     }
     #[test] fn cancellation_stops_active_child() {
         let polls = std::cell::Cell::new(0);
-        assert_eq!(execute(Path::new("/usr/bin/yes"), "", OUTPUT_LIMIT, TIMEOUT, &|| { polls.set(polls.get() + 1); polls.get() > 2 }).unwrap_err().code, "cancelled");
+        assert_eq!(execute(&fixture_executable("yes"), "", OUTPUT_LIMIT, TIMEOUT, &|| { polls.set(polls.get() + 1); polls.get() > 2 }).unwrap_err().code, "cancelled");
     }
     #[test] fn process_guard_kills_group_and_reaps_child() {
-        let child = Command::new("/usr/bin/yes").process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let child = Command::new(fixture_executable("yes")).process_group(0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let pid = child.id() as libc::pid_t;
         drop(Process(child));
         // SAFETY: signal zero observes group existence and waitpid probes only
@@ -195,7 +210,7 @@ mod tests {
         assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ECHILD));
     }
     #[test] fn normal_nonzero_exits_preserve_stdout() {
-        let output = execute(Path::new("/usr/bin/false"), "", OUTPUT_LIMIT, Duration::from_secs(2), &|| false).unwrap();
+        let output = execute(&fixture_executable("false"), "", OUTPUT_LIMIT, Duration::from_secs(2), &|| false).unwrap();
         assert_eq!(output.response, "");
         assert_eq!(output.exit_code, 1);
         struct Fixture(PathBuf);
@@ -203,7 +218,8 @@ mod tests {
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let fixture = Fixture(std::env::temp_dir().join(format!("product-exit-fixture-{}-{nonce}", std::process::id())));
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&fixture.0).unwrap();
-        file.write_all(b"#!/bin/sh\nprintf '{\"ok\":false}\\n'\nexit 2\n").unwrap();
+        let shell = fixture_executable("sh");
+        writeln!(file, "#!{}\nprintf '{{\"ok\":false}}\\n'\nexit 2", shell.display()).unwrap();
         file.set_permissions(std::fs::Permissions::from_mode(0o700)).unwrap();
         drop(file);
         let output = execute(&fixture.0, "", OUTPUT_LIMIT, Duration::from_secs(2), &|| false).unwrap();
