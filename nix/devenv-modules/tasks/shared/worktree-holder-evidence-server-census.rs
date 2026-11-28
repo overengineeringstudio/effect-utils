@@ -494,6 +494,10 @@ fn native_proof_work(reset: bool) -> (usize, usize, usize) {
     NATIVE_PROOF_WORK.with(|work| if reset { work.replace((0, 0, 0)) } else { work.get() })
 }
 impl NativeProof for CandidateNegativeProof<'_> {
+    fn fixed_descriptor_disjoint(&mut self, held: &Held) -> io::Result<bool> {
+        self.candidates.fixed_descriptor_disjoint(&held.file, self.deadline)
+    }
+
     fn object(&mut self, task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool)
         -> io::Result<()> {
         #[cfg(test)]

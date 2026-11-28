@@ -49,6 +49,11 @@ pub trait NativeProof {
     fn object(&mut self, task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool)
         -> io::Result<()>;
 
+    /// Only fixed native objects excluded by the current candidate device graph
+    /// may avoid reopening a live FD slot. The slot's inode identity and both
+    /// membership observations still close; unsupported proof keeps full seals.
+    fn fixed_descriptor_disjoint(&mut self, _held: &Held) -> io::Result<bool> { Ok(false) }
+
     /// A physical snapshot is cumulatively reserved before retention and
     /// physically qualified once before classification. The default still
     /// requires per-pin native proof; overrides may share that proof vector.
@@ -883,6 +888,14 @@ impl Held {
         }
         Ok(())
     }
+
+    fn recheck_fixed_descriptor(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let current = fs::metadata(path)?;
+        if (current.dev(), current.ino()) != self.identity || current.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "process descriptor identity changed"));
+        }
+        Ok(())
+    }
 }
 /// Exact non-path object classes do not grant access to a candidate payload.
 /// io_uring, fanotify and unrecognized anonymous objects remain unqualified.
@@ -1290,7 +1303,7 @@ impl ProcessScope {
         self.recheck_task_scopes(deadline)?;
         for (index, references) in resources.clone() {
             if !self.task_present(index, deadline)? || !seen.remove(&self.task_file_class[index]) { continue; }
-            match check_descriptors(&references.table.latest(), &self.tasks[index], deadline) {
+            match check_descriptors(&references.table.latest(), &self.tasks[index], deadline, &mut proof) {
                 Ok(()) => (),
                 Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
                     self.close_missing_descriptors(index, references, deadline, &mut proof)
@@ -1647,7 +1660,7 @@ impl ProcessScope {
                         self.recheck_file_class(class, deadline)?;
                         let Some(index) = self.live_file_representative(class, deadline)?
                             else { return Ok(()); };
-                        check_descriptors(&table.latest(), &self.tasks[index], deadline)?;
+                        check_descriptors(&table.latest(), &self.tasks[index], deadline, repair)?;
                         self.tasks[index].recheck(deadline)?;
                         self.recheck_file_class(class, deadline)
                     })();
@@ -2051,7 +2064,7 @@ impl References {
         if self.table.sealed_epoch.get() == epoch {
             return self.prove_repaired_descriptors(task, repair);
         }
-        let checked = check_descriptors(&self.table.latest(), task, deadline);
+        let checked = check_descriptors(&self.table.latest(), task, deadline, repair);
         if checked.is_ok() {
             self.prove_repaired_descriptors(task, repair)?;
             self.table.sealed_epoch.set(epoch);
@@ -2078,7 +2091,7 @@ impl References {
             } else {
                 self.table.prove(task, repair, false)?;
             }
-            match check_descriptors(&self.table.latest(), task, deadline) {
+            match check_descriptors(&self.table.latest(), task, deadline, repair) {
                 Ok(()) => {
                     task.recheck(deadline)?;
                     self.table.sealed_epoch.set(epoch);
@@ -2170,7 +2183,7 @@ fn capture_descriptors(task: &TaskScope, deadline: Instant) -> io::Result<(Vec<(
 }
 
 fn check_descriptors(descriptors: &[(u32, Held)], task: &TaskScope,
-    deadline: Instant) -> io::Result<()> {
+    deadline: Instant, repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
     #[cfg(test)]
     descriptor_capture_step(DescriptorCaptureStage::BeforeSeal(task.identity.pid));
     let base = scope_path(&task.scope);
@@ -2179,8 +2192,17 @@ fn check_descriptors(descriptors: &[(u32, Held)], task: &TaskScope,
         return Err(io::Error::new(io::ErrorKind::Interrupted, "task descriptor membership changed"));
     }
     for (number, held) in descriptors {
-        held.recheck(format!("{base}/fd/{number}"), deadline)?;
-        qualify_object(held)?;
+        deadline_check(deadline)?;
+        if repair.as_mut().map(|proof| proof.fixed_descriptor_disjoint(held)).transpose()?.unwrap_or(false) {
+            // Inspect the CURRENT slot, not just its retained old pin: closing
+            // a disjoint FD and reusing its number for a candidate must HOLD.
+            // Fixed objects cannot traverse mount edges, so an unchanged inode
+            // needs no duplicate O_PATH pin or per-object mount-ID reseal.
+            held.recheck_fixed_descriptor(format!("{base}/fd/{number}"))?;
+        } else {
+            held.recheck(format!("{base}/fd/{number}"), deadline)?;
+            qualify_object(held)?;
+        }
     }
     if numbers(format!("{base}/fd"), deadline)? != current {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "task descriptor pair did not close"));
@@ -2190,3 +2212,38 @@ fn check_descriptors(descriptors: &[(u32, Held)], task: &TaskScope,
 
 /// Enumerate all visible thread-group leaders without a UID/name filter.
 pub fn process_ids(deadline: Instant) -> io::Result<Vec<u32>> { numbers("/proc", deadline) }
+
+#[cfg(test)]
+mod fixed_descriptor_tests {
+    use super::*;
+    #[test]
+    fn actual_fixed_descriptor_slot_reuse_keeps_candidate_identity_veto() {
+        struct Owned(std::path::PathBuf);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0.join("outside"));
+                let _ = fs::remove_file(self.0.join("candidate"));
+                let _ = fs::remove_dir(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!("holder-fixed-fd-{}-{}",
+            std::process::id(), linux::boot_time_ns().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let root = Owned(root);
+        fs::write(root.0.join("outside"), b"old excluded inode").unwrap();
+        fs::write(root.0.join("candidate"), b"candidate inode").unwrap();
+        let original = File::open(root.0.join("outside")).unwrap();
+        let candidate = File::open(root.0.join("candidate")).unwrap();
+        let slot = format!("/proc/self/fd/{}", original.as_raw_fd());
+        let held = Held::pin(&slot, Instant::now() + std::time::Duration::from_secs(5)).unwrap();
+        held.recheck_fixed_descriptor(&slot).unwrap();
+        assert_ne!(held.identity, objects::identity(&candidate).unwrap());
+        unsafe extern "C" { fn dup2(old: i32, new: i32) -> i32; }
+        // Both descriptors are owned by this test. Replace only its original
+        // slot, retaining the old O_PATH pin exactly as a census would.
+        assert_eq!(unsafe { dup2(candidate.as_raw_fd(), original.as_raw_fd()) }, original.as_raw_fd());
+        assert_eq!(objects::identity(&held.file).unwrap(), held.identity);
+        assert_eq!(held.recheck_fixed_descriptor(&slot).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(objects::identity(&original).unwrap(), objects::identity(&candidate).unwrap());
+    }
+}

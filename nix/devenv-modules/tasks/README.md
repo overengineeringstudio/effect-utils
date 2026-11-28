@@ -498,6 +498,16 @@ retaining every old table, repair and positive pin. Actual non-leader exit,
 comparison-boundary departure and missing-FD repair controls require survivor
 closure and preserve the candidate-mapping veto.
 
+FD closure may replace reopening/requalifying an unchanged fixed native regular
+file or FIFO with a current-slot metadata identity check when the candidate
+matcher proves its device disjoint. Exact store positives and every retained
+descendant-mount hazard precede this proof. Both FD-table membership observations
+and task/class seals remain mandatory; changed/missing slots take the full repair
+path, so closing an excluded FD and reusing its number for a candidate still
+HOLDs. Directories, proxy filesystems and path-bearing kernel objects keep full
+seals. This does not cache process metadata or weaken whole-process closure.
+
+
 New live tasks are reconciled append-only in at most three task passes. Each
 receives actual task/mapping/namespace scopes and independent files-class proof;
 old indices, pins, positive references and uncertainty are not discarded.

@@ -601,6 +601,24 @@ impl CandidateSet {
         Ok(PreparedMatch::Native(NativeMatch { metadata, identity, effect, filesystem }))
     }
 
+    /// This narrows a live FD seal, not candidate membership generally. Exact
+    /// store positives and native backing class precede device exclusion;
+    /// directories, proxy filesystems and path-bearing kernel objects never
+    /// enter the fixed-object fast path.
+    pub fn fixed_descriptor_disjoint(&self, file: &File, deadline: Instant) -> io::Result<bool> {
+        bound(deadline)?;
+        let metadata = file.metadata()?;
+        if !(metadata.is_file() || metadata.file_type().is_fifo()) || !objects::native_filesystem(file)? {
+            return Ok(false);
+        }
+        self.ensure_store_inventory(deadline)?;
+        if self.store_inventory.borrow().as_ref()
+            .is_some_and(|inventory| inventory.contains_key(&(metadata.dev(), metadata.ino()))) {
+            return Ok(false);
+        }
+        self.nontraversing_device_disjoint(metadata.dev(), deadline)
+    }
+
     /// Fixed native inodes cannot follow `..` or look up a child across a mount;
     /// FIFOs cannot transport SCM_RIGHTS. Covering ancestors remain in the dircap
     /// ledger, but candidate devices and any descendant mount remain hazards.
@@ -1116,6 +1134,14 @@ wait "$child"
         assert!(set.scope_ledger.borrow().contains(device), "actual covering ancestor must be in ledger");
         assert!(!set.devices.contains(&device));
         assert!(set.nontraversing_device_disjoint(device, deadline()).unwrap());
+        assert!(set.fixed_descriptor_disjoint(&file, deadline()).unwrap());
+        assert!(set.fixed_descriptor_disjoint(&fifo, deadline()).unwrap());
+        assert!(!set.fixed_descriptor_disjoint(&directory, deadline()).unwrap());
+        let positive_path = candidate.join("positive");
+        std::fs::write(&positive_path, b"candidate bytes").unwrap();
+        let positive = File::open(&positive_path).unwrap();
+        assert!(!set.fixed_descriptor_disjoint(&positive, deadline()).unwrap(),
+            "an actual candidate device must retain the full descriptor seal");
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(&fifo_path).unwrap();
         std::fs::remove_dir(&deleted_dir).unwrap();
@@ -1203,6 +1229,8 @@ read -r _ || :
         let _bridge = Unmount(bridge.clone());
         let descendant = fixture_set(std::slice::from_ref(&candidate));
         assert!(!descendant.nontraversing_device_disjoint(device, deadline()).unwrap());
+        assert!(!descendant.fixed_descriptor_disjoint(&file, deadline()).unwrap());
+        assert!(!descendant.fixed_descriptor_disjoint(&fifo, deadline()).unwrap());
         assert!(descendant.matches(&file, &task, ReferenceKind::Map, deadline()).is_err());
         assert!(descendant.matches(&fifo, &task, ReferenceKind::Fd, deadline()).is_err());
         assert!(set.recheck(deadline()).is_err(), "a later graph bridge must veto the earlier proof");
@@ -1214,6 +1242,9 @@ read -r _ || :
         let _cover = Unmount(bridge);
         let covered = fixture_set(std::slice::from_ref(&candidate));
         assert!(!covered.nontraversing_device_disjoint(device, deadline()).unwrap());
+        assert!(!covered.fixed_descriptor_disjoint(&file, deadline()).unwrap(),
+            "covered descendant mounts remain device hazards for FD closure");
+        assert!(!covered.fixed_descriptor_disjoint(&fifo, deadline()).unwrap());
         assert!(covered.matches(&file, &task, ReferenceKind::Map, deadline()).is_err());
         assert!(covered.matches(&fifo, &task, ReferenceKind::Fd, deadline()).is_err());
     }
