@@ -923,6 +923,21 @@ finite inclusive range 1..3600000; it is consumer configuration, not request inp
 assembly-owned policy values, not file overrides. `enableExampleChildren` is an
 explicit build-only switch for the offline example's compiled operation registry;
 it defaults off and is included in source identity.
+
+`productOperations` is an assembly-owned map from product ID to operation ID to
+`{ executable, requiredGrant }`. Executables must be immutable Nix store paths.
+The existing `products` policy map remains notification labels, not executable
+authority. `products.run` accepts only `productId`, `operationId` and a UTF-8
+`request` string. The host passes the exact request bytes on the fixed child's
+stdin and returns `{ response, exitCode }` with the exact UTF-8 stdout and normal
+process exit status, including nonzero product outcomes. It does not accept
+executable paths, arguments, environment overrides or working directories.
+The child is a descendant of the permission-bearing host process.
+Request bytes are limited to 16 KiB, stdout to 32 MiB and runtime to 115 seconds.
+Timeout, cancellation and output overflow terminate and reap the child group.
+The standard operations socket UID checks, grant admission, mutual exclusion
+and payload-free admission and outcome audit apply.
+
 Outputs include the standard `mkMacosApp` `hostApp`, `requirement`, `ctl`,
 `ctlConfig`, `generation`, `desiredDescriptor` and `primitives`, plus `runtime`,
 merged `policy`, `infoPlist`, `entitlements` and `hostSourceHash`. Outputs are

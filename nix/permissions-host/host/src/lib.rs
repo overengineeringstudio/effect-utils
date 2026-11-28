@@ -10,6 +10,7 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use std::time::Instant;
 pub mod documents;
+pub mod products;
 pub mod native;
 pub mod control;
 pub mod transport;
@@ -59,6 +60,8 @@ pub struct Config {
     pub policy_revision: String, pub release_revision: String,
     pub enabled_grants: Vec<String>, pub automation_targets: Vec<String>,
     pub documents: DocumentsPolicy, pub products: BTreeMap<String, String>, pub audit_max_bytes: u64,
+    #[serde(default)]
+    pub product_operations: products::Registry,
     #[serde(default = "notification_interval")]
     pub notification_min_interval_ms: u64,
     #[serde(default)]
@@ -103,11 +106,12 @@ pub enum Operation {
     #[serde(rename = "host.status")] Status(EmptyInput),
     #[serde(rename = "documents.copy")] Copy(CopyInput),
     #[serde(rename = "notify")] Notify(NotifyInput),
+    #[serde(rename = "products.run")] ProductRun(products::Input),
     #[serde(rename = "children.stop")] ChildStop(ChildStopInput),
     #[serde(skip)] Scheduled { operation: String },
 }
 impl Operation {
-    fn id(&self) -> &str { match self { Self::Status(_) => "host.status", Self::Copy(_) => "documents.copy", Self::Notify(_) => "notify", Self::ChildStop(_) => "children.stop", Self::Scheduled { operation } => operation } }
+    fn id(&self) -> &str { match self { Self::Status(_) => "host.status", Self::Copy(_) => "documents.copy", Self::Notify(_) => "notify", Self::ProductRun(_) => "products.run", Self::ChildStop(_) => "children.stop", Self::Scheduled { operation } => operation } }
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,7 +124,7 @@ pub struct StatusResult { pub operations: Vec<OperationVersion>, pub policy_revi
 pub struct NotifyResult { pub notification_id: String, pub submitted: bool }
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
-pub enum OperationResult { Status(StatusResult), Copy(CopyResult), Notify(NotifyResult), ChildStop(Value) }
+pub enum OperationResult { Status(StatusResult), Copy(CopyResult), Notify(NotifyResult), ProductRun(products::ResultEnvelope), ChildStop(Value) }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditedResult { pub audit_id: String, #[serde(flatten)] pub output: OperationResult }
@@ -140,13 +144,18 @@ fn decode_with_registry(bytes: &[u8], registry: &children::Registry) -> Result<R
     let wire: WireRequest = serde_json::from_slice(bytes).map_err(|_| HostError::new("invalid-request", "Invalid request envelope"))?;
     if wire.protocol_version != 1 || wire.operation_version != 1 { return Err(HostError::new("unsupported-version", "Only protocol and operation version 1 are supported")); }
     if wire.request_id.is_empty() || wire.request_id.len() > 64 || !wire.request_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') || wire.caller_label.len() > 128 { return Err(HostError::new("invalid-request", "Invalid correlation or caller label")); }
-    let operation = if ["host.status", "documents.copy", "notify", "children.stop"].contains(&wire.operation.as_str()) {
+    let operation = if ["host.status", "documents.copy", "notify", "products.run", "children.stop"].contains(&wire.operation.as_str()) {
         serde_json::from_value(json!({"operation":wire.operation,"input":wire.input})).map_err(|_| HostError::new("invalid-request", "Invalid operation input"))?
     } else if registry.scheduled.iter().any(|entry| entry.id == wire.operation) {
         let _: EmptyInput = serde_json::from_value(wire.input).map_err(|_| HostError::new("invalid-request", "Scheduled operation accepts no input"))?;
         Operation::Scheduled { operation: wire.operation }
     } else { return Err(HostError::new("unknown-operation", "Operation is not registered")); };
-    let symbolic_id = match &operation { Operation::Copy(input) => Some(&input.source_id), Operation::Notify(input) => Some(&input.product_id), Operation::ChildStop(input) => Some(&input.id), Operation::Status(_) | Operation::Scheduled { .. } => None };
+    if let Operation::ProductRun(input) = &operation {
+        if !products::valid_id(&input.product_id) || !products::valid_id(&input.operation_id) || input.request.len() > products::REQUEST_LIMIT {
+            return Err(HostError::new("invalid-request", "Invalid product operation IDs or request byte bound"));
+        }
+    }
+    let symbolic_id = match &operation { Operation::Copy(input) => Some(&input.source_id), Operation::Notify(input) => Some(&input.product_id), Operation::ChildStop(input) => Some(&input.id), Operation::Status(_) | Operation::ProductRun(_) | Operation::Scheduled { .. } => None };
     if symbolic_id.is_some_and(|id| id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')) { return Err(HostError::new("invalid-request", "Invalid symbolic policy ID")); }
     Ok(Request { request_id: wire.request_id, caller_label: wire.caller_label, operation })
 }
@@ -175,6 +184,7 @@ impl Config {
     }
     fn validate_with_registry(&self, registry: &children::Registry) -> Result<(), HostError> {
         registry.validate(self)?;
+        products::validate(&self.product_operations)?;
         let grants = ["full-disk-access", "notifications", "screen-recording", "accessibility", "system-audio", "microphone", "automation"];
         if self.uid != unsafe { libc::geteuid() } || self.uid != unsafe { libc::getuid() } || self.audit_max_bytes < 4096 || self.audit_max_bytes > 1024 * 1024 * 1024 || self.documents.max_items == 0 || self.documents.max_items > 4096 || self.documents.max_bytes == 0 || self.documents.timeout_ms == 0 || self.documents.timeout_ms > 300_000 || self.policy_revision.is_empty() || self.release_revision.is_empty() || self.policy_revision.len() > 128 || self.release_revision.len() > 128 {
             return Err(HostError::new("policy-denied", "Invalid policy bounds or host UID"));
@@ -239,6 +249,7 @@ impl Host {
     }
     pub fn new_with_registry(mut config: Config, role: transport::Role, gui_socket: PathBuf, registry: children::Registry) -> Result<Self, HostError> {
         registry.validate(&config)?;
+        products::validate(&config.product_operations)?;
         let registry = Arc::new(registry);
         let consent_pending = !read_consent(&config);
         if role == transport::Role::GuiAgent { config.audit = config.audit.with_extension("gui.jsonl"); }
@@ -253,9 +264,10 @@ impl Host {
     fn execute(&self, operation: &Operation, cancelled: &dyn Fn() -> bool) -> Result<OperationResult, HostError> {
         match operation {
             Operation::Status(_) => Ok(OperationResult::Status(StatusResult {
-                operations: ["host.status", "documents.copy", "notify", "children.stop"].into_iter().filter(|operation| match *operation {
+                operations: ["host.status", "documents.copy", "notify", "products.run", "children.stop"].into_iter().filter(|operation| match *operation {
                     "documents.copy" => self.config.grant("full-disk-access").is_ok() && !self.config.documents.sources.is_empty(),
                     "notify" => self.config.grant("notifications").is_ok() && !self.config.products.is_empty(),
+                    "products.run" => self.config.product_operations.values().any(|operations| operations.values().any(|policy| self.config.grant(&policy.required_grant).is_ok())),
                     _ => true,
                 }).chain(self.children.scheduled_ids()).map(|operation| OperationVersion { operation, operation_version: 1 }).collect(),
                 policy_revision: self.config.policy_revision.clone(), release_revision: self.config.release_revision.clone(), consent_pending: self.consent_pending,
@@ -266,6 +278,7 @@ impl Host {
                 if self.consent_pending { return Err(HostError::permission("full-disk-access", "Documents consent is pending human-present onboarding")); }
                 documents::copy(&self.config.documents, &self.config.staging, input, cancelled).map(OperationResult::Copy)
             },
+            Operation::ProductRun(input) => products::run(&self.config.product_operations, &self.config.enabled_grants, input, self.consent_pending, cancelled).map(OperationResult::ProductRun),
             Operation::Notify(input) => {
                 self.config.grant("notifications")?;
                 if input.title.len()>256 || input.body.len()>4096 { return Err(HostError::new("invalid-request", "Notification exceeds byte bounds")); }
@@ -305,6 +318,7 @@ impl Host {
         let target = decoded.as_ref().ok().map(|r| match &r.operation {
             Operation::Copy(input) => json!({"sourceId":input.source_id,"requestedItems":input.files.len()}),
             Operation::Notify(input) => json!({"productId":input.product_id}),
+            Operation::ProductRun(input) => json!({"productId":input.product_id,"operationId":input.operation_id}),
             Operation::Status(_) => json!({}),
             Operation::ChildStop(input) => json!({"childId":input.id}),
             Operation::Scheduled { operation } => json!({"scheduledOperation":operation}),
@@ -417,6 +431,36 @@ mod tests {
     }
     fn test_config(root: &Path) -> Config {
         serde_json::from_value(json!({"uid":unsafe { libc::geteuid() },"hostRequirement":"anchor apple","socket":root.join("socket"),"audit":root.join("audit"),"staging":root,"policyRevision":"p","releaseRevision":"r","enabledGrants":["full-disk-access"],"automationTargets":[],"documents":{"sources":{},"maxItems":1,"maxBytes":1,"timeoutMs":1},"products":{},"auditMaxBytes":65536})).unwrap()
+    }
+    #[test] fn product_decoder_rejects_code_selection_and_preserves_request() {
+        let wire = |input: Value| serde_json::to_vec(&json!({"protocolVersion":1,"requestId":"product-test","operationVersion":1,"callerLabel":"","operation":"products.run","input":input})).unwrap();
+        let request = " {\"text\":\"é\"}\n\0";
+        assert!(matches!(decode(&wire(json!({"productId":"reader","operationId":"read","request":request}))).unwrap().operation, Operation::ProductRun(input) if input.request == request));
+        for field in ["executable", "args"] {
+            let mut input = json!({"productId":"reader","operationId":"read","request":""});
+            input[field] = json!("/bin/sh");
+            assert_eq!(decode(&wire(input)).err().unwrap().code, "invalid-request");
+        }
+        assert_eq!(decode(&wire(json!({"productId":"reader","operationId":"read","request":"x".repeat(products::REQUEST_LIMIT + 1)}))).err().unwrap().code, "invalid-request");
+    }
+    #[test] fn product_denial_is_audited_without_request_or_response_content() {
+        let root = std::env::temp_dir().join(opaque_id().unwrap());
+        std::fs::create_dir(&root).unwrap();
+        let host = Host::new(test_config(&root)).unwrap();
+        let request = json!({"protocolVersion":1,"requestId":"product-test","operationVersion":1,"callerLabel":"","operation":"products.run","input":{"productId":"reader","operationId":"read","request":"private product payload"}});
+        let response = host.respond(Ok(serde_json::to_vec(&request).unwrap()), json!({}), &|| false);
+        assert_eq!(response["error"]["code"], "policy-denied");
+        let raw = std::fs::read_to_string(root.join("audit")).unwrap();
+        let events: Vec<Value> = raw.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(events[1]["target"], json!({"productId":"reader","operationId":"read"}));
+        assert_eq!(events[2]["phase"], "outcome");
+        assert!(!raw.contains("private product payload"));
+        drop(host);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test] fn product_success_has_explicit_output_boundary() {
+        let result = AuditedResult { audit_id: "audit".into(), output: OperationResult::ProductRun(products::ResultEnvelope { output: products::Output { response: "exact\nbytes".into(), exit_code: 2 } }) };
+        assert_eq!(serde_json::to_value(result).unwrap(), json!({"auditId":"audit","output":{"response":"exact\nbytes","exitCode":2}}));
     }
     #[test] fn outcome_is_durable_before_success_response() {
         let root = std::env::temp_dir().join(opaque_id().unwrap());

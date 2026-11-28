@@ -8,9 +8,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 mod managed;
+mod peer_uid;
+use peer_uid::check_peer_uids;
 
-const REQUEST_LIMIT: usize = 64 * 1024;
-const RESPONSE_LIMIT: usize = 1024 * 1024;
+// JSON strings can expand each raw byte into six bytes. Include envelope slack.
+const REQUEST_LIMIT: usize = crate::products::REQUEST_LIMIT * 6 + 4096;
+const RESPONSE_LIMIT: usize = crate::products::OUTPUT_LIMIT * 6 + 4096;
 static STOPPING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,7 +153,7 @@ fn write_frame(stream: &mut UnixStream, value: &impl serde::Serialize, limit: us
 }
 fn peer(stream: &UnixStream, uid: u32) -> Result<Value, HostError> {
     let token = AuditToken::from_stream(stream).map_err(|_| HostError::new("caller-denied", "Kernel peer audit token unavailable"))?;
-    if token.effective_uid() != uid || token.real_uid() != uid { return Err(HostError::new("caller-denied", "Caller real and effective UIDs must match host")); }
+    check_peer_uids(token.real_uid(), token.effective_uid(), uid)?;
     let mut path = [0_i8; 4096];
     // SAFETY: proc_pidpath writes at most buffer length; PID is kernel-captured, never request supplied.
     let length = unsafe { libc::proc_pidpath(token.pid() as i32, path.as_mut_ptr().cast(), path.len() as u32) };
@@ -285,6 +288,10 @@ mod tests {
         assert_eq!(decode_private_request(&request, &expected, "same").unwrap_err().code, "gui-release-mismatch");
     }
     use super::*;
+    #[test] fn frame_bounds_allow_worst_case_product_json() {
+        assert!(REQUEST_LIMIT > crate::products::REQUEST_LIMIT * 6 + 1024);
+        assert!(RESPONSE_LIMIT > crate::products::OUTPUT_LIMIT * 6 + 1024);
+    }
     #[test] fn rejects_second_frame() {
         let (mut input, mut output) = UnixStream::pair().unwrap();
         output.write_all(b"{}\n{}\n").unwrap();
