@@ -741,7 +741,7 @@ impl CandidateSet {
 
     fn resolve_native_location(&self, file: &File, kind: ReferenceKind,
         metadata: &std::fs::Metadata, identity: &ObjectIdentity, filesystem: u64,
-        view: &CandidateView, deadline: Instant) -> io::Result<mounts::NativeLocation> {
+        view: &Rc<CandidateView>, deadline: Instant) -> io::Result<mounts::NativeLocation> {
         // Inherited linked regular objects may originate in a third retained
         // namespace. The fallback still requires the exact native origin seal.
         let mut result = view.view.location_with_enrolled(file, &self.enrolled_view.view, deadline);
