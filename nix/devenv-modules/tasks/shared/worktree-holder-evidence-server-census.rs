@@ -237,6 +237,28 @@ fn pending_processes(witnesses: &[ProcessWitness], failed: &std::collections::BT
     Ok(pending)
 }
 
+// Acquire every first-sighting pidfd before any per-process capture can block
+// admission of a later short-lived member of the same enumerated batch.
+fn pin_process_batch(pids: impl IntoIterator<Item = u32>,
+    witnesses: &mut Vec<ProcessWitness>, seen: &mut std::collections::BTreeSet<u32>,
+    survey: &mut ProcessSurvey<'_>, deadline: Instant) -> std::ops::Range<usize> {
+    let first = witnesses.len();
+    for pid in pids {
+        seen.insert(pid);
+        survey.metadata.remove(&pid);
+        survey.discovered = Some(seen.len());
+        match ProcessWitness::capture(pid, deadline) {
+            Ok(Some(witness)) => witnesses.push(witness),
+            Ok(None) => survey.fail(pid, None, "witness",
+                &io::Error::other("process exited before native pidfd witness"),
+                NativeStatus::Unknown, NativeStatus::Unknown),
+            Err(error) => survey.fail(pid, None, "witness", &error,
+                NativeStatus::Unknown, NativeStatus::Unknown),
+        }
+    }
+    first..witnesses.len()
+}
+
 /// Diagnostic metadata sealed against the retained first-sighting pidfd.
 /// A failed read/seal supplies no name and never supplies negative authority.
 struct ArrivalMetadata { start: u64, dev: u64, ino: u64, mount: u64, comm: Vec<u8> }
@@ -280,14 +302,17 @@ fn arrival_metadata(witness: &ProcessWitness, deadline: Instant) -> io::Result<A
 struct SelectionArrivals {
     count: usize, logged: usize, departed: usize, unproven: usize, complete: bool,
 }
-struct PendingSelection {
+struct PendingSelection<'nonce> {
+    nonce: &'nonce str,
+    reported: bool,
     arrivals: SelectionArrivals,
     witnesses: Vec<Option<ProcessWitness>>,
 }
-impl PendingSelection {
+impl<'nonce> PendingSelection<'nonce> {
     fn capture(witnesses: &[ProcessWitness], pids: impl IntoIterator<Item = u32>,
-        survey: &mut ProcessSurvey<'_>, deadline: Instant) -> io::Result<Self> {
-        let mut selection = Self { arrivals: SelectionArrivals::default(), witnesses: Vec::new() };
+        survey: &mut ProcessSurvey<'nonce>, deadline: Instant) -> io::Result<Self> {
+        let mut selection = Self { nonce: survey.nonce, reported: false,
+            arrivals: SelectionArrivals::default(), witnesses: Vec::new() };
         let scanned = (|| {
             for (index, pid) in pids.into_iter().enumerate() {
                 deadline_check(deadline)?;
@@ -315,15 +340,18 @@ impl PendingSelection {
             Ok(())
         })();
         if let Err(error) = scanned {
-            selection.report(survey);
+            selection.report();
+            #[cfg(test)]
+            { survey.late_arrivals = Some(selection.arrivals); }
             return Err(error);
         }
         Ok(selection)
     }
 
     /// Runs after the other closing seals, without waiting for a live process.
-    fn seal(mut self, survey: &mut ProcessSurvey<'_>, deadline: Instant) -> io::Result<SelectionArrivals> {
-        let closed = (|| {
+    fn seal(mut self, survey: &mut ProcessSurvey<'_>, retained: &mut Vec<ProcessWitness>,
+        deadline: Instant) -> io::Result<SelectionArrivals> {
+        let closed: io::Result<()> = (|| {
             for witness in self.witnesses.iter().flatten() {
                 deadline_check(deadline)?;
                 if witness.departed_without_replacement(deadline)? {
@@ -336,22 +364,30 @@ impl PendingSelection {
             self.arrivals.complete = true;
             Ok(())
         })();
-        self.report(survey);
+        self.report();
+        #[cfg(test)]
+        { survey.late_arrivals = Some(self.arrivals); }
         closed?;
         if self.arrivals.unproven != 0 {
             return Err(io::Error::other("new live process not captured"));
         }
+        // Only successful native departures reach final post-serialization
+        // coverage. In particular, an unreaped zombie still has a proc entry.
+        retained.extend(self.witnesses.drain(..).flatten());
         Ok(self.arrivals)
     }
 
-    fn report(&mut self, survey: &mut ProcessSurvey<'_>) {
+    fn report(&mut self) {
+        if self.reported { return; }
+        self.reported = true;
         self.arrivals.unproven = self.arrivals.count - self.arrivals.departed;
         eprintln!("worktree-holder-evidence: census-late-arrivals nonce={} producer={} count={} logged={} departed={} unproven={} truncated={} complete={}",
-            survey.nonce, super::PRODUCER, self.arrivals.count, self.arrivals.logged, self.arrivals.departed,
+            self.nonce, super::PRODUCER, self.arrivals.count, self.arrivals.logged, self.arrivals.departed,
             self.arrivals.unproven, self.arrivals.count > self.arrivals.logged, self.arrivals.complete);
-        #[cfg(test)]
-        { survey.late_arrivals = Some(self.arrivals); }
     }
+}
+impl Drop for PendingSelection<'_> {
+    fn drop(&mut self) { self.report(); }
 }
 
 pub struct Census<'a, 'nonce> {
@@ -1211,31 +1247,18 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             let pending = pending_processes(&self.witnesses, &self.survey.borrow().failed,
                 numbers("/proc", deadline)?, deadline)?;
             if pending.is_empty() { return Ok(false); }
-            for pid in pending {
-                self.seen.insert(pid);
-                self.survey.borrow_mut().metadata.remove(&pid);
-                self.survey.borrow_mut().discovered = Some(self.seen.len());
-                let witness = match ProcessWitness::capture(pid, deadline) {
-                    Ok(Some(witness)) => witness,
-                    Ok(None) => {
-                        self.survey.borrow_mut().fail(pid, None, "witness",
-                            &io::Error::other("process exited before native pidfd witness"),
-                            NativeStatus::Unknown, NativeStatus::Unknown);
-                        continue;
-                    }
-                    Err(error) => {
-                        self.survey.borrow_mut().fail(pid, None, "witness", &error,
-                            NativeStatus::Unknown, NativeStatus::Unknown);
-                        continue;
-                    }
-                };
-                if let Ok(metadata) = arrival_metadata(&witness, deadline) {
-                    self.survey.borrow_mut().metadata.insert(pid, metadata);
+            let admitted = pin_process_batch(pending, &mut self.witnesses, &mut self.seen,
+                &mut self.survey.borrow_mut(), deadline);
+            for witness in &self.witnesses[admitted.clone()] {
+                if let Ok(metadata) = arrival_metadata(witness, deadline) {
+                    self.survey.borrow_mut().metadata.insert(witness.pid, metadata);
                 }
+            }
+            for witness_index in admitted {
+                let witness = &self.witnesses[witness_index];
+                let pid = witness.pid;
                 let captured = witness.discover(deadline);
                 let exited = witness.terminated()?;
-                self.witnesses.push(witness);
-                let witness_index = self.witnesses.len() - 1;
                 let mut scope = match captured {
                     Ok(scope) => scope,
                     Err(error) if error.kind() == io::ErrorKind::NotFound && exited => {
@@ -1306,7 +1329,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
     }
 
     fn recheck_selection(&mut self, candidates: &CandidateSet, store_client: Option<&Client>,
-        deadline: Instant) -> io::Result<PendingSelection> {
+        deadline: Instant) -> io::Result<PendingSelection<'nonce>> {
         let selection = PendingSelection::capture(&self.witnesses, numbers("/proc", deadline)?,
             &mut self.survey.borrow_mut(), deadline)?;
         for process in &mut self.processes {
@@ -1403,7 +1426,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             closing_seal = "memory-classes";
             self.memory_classes.recheck(deadline)?;
             closing_seal = "process-selection-exit";
-            selection.seal(&mut self.survey.borrow_mut(), deadline)?;
+            selection.seal(&mut self.survey.borrow_mut(), &mut self.witnesses, deadline)?;
             closing_seal = "deadline";
             deadline_check(deadline)
         })();
@@ -1500,7 +1523,7 @@ mod tests {
         let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
         let error = PendingSelection::capture(&[], (0..65).map(|offset| u32::MAX - offset),
-            &mut survey, deadline).and_then(|selection| selection.seal(&mut survey, deadline)).err().unwrap();
+            &mut survey, deadline).and_then(|selection| selection.seal(&mut survey, &mut Vec::new(), deadline)).err().unwrap();
         assert_eq!(error.to_string(), "new live process not captured");
         let metrics = survey.late_arrivals.unwrap();
         assert_eq!((metrics.count, metrics.logged, metrics.complete), (65, FAILURE_LOG_LIMIT, true));
@@ -1509,7 +1532,7 @@ mod tests {
         assert_eq!(DiagnosticGeneration(None).to_string(),
             "identity=unknown start=unknown comm_hex=unknown");
         assert!(PendingSelection::capture(&[], [], &mut survey, deadline)
-            .and_then(|selection| selection.seal(&mut survey, deadline)).is_ok());
+            .and_then(|selection| selection.seal(&mut survey, &mut Vec::new(), deadline)).is_ok());
         assert_eq!(survey.late_arrivals.unwrap().count, 0);
         assert!(PendingSelection::capture(&[], [u32::MAX], &mut survey, Instant::now()).is_err());
         assert!(!survey.late_arrivals.unwrap().complete);
@@ -1532,7 +1555,7 @@ mod tests {
         let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
         let pids = std::iter::once(own_pid).chain(workers.iter().map(|worker| worker.0.id()));
         let error = PendingSelection::capture(&witnesses, pids, &mut survey, deadline)
-            .and_then(|selection| selection.seal(&mut survey, deadline)).err().unwrap();
+            .and_then(|selection| selection.seal(&mut survey, &mut Vec::new(), deadline)).err().unwrap();
         assert_eq!(error.to_string(), "new live process not captured");
         let metrics = survey.late_arrivals.unwrap();
         assert_eq!((metrics.count, metrics.logged, metrics.complete), (3, 3, true));
@@ -1542,7 +1565,35 @@ mod tests {
         assert_eq!(metadata.start, client::process(arrival_pid).unwrap().start);
         assert!(!metadata.comm.is_empty() && metadata.comm.len() <= 256);
         assert!(PendingSelection::capture(&witnesses, [own_pid], &mut survey, deadline)
-            .and_then(|selection| selection.seal(&mut survey, deadline)).is_ok());
+            .and_then(|selection| selection.seal(&mut survey, &mut Vec::new(), deadline)).is_ok());
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux with native process pidfds; owned children; serial"]
+    fn actual_admission_batch_pins_later_departures_before_resource_capture() {
+        use std::process::{Child, Command, Stdio};
+        struct Owned(Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let mut workers = (0..2).map(|_| Owned(Command::new("sleep").arg("60")
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+            .spawn().unwrap())).collect::<Vec<_>>();
+        let pids = [workers[0].0.id(), workers[1].0.id(), u32::MAX];
+        let mut witnesses = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+        let admitted = pin_process_batch(pids, &mut witnesses, &mut seen, &mut survey, deadline);
+        assert_eq!(admitted, 0..2);
+        assert_eq!(survey.discovered, Some(3));
+        assert!(survey.failed.contains(&u32::MAX), "no first-sighting pidfd stays UNKNOWN");
+        workers[1].0.kill().unwrap();
+        workers[1].0.wait().unwrap();
+        let first = witnesses[0].discover(deadline).unwrap();
+        assert!(first.collect_resources(0, deadline, None).unwrap().is_some());
+        assert!(witnesses[1].departed_without_replacement(deadline).unwrap(),
+            "later batch member's native departure survives earlier resource capture");
     }
 
     #[test]
@@ -1563,12 +1614,21 @@ mod tests {
         // Real exit occurs after first-sighting capture and before final seal.
         // No timer, fake lifecycle observation or cap extension is used.
         worker.0.kill().unwrap();
+        while !selection.witnesses[0].as_ref().unwrap().terminated().unwrap() {
+            assert!(Instant::now() < deadline, "owned child never became exit-ready");
+            std::thread::yield_now();
+        }
+        let mut retained = Vec::new();
+        let metrics = selection.seal(&mut survey, &mut retained, deadline).unwrap();
+        assert_eq!(retained.len(), 1);
+        assert!(retained[0].terminated().unwrap());
+        assert!(retained[0].covers_current(deadline).unwrap(),
+            "unreaped departed generation must remain covered by the final proc seal");
         worker.0.wait().unwrap();
-        let metrics = selection.seal(&mut survey, deadline).unwrap();
         assert_eq!((metrics.count, metrics.departed, metrics.unproven), (1, 1, 0));
         assert!(metrics.complete);
         let error = PendingSelection::capture(&[], [pid], &mut survey, deadline)
-            .and_then(|selection| selection.seal(&mut survey, deadline)).err().unwrap();
+            .and_then(|selection| selection.seal(&mut survey, &mut Vec::new(), deadline)).err().unwrap();
         assert_eq!(error.to_string(), "new live process not captured",
             "an already reaped generation had no first-sighting pidfd and stays UNKNOWN");
         let metrics = survey.late_arrivals.unwrap();

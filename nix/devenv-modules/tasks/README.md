@@ -546,6 +546,11 @@ identity/comm unknown, not absent. A late generation is discharged only by its
 retained first-sighting pidfd becoming exit-ready before the selection seal,
 with no live numeric-PID replacement; `census-late-departure` reports that native
 proof. If no pidfd was acquired before departure, the process remains UNKNOWN.
+Discharged witnesses remain owned through the post-serialization `/proc` seal,
+including unreaped zombies; an interrupted closing emits an incomplete summary.
+Admission acquires every pending batch member's pidfd before metadata, discovery
+or resource capture, so earlier capture work cannot erase a later member's native
+first-sighting generation.
 Every live or otherwise unproven uncaptured generation preserves the exact
 `new live process not captured` veto. Neither comm nor metrics infer ancestry
 or grant authority. The global fail-closed check and 90s/120s bounds are unchanged.
