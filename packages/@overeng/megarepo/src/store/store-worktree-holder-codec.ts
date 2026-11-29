@@ -111,7 +111,7 @@ const Root = Schema.Struct({
 /** Shape of canonical output from the authenticated Rust client, not arbitrary JSON
  * duplicate-key validation. Decoding grants neither freshness nor absence authority. */
 export const HolderEvidenceResponse = Schema.Struct({
-  version: Schema.Literal(1),
+  version: Schema.Literal(2),
   nonce: Nonce,
   kind: Schema.Literal('worktree'),
   producerId: Schema.NonEmptyString,
@@ -142,8 +142,8 @@ export const HolderEvidenceResponse = Schema.Struct({
     const finish = BigInt(r.capture.finishedBootNs)
     return (
       start <= finish &&
-      finish - start <= 25000000000n &&
-      start + 30000000000n === BigInt(r.capture.expiresBootNs) &&
+      finish - start <= 90000000000n &&
+      start + 120000000000n === BigInt(r.capture.expiresBootNs) &&
       r.scope.processCount <= r.scope.taskCount &&
       r.roots.reduce((n, root) => n + root.references.length, 0) <= 65536 &&
       r.roots.every((root) => root.status !== 'no-current-reference' || r.scope.complete)
@@ -171,7 +171,7 @@ export const decodeWorktreeHolderEvidence = (input: {
     const response = yield* Schema.decodeEffect(Schema.fromJsonString(HolderEvidenceResponse), {
       onExcessProperty: 'error',
     })(input.stdout).pipe(Effect.mapError(() => new HolderEvidenceError({})))
-    const digest = createHash('sha256').update('holder-evidence-paths-v1\0worktree\0')
+    const digest = createHash('sha256').update('holder-evidence-paths-v2\0worktree\0')
     for (const path of input.paths) digest.update(path).update('\0')
     if (
       response.nonce !== input.nonce ||

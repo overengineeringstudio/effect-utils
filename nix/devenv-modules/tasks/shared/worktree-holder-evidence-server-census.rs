@@ -1,5 +1,5 @@
 //! Root membership and management policy over retained proc-library snapshots.
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io;
 use std::os::fd::OwnedFd;
@@ -9,24 +9,268 @@ use super::client::{self, Client, Peer, Process, SelfRole};
 use super::objects;
 use super::protocol::{self, ObjectIdentity, Reference, ReferenceEffect, ReferenceKind, RootEvidence, Status, UnknownReason};
 use super::{linux, runtime::Runtime};
-use worktree_holder_proc::scopes::{ProcessScope, TaskScope, Held, References as NativeReferences,
-    deadline_check, scope_path, numbers, mapping_names, qualify_object};
+use worktree_holder_proc::scopes::{ProcessScope, ProcessWitness, TaskScope, Held, References as NativeReferences,
+    ResourceKind, NativeProof, MappingSnapshot, MemoryClasses, deadline_check, scope_path, numbers, mapping_names, qualify_object,
+    task_membership_changed, process_lifecycle_error};
 const ROOT_REFERENCE_LIMIT: usize = 4096;
 const TOTAL_REFERENCE_LIMIT: usize = 65536;
 const TASK_LIMIT: usize = 262144;
 const OBJECT_LIMIT: usize = 1048576;
-pub struct Census<'a> {
+const FAILURE_LOG_LIMIT: usize = 64;
+
+/// Private journal evidence, never deletion authority or a wire extension.
+pub struct ProcessSurvey<'a> {
+    nonce: &'a str,
+    discovered: Option<usize>,
+    visited: std::collections::BTreeSet<u32>,
+    proven: std::collections::BTreeSet<u32>,
+    failed: std::collections::BTreeSet<u32>,
+    failures: Vec<ProcessFailure>,
+    truncated: bool,
+    global_failure: bool,
+    pub phase: &'static str,
+}
+struct ProcessFailure {
+    pid: u32, uid: Option<u32>, tasks: Option<usize>, phase: &'static str, reason: &'static str,
+    cwd: NativeStatus, maps: NativeStatus,
+}
+struct DiagnosticCount(Option<usize>);
+impl std::fmt::Display for DiagnosticCount {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 { Some(value) => std::fmt::Display::fmt(&value, out), None => out.write_str("unknown") }
+    }
+}
+struct DiagnosticHex<'a>(&'a [u8]);
+impl std::fmt::Display for DiagnosticHex<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for byte in self.0 { write!(out, "{byte:02x}")?; }
+        Ok(())
+    }
+}
+impl<'a> ProcessSurvey<'a> {
+    pub fn new(nonce: &'a str) -> Self {
+        Self { nonce, discovered: None, visited: Default::default(), proven: Default::default(),
+            failed: Default::default(), failures: Vec::new(), truncated: false, global_failure: false, phase: "setup" }
+    }
+    pub fn mark_global_failure(&mut self, phase: &'static str) {
+        self.global_failure = true;
+        self.phase = phase;
+    }
+    pub fn request_failed(&mut self) {
+        if self.failed.is_empty() && !self.global_failure {
+            self.mark_global_failure("request-closing");
+        }
+    }
+    fn fail(&mut self, pid: u32, process: Option<&ProcessScope>, phase: &'static str,
+        error: &io::Error, cwd: NativeStatus, maps: NativeStatus) {
+        self.visited.insert(pid);
+        self.proven.remove(&pid);
+        self.failed.insert(pid);
+        if let Some(previous) = self.failures.iter_mut().find(|failure| failure.pid == pid) {
+            previous.cwd.merge(cwd); previous.maps.merge(maps);
+            return;
+        }
+        if self.failures.len() == FAILURE_LOG_LIMIT { self.truncated = true; return; }
+        let uid = process.and_then(|process| process.tasks.iter()
+            .find(|task| task.identity.pid == pid)).map(|task| task.uids[0]);
+        let tasks = process.map(|process| process.tasks.len());
+        let reason = match worktree_holder_proc::scopes::descriptor_instability(error) {
+            Some(worktree_holder_proc::scopes::DescriptorInstability::StablePair) => "descriptor-stable-pair",
+            Some(worktree_holder_proc::scopes::DescriptorInstability::ProcessClosing) => "process-closing-budget",
+            Some(worktree_holder_proc::scopes::DescriptorInstability::ClassMembership) => "descriptor-class-membership",
+            None => match error.kind() {
+                io::ErrorKind::PermissionDenied => "permission", io::ErrorKind::NotFound => "vanished",
+                io::ErrorKind::Interrupted => "unstable", io::ErrorKind::TimedOut => "deadline",
+                io::ErrorKind::Unsupported => "unsupported", _ => "unqualified",
+            },
+        };
+        self.failures.push(ProcessFailure { pid, uid, tasks, phase, reason, cwd, maps });
+    }
+    fn prove(&mut self, pid: u32) {
+        self.visited.insert(pid);
+        if !self.failed.contains(&pid) { self.proven.insert(pid); }
+    }
+    fn prove_departed(&mut self, pid: u32) {
+        self.failed.remove(&pid);
+        self.failures.retain(|failure| failure.pid != pid);
+        self.prove(pid);
+        eprintln!("worktree-holder-evidence: census-native-departure nonce={} producer={} pid={} proof=retained-process-pidfd",
+            self.nonce, super::PRODUCER, pid);
+    }
+    fn incomplete(&self) -> bool {
+        self.global_failure || !self.failed.is_empty() || self.discovered != Some(self.proven.len())
+    }
+}
+impl Drop for ProcessSurvey<'_> {
+    fn drop(&mut self) {
+        for failure in &self.failures {
+            eprintln!("worktree-holder-evidence: census-process nonce={} producer={} pid={} uid={} tasks={} phase={} reason={} native_cwd={} native_maps={}",
+                self.nonce, super::PRODUCER, failure.pid, DiagnosticCount(failure.uid.map(|uid| uid as usize)),
+                DiagnosticCount(failure.tasks), failure.phase, failure.reason, failure.cwd.text(), failure.maps.text());
+        }
+        let discovered = DiagnosticCount(self.discovered);
+        let unvisited = DiagnosticCount(self.discovered.map(|count| count.saturating_sub(self.visited.len())));
+        eprintln!("worktree-holder-evidence: census-summary nonce={} producer={} terminal=true discovered={} visited={} proven={} failed={} unvisited={} truncated={} phase={} global_failure={} outcome={}",
+            self.nonce, super::PRODUCER, discovered, self.visited.len(), self.proven.len(), self.failed.len(),
+            unvisited, self.truncated, self.phase, self.global_failure,
+            if self.incomplete() { "unknown" } else { "proven" });
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NativeStatus { Negative, Positive, Unknown }
+impl NativeStatus {
+    fn text(self) -> &'static str {
+        match self { Self::Negative => "negative", Self::Positive => "positive", Self::Unknown => "unknown" }
+    }
+    fn merge(&mut self, other: Self) {
+        *self = match (*self, other) {
+            (Self::Positive, _) | (_, Self::Positive) => Self::Positive,
+            (Self::Unknown, _) | (_, Self::Unknown) => Self::Unknown, _ => Self::Negative,
+        };
+    }
+    fn from_match(outcome: MatchOutcome) -> Self {
+        match outcome {
+            MatchOutcome::Native(matches) if matches.is_empty() => Self::Negative,
+            MatchOutcome::Native(_) => Self::Positive, MatchOutcome::NeedsProxy => Self::Unknown,
+        }
+    }
+}
+
+/// Negative requires every actual task context and its native closing seals.
+fn diagnostic_cwd_maps(process: &ProcessScope, candidates: &CandidateSet,
+    deadline: Instant, resources: Option<&[Option<References>]>) -> (NativeStatus, NativeStatus) {
+    let mut cwd = NativeStatus::Negative;
+    let mut maps = NativeStatus::Negative;
+    if process.recheck(deadline).is_err() { return (NativeStatus::Unknown, NativeStatus::Unknown); }
+    for (index, task) in process.tasks.iter().enumerate() {
+        if Instant::now() >= deadline {
+            cwd.merge(NativeStatus::Unknown); maps.merge(NativeStatus::Unknown); break;
+        }
+        let checked: io::Result<(NativeStatus, NativeStatus)> = (|| {
+            if !process.task_present(index, deadline)? { return Ok((NativeStatus::Negative, NativeStatus::Negative)); }
+            task.recheck(deadline)?;
+            let owned;
+            let coverage = match resources.and_then(|resources| resources.get(index))
+                .and_then(Option::as_ref).and_then(|references| references.mounted.as_ref()) {
+                Some(coverage) => coverage,
+                None => { owned = candidates.capture_mounts(&task.scope, deadline)?; &owned }
+            };
+            let current_cwd = (|| {
+                let held = Held::pin(format!("{}/cwd", scope_path(&task.scope)), deadline)?;
+                qualify_object(&held)?;
+                let status = NativeStatus::from_match(candidates.matches_with_coverage(&held.file,
+                    &task.scope, ReferenceKind::Cwd, Some(coverage), deadline)?);
+                held.recheck(format!("{}/cwd", scope_path(&task.scope)), deadline)?;
+                Ok::<_, io::Error>(status)
+            })().unwrap_or(NativeStatus::Unknown);
+            let current_maps = (|| {
+                let names = mapping_names(&task.mapping_scope, deadline)?;
+                let mut status = NativeStatus::Negative;
+                for name in &names {
+                    let path = format!("{}/map_files/{name}", scope_path(&task.mapping_scope));
+                    let held = Held::pin(&path, deadline)?;
+                    qualify_object(&held)?;
+                    status.merge(NativeStatus::from_match(candidates.matches_with_coverage(&held.file,
+                        &task.scope, ReferenceKind::Map, Some(coverage), deadline)?));
+                    held.recheck(&path, deadline)?;
+                }
+                if mapping_names(&task.mapping_scope, deadline)? != names {
+                    return Err(io::Error::other("diagnostic mappings did not close"));
+                }
+                Ok::<_, io::Error>(status)
+            })().unwrap_or(NativeStatus::Unknown);
+            coverage.recheck(candidates, deadline)?;
+            task.recheck(deadline)?;
+            Ok((current_cwd, current_maps))
+        })();
+        match checked {
+            Ok((actual_cwd, actual_maps)) => { cwd.merge(actual_cwd); maps.merge(actual_maps); }
+            Err(_) => { cwd.merge(NativeStatus::Unknown); maps.merge(NativeStatus::Unknown); }
+        }
+    }
+    if process.recheck(deadline).is_err() {
+        cwd.merge(NativeStatus::Unknown); maps.merge(NativeStatus::Unknown);
+    }
+    (cwd, maps)
+}
+
+/// Each nonempty batch appends only newly witnessed generations to one census.
+/// Churn consumes the original deadline and cumulative native resource budgets,
+/// not a fixed number of all-host enumerations. Even an empty batch must close
+/// before that same deadline.
+fn reconcile_additions(deadline: Instant, mut admit: impl FnMut() -> io::Result<bool>) -> io::Result<()> {
+    loop {
+        deadline_check(deadline)?;
+        let added = admit()?;
+        deadline_check(deadline)?;
+        if !added { return Ok(()); }
+    }
+}
+
+fn pending_processes(witnesses: &[ProcessWitness], failed: &std::collections::BTreeSet<u32>,
+    pids: impl IntoIterator<Item = u32>, deadline: Instant) -> io::Result<Vec<u32>> {
+    let mut pending = Vec::new();
+    for pid in pids {
+        let mut covered = false;
+        for witness in witnesses.iter().filter(|witness| witness.pid == pid) {
+            if witness.covers_current(deadline)? { covered = true; break; }
+        }
+        if !covered && !failed.contains(&pid) { pending.push(pid); }
+    }
+    Ok(pending)
+}
+
+pub struct Census<'a, 'nonce> {
     runtime: Option<Runtime>,
     processes: Vec<ObservedProcess>,
+    witnesses: Vec<ProcessWitness>,
+    deferred_exits: Vec<DeferredExit>,
+    memory_classes: std::rc::Rc<MemoryClasses>,
+    seen: std::collections::BTreeSet<u32>,
+    total_tasks: usize,
+    reference_count: usize,
+    scope_frozen: bool,
     self_role: &'a SelfRole,
     request: &'a protocol::Request,
     observation: protocol::Observation,
     aliases: AliasSeal,
-    object_count: Cell<usize>,
+    object_count: std::rc::Rc<Cell<usize>>,
+    survey: &'a RefCell<ProcessSurvey<'nonce>>,
 }
 struct ObservedProcess {
     scope: ProcessScope,
     references: Vec<Option<References>>,
+    witness_index: usize,
+}
+
+/// Only a typed lifecycle error can enroll this one generation for recovery.
+/// A later native process-pidfd exit, not a missing numeric PID, closes it.
+struct DeferredExit {
+    pid: u32,
+    witness_index: usize,
+    process_index: Option<usize>,
+    resolved: bool,
+}
+impl DeferredExit {
+    fn new(pid: u32, witness_index: usize, process_index: Option<usize>, error: &io::Error)
+        -> Option<Self> {
+        process_lifecycle_error(error).then_some(Self { pid, witness_index, process_index, resolved: false })
+    }
+
+    fn prove(&mut self, witness: &ProcessWitness, retained: impl FnOnce() -> io::Result<()>,
+        survey: &mut ProcessSurvey<'_>, deadline: Instant) -> io::Result<bool> {
+        deadline_check(deadline)?;
+        if self.resolved { return Ok(false); }
+        if witness.pid != self.pid { return Err(io::Error::other("deferred exit witness mismatch")); }
+        if !witness.terminated()? { return Ok(false); }
+        // Retained positive/opaque capabilities cannot be forgotten. Failed
+        // retained qualification stays sticky and is never retried as absence.
+        self.resolved = true;
+        retained()?;
+        survey.prove_departed(self.pid);
+        Ok(true)
+    }
 }
 // Only the source-authenticated bootstrap uses a local resource classification.
 // Its metadata FDs are created by this server; its real root/cwd/exe/stdio and
@@ -47,13 +291,22 @@ struct References {
     pins: Pins,
     foreign: bool,
     memberships: Vec<MatchOutcome>,
+    descriptor_memberships: std::rc::Rc<Vec<MatchOutcome>>,
+    mapping_memberships: std::rc::Rc<Vec<MatchOutcome>>,
     mounted: Option<MountCoverage>,
+    closing_mounts: Vec<MountCoverage>,
 }
 
 /// Retained until emission; task departure never waives positive alias proof.
 #[derive(Default)]
 pub struct AliasSeal {
     proofs: Vec<LeaderFdAlias>,
+    // Own the complete evidence graph until the response has been written.
+    retained_processes: Vec<ObservedProcess>,
+    retained_witnesses: Vec<ProcessWitness>,
+    retained_runtime: Option<Runtime>,
+    retained_object_count: std::rc::Rc<Cell<usize>>,
+    retained_memory_classes: Option<std::rc::Rc<MemoryClasses>>,
 }
 struct LeaderFdAlias {
     leader: Process,
@@ -89,7 +342,7 @@ impl LeaderFdAlias {
         if !live_generation(leader, &current_leader) || !live_generation(&task.identity, &current_task) {
             return Err(io::Error::other("alias generation changed during pin"));
         }
-        let descriptor = objects::duplicate_client_fd(&task_pin, i32::try_from(number)
+        let descriptor = objects::inspect_process_fd(&task_pin, i32::try_from(number)
             .map_err(|_| io::Error::other("alias descriptor out of range"))?)?;
         if objects::identity(&descriptor)? != held.identity || objects::mount_id(&descriptor)? != held.mount {
             return Err(io::Error::other("alias descriptor differs from observed reference"));
@@ -118,7 +371,7 @@ impl LeaderFdAlias {
         if !linux::same_task_descriptor_table(self.leader.pid, self.task.pid)?
             || !linux::same_task_descriptor(self.leader.pid, self.task.pid, self.number)?
         { return Err(io::Error::other("leader alias table or OFD differs")); }
-        let current = objects::duplicate_client_fd(&self.task_pin, i32::try_from(self.number)
+        let current = objects::inspect_process_fd(&self.task_pin, i32::try_from(self.number)
             .map_err(|_| io::Error::other("alias descriptor out of range"))?)?;
         if !linux::same_open_file(&self.descriptor, &current)? {
             return Err(io::Error::other("retained leader alias OFD changed"));
@@ -133,6 +386,34 @@ impl LeaderFdAlias {
 impl AliasSeal {
     pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
         for proof in &self.proofs { proof.recheck(deadline)?; }
+        deadline_check(deadline)
+    }
+
+    pub fn recheck_evidence(&self, candidates: &CandidateSet, request: &protocol::Request,
+        store_client: Option<&Client>, deadline: Instant) -> io::Result<()> {
+        candidates.begin_mapping_proof_phase();
+        for process in &self.retained_processes {
+            let checked = process.recheck(candidates, self.retained_runtime.as_ref(), request,
+                store_client, &self.retained_object_count, deadline)
+                .and_then(|()| process.recheck_mounts(candidates, deadline));
+            match checked {
+                Err(error) if process_lifecycle_error(&error) && process.scope.terminated()? => {
+                    process.recheck_retained(candidates, deadline)?;
+                }
+                result => result?,
+            }
+        }
+        if let Some(runtime) = &self.retained_runtime { runtime.recheck(deadline)?; }
+        candidates.recheck(deadline)?;
+        self.recheck(deadline)?;
+        for pid in numbers("/proc", deadline)? {
+            let mut covered = false;
+            for witness in self.retained_witnesses.iter().filter(|witness| witness.pid == pid) {
+                if witness.covers_current(deadline)? { covered = true; break; }
+            }
+            if !covered { return Err(io::Error::other("new process after final census seal")); }
+        }
+        if let Some(classes) = &self.retained_memory_classes { classes.recheck(deadline)?; }
         deadline_check(deadline)
     }
 }
@@ -170,7 +451,7 @@ fn exempt_descriptor(client: Option<&Client>, request: &protocol::Request, pid: 
     // The true thread's table may differ from the leader's. Authenticate this
     // numeric slot using a thread pidfd and helper-owned kcmp, not inode equality.
     let thread = linux::pin_task(task.identity.pid)?;
-    let current = objects::duplicate_client_fd(&thread, i32::try_from(number)
+    let current = objects::inspect_process_fd(&thread, i32::try_from(number)
         .map_err(|_| io::Error::other("management descriptor out of range"))?)?;
     if !client::process(task.identity.pid)?.same_identity(&task.identity)
         || !linux::same_open_file(&current, expected)?
@@ -211,6 +492,127 @@ fn append_matches(observation: &mut protocol::Observation, matches: &[super::can
         *total += 1;
     }
 }
+fn reference_kind(kind: ResourceKind) -> ReferenceKind {
+    match kind {
+        ResourceKind::Root => ReferenceKind::Root, ResourceKind::Cwd => ReferenceKind::Cwd,
+        ResourceKind::Exe => ReferenceKind::Exe, ResourceKind::Fd => ReferenceKind::Fd,
+        ResourceKind::Map => ReferenceKind::Map,
+    }
+}
+
+enum ProofCoverage<'a> {
+    Collect(&'a mut std::collections::BTreeMap<u32, MountCoverage>),
+    Retained { references: &'a [Option<References>] },
+}
+struct CandidateNegativeProof<'a> {
+    candidates: &'a CandidateSet,
+    object_count: &'a Cell<usize>,
+    process: &'a ProcessScope,
+    coverage: ProofCoverage<'a>,
+    collecting: bool,
+    deadline: Instant,
+}
+impl CandidateNegativeProof<'_> {
+    fn coverage(&mut self, task: &TaskScope) -> io::Result<Option<&MountCoverage>> {
+        match &mut self.coverage {
+            ProofCoverage::Collect(coverages) => {
+                let coverage = match coverages.entry(task.identity.pid) {
+                    std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry) =>
+                        entry.insert(self.candidates.capture_mounts(&task.scope, self.deadline)?),
+                };
+                Ok(Some(coverage))
+            }
+            ProofCoverage::Retained { references } => {
+                let index = self.process.task_index(task.identity.pid)?;
+                Ok(references.get(index).and_then(Option::as_ref).and_then(|references| references.mounted.as_ref()))
+            }
+        }
+    }
+}
+#[cfg(test)]
+thread_local! {
+    // Actual object callbacks, mapping batch callbacks, logical mapping pins.
+    static NATIVE_PROOF_WORK: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
+    static NATIVE_DESCRIPTOR_BATCHES: Cell<usize> = const { Cell::new(0) };
+}
+#[cfg(test)]
+fn native_proof_work(reset: bool) -> (usize, usize, usize) {
+    NATIVE_PROOF_WORK.with(|work| if reset { work.replace((0, 0, 0)) } else { work.get() })
+}
+impl NativeProof for CandidateNegativeProof<'_> {
+    fn fixed_descriptor_disjoint(&mut self, held: &Held) -> io::Result<bool> {
+        self.candidates.fixed_descriptor_disjoint(&held.file, self.deadline)
+    }
+
+    fn object(&mut self, task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool)
+        -> io::Result<()> {
+        #[cfg(test)]
+        NATIVE_PROOF_WORK.with(|work| { let (objects, batches, pins) = work.get();
+            work.set((objects + 1, batches, pins)); });
+        if fresh { charge_objects(self.object_count, 1)?; }
+        let (candidates, collecting, deadline) = (self.candidates, self.collecting, self.deadline);
+        let coverage = self.coverage(task)?;
+        let outcome = if collecting {
+            candidates.matches_with_coverage(&held.file, &task.scope, reference_kind(kind), coverage, deadline)?
+        } else { candidates.recheck_matches(&held.file, &task.scope, reference_kind(kind), coverage, deadline)? };
+        outcome.require_native_negative()
+    }
+
+    fn descriptors(&mut self, task: &TaskScope, references: &NativeReferences,
+        snapshot: &std::rc::Rc<worktree_holder_proc::scopes::DescriptorSnapshot>,
+        fresh: bool) -> io::Result<()> {
+        #[cfg(test)]
+        NATIVE_DESCRIPTOR_BATCHES.with(|batches| batches.set(batches.get() + 1));
+        if fresh { charge_objects(self.object_count, snapshot.len())?; }
+        snapshot.qualify(self.deadline)?;
+        let index = self.process.task_index(task.identity.pid)?;
+        let departed = self.process.terminated()? || !self.process.task_present(index, self.deadline)?;
+        if departed {
+            // Retained departure witnesses keep the original per-pin proof;
+            // they cannot borrow a live task's shared-view verdict.
+            for (_, held) in snapshot.iter() { self.object(task, held, ResourceKind::Fd, false)?; }
+            if !self.process.task_departed(index, self.deadline)? {
+                return Err(io::Error::other("descriptor witness departure did not remain qualified"));
+            }
+            return Ok(());
+        }
+        let (candidates, collecting, deadline) = (self.candidates, self.collecting, self.deadline);
+        let coverage = self.coverage(task)?;
+        let outcomes = candidates.descriptor_matches(references, snapshot, task, coverage, !collecting, deadline)?;
+        for outcome in outcomes.iter() { outcome.require_native_negative()?; }
+        Ok(())
+    }
+
+    fn mappings(&mut self, task: &TaskScope, references: &NativeReferences,
+        snapshot: &std::rc::Rc<MappingSnapshot>) -> io::Result<()> {
+        #[cfg(test)]
+        NATIVE_PROOF_WORK.with(|work| { let (objects, batches, pins) = work.get();
+            work.set((objects, batches + 1, pins + snapshot.len())); });
+        snapshot.qualify()?;
+        let index = self.process.task_index(task.identity.pid)?;
+        let departed = self.process.terminated()? || !self.process.task_present(index, self.deadline)?;
+        if departed {
+            // A retained process-closing witness may outlive its task. Only
+            // native-qualified departure selects this complete per-pin path;
+            // no live context, PID reopening, or cached negative is required.
+            for (_, held) in snapshot.iter() {
+                self.object(task, held, ResourceKind::Map, false)?;
+            }
+            if !self.process.task_departed(index, self.deadline)? {
+                return Err(io::Error::other("mapping witness departure did not remain qualified"));
+            }
+            return Ok(());
+        }
+        let (candidates, collecting, deadline) = (self.candidates, self.collecting, self.deadline);
+        let coverage = self.coverage(task)?;
+        let outcomes = candidates.mapping_matches(references, snapshot, task, coverage, !collecting, deadline)?;
+        // A cached initial positive is still a veto. Batch reuse changes the
+        // physical backing work, never the negative-only repair contract.
+        for outcome in outcomes.iter() { outcome.require_native_negative()?; }
+        Ok(())
+    }
+}
 impl References {
     fn collect(process: &ProcessScope, index: usize, request: &protocol::Request,
         candidates: &CandidateSet, store_client: Option<&Client>, management: bool,
@@ -218,9 +620,10 @@ impl References {
         reference_count: &mut usize, aliases: &mut AliasSeal, object_count: &Cell<usize>,
         deadline: Instant) -> io::Result<Option<Self>>
     {
-        if process.task_departed(index, deadline)? { return Ok(None); }
+        if !process.task_present(index, deadline)? { return Ok(None); }
         let task = &process.tasks[index];
         let pid = &process.identity;
+        let mut closing_mounts = std::collections::BTreeMap::new();
         let pins = if management {
             let base = scope_path(&task.scope);
             let mapping_base = scope_path(&task.mapping_scope);
@@ -244,11 +647,8 @@ impl References {
             }
             Pins::Management(ManagementReferences { root, cwd, exe, descriptors, mappings })
         } else {
-            let mut prove_negative = |held: &Held, fresh: bool| {
-                if fresh { charge_objects(object_count, 1)?; }
-                candidates.matches(&held.file, &task.scope, ReferenceKind::Fd, deadline)?
-                    .require_native_negative()
-            };
+            let mut prove_negative = CandidateNegativeProof { candidates, object_count, process,
+                coverage: ProofCoverage::Collect(&mut closing_mounts), collecting: true, deadline };
             let Some(pins) = process.collect_resources(index, deadline, Some(&mut prove_negative))?
                 else { return Ok(None); };
             Pins::Ordinary(pins)
@@ -257,36 +657,70 @@ impl References {
             (pins.root(), pins.cwd(), pins.exe(), pins.descriptors(), pins.mappings());
         let mut foreign = false;
         let mut memberships = Vec::new();
-        for (kind, fd, held) in root.iter().map(|held| (ReferenceKind::Root, None, held))
-            .chain(cwd.iter().map(|held| (ReferenceKind::Cwd, None, held)))
-            .chain(exe.iter().map(|held| (ReferenceKind::Exe, None, held)))
-            .chain(descriptors.iter().map(|(number, held)| (ReferenceKind::Fd, Some(*number), held)))
-            .chain(mappings.iter().map(|(_, held)| (ReferenceKind::Map, None, held)))
+        for (kind, held) in root.iter().map(|held| (ReferenceKind::Root, held))
+            .chain(cwd.iter().map(|held| (ReferenceKind::Cwd, held)))
+            .chain(exe.iter().map(|held| (ReferenceKind::Exe, held)))
         {
             deadline_check(deadline)?;
             qualify_object(held)?;
-            let exempt = match fd {
-                Some(number) => exempt_descriptor(store_client, request, pid.pid, task, number, held)?,
-                None => false,
-            };
-            // Canonical store positives are resolved by CandidateSet before
-            // any proxy policy. Management slots alone may omit those matches.
             let outcome = candidates.matches(&held.file, &task.scope, kind, deadline)?;
             match &outcome {
-                MatchOutcome::Native(matches) => {
-                    if !exempt {
-                        // Unsupported, denied or churn: retain the ordinary ref.
-                        let proof = if *reference_count < TOTAL_REFERENCE_LIMIT && matches.iter().any(|matched|
-                            observation.roots[matched.root_index].references.len() < ROOT_REFERENCE_LIMIT) {
-                            fd.and_then(|number| LeaderFdAlias::capture(pid, task, number, held, deadline).ok())
-                        } else { None };
-                        append_matches(observation, matches, pid, task, kind, fd, proof.is_some(), reference_count);
-                        if let Some(proof) = proof { aliases.proofs.push(proof); }
-                    }
-                }
+                MatchOutcome::Native(matches) => append_matches(observation, matches, pid, task,
+                    kind, None, false, reference_count),
                 MatchOutcome::NeedsProxy => foreign = true,
             }
             memberships.push(outcome);
+        }
+        let descriptor_memberships = match &pins {
+            Pins::Ordinary(resources) => candidates.descriptor_matches(resources,
+                &resources.descriptors, task, None, false, deadline)?,
+            Pins::Management(_) => {
+                let mut outcomes = Vec::with_capacity(descriptors.len());
+                for (_, held) in descriptors {
+                    qualify_object(held)?;
+                    outcomes.push(candidates.matches(&held.file, &task.scope, ReferenceKind::Fd, deadline)?);
+                }
+                std::rc::Rc::new(outcomes)
+            }
+        };
+        for ((number, held), outcome) in descriptors.iter().zip(descriptor_memberships.iter()) {
+            deadline_check(deadline)?;
+            let exempt = exempt_descriptor(store_client, request, pid.pid, task, *number, held)?;
+            match outcome {
+                MatchOutcome::Native(matches) if !exempt => {
+                    // Physical classification is shared; positive slot/OFD
+                    // authority and each task's logical reference are not.
+                    let proof = if *reference_count < TOTAL_REFERENCE_LIMIT && matches.iter().any(|matched|
+                        observation.roots[matched.root_index].references.len() < ROOT_REFERENCE_LIMIT) {
+                        LeaderFdAlias::capture(pid, task, *number, held, deadline).ok()
+                    } else { None };
+                    append_matches(observation, matches, pid, task, ReferenceKind::Fd, Some(*number),
+                        proof.is_some(), reference_count);
+                    if let Some(proof) = proof { aliases.proofs.push(proof); }
+                }
+                MatchOutcome::NeedsProxy => foreign = true,
+                MatchOutcome::Native(_) => (),
+            }
+        }
+        let mapping_memberships = match &pins {
+            Pins::Ordinary(resources) => candidates.mapping_matches(resources, &resources.mappings, task, None, false, deadline)?,
+            Pins::Management(_) => {
+                let mut outcomes = Vec::with_capacity(mappings.len());
+                for (_, held) in mappings {
+                    qualify_object(held)?;
+                    outcomes.push(candidates.matches(&held.file, &task.scope, ReferenceKind::Map, deadline)?);
+                }
+                std::rc::Rc::new(outcomes)
+            }
+        };
+        // Reuse physical/native backing classification, never logical effects:
+        // every alias still emits its own task identity and reference counts.
+        for outcome in mapping_memberships.iter() {
+            match outcome {
+                MatchOutcome::Native(matches) => append_matches(observation, matches, pid, task,
+                    ReferenceKind::Map, None, false, reference_count),
+                MatchOutcome::NeedsProxy => foreign = true,
+            }
         }
         if foreign {
             if management {
@@ -309,22 +743,23 @@ impl References {
                 None, false, reference_count);
             Some(coverage)
         } else { None };
-        Ok(Some(Self { pins, foreign, memberships, mounted }))
+        for coverage in closing_mounts.values() { coverage.recheck(candidates, deadline)?; }
+        Ok(Some(Self { pins, foreign, memberships, descriptor_memberships, mapping_memberships, mounted,
+            closing_mounts: closing_mounts.into_values().collect() }))
     }
 
     fn recheck(&self, process: &ProcessScope, index: usize, candidates: &CandidateSet,
         runtime: Option<&Runtime>, request: &protocol::Request,
-        store_client: Option<&Client>, object_count: &Cell<usize>, deadline: Instant) -> io::Result<()>
+        store_client: Option<&Client>, all_resources: &[Option<References>],
+        object_count: &Cell<usize>, deadline: Instant) -> io::Result<()>
     {
         let task = &process.tasks[index];
         let pid = process.identity.pid;
         let base = scope_path(&task.scope);
         let mapping_base = scope_path(&task.mapping_scope);
-        let mut prove_negative = |held: &Held, fresh: bool| {
-            if fresh { charge_objects(object_count, 1)?; }
-            candidates.recheck_matches(&held.file, &task.scope, ReferenceKind::Fd,
-                self.mounted.as_ref(), deadline)?.require_native_negative()
-        };
+        let mut prove_negative = CandidateNegativeProof { candidates, object_count, process,
+            coverage: ProofCoverage::Retained { references: all_resources }, collecting: false, deadline };
+        for coverage in &self.closing_mounts { coverage.recheck(candidates, deadline)?; }
         match &self.pins {
             Pins::Ordinary(pins) => process.recheck_resources(index, pins, deadline, Some(&mut prove_negative))?,
             Pins::Management(pins) => {
@@ -349,9 +784,7 @@ impl References {
         }
         for (index, (kind, held)) in self.pins.root().iter().map(|held| (ReferenceKind::Root, held))
             .chain(self.pins.cwd().iter().map(|held| (ReferenceKind::Cwd, held)))
-            .chain(self.pins.exe().iter().map(|held| (ReferenceKind::Exe, held)))
-            .chain(self.pins.descriptors().iter().map(|(_, held)| (ReferenceKind::Fd, held)))
-            .chain(self.pins.mappings().iter().map(|(_, held)| (ReferenceKind::Map, held))).enumerate()
+            .chain(self.pins.exe().iter().map(|held| (ReferenceKind::Exe, held))).enumerate()
         {
             qualify_object(held)?;
             // Repeat native namespace/backing proofs, not only inode equality.
@@ -366,6 +799,47 @@ impl References {
                 }
             }
         }
+        let descriptors = match &self.pins {
+            Pins::Ordinary(resources) => candidates.descriptor_matches(resources, &resources.descriptors,
+                task, self.mounted.as_ref(), true, deadline)?,
+            Pins::Management(pins) => {
+                let mut outcomes = Vec::with_capacity(pins.descriptors.len());
+                for (_, held) in &pins.descriptors {
+                    qualify_object(held)?;
+                    outcomes.push(candidates.recheck_matches(&held.file, &task.scope, ReferenceKind::Fd,
+                        self.mounted.as_ref(), deadline)?);
+                }
+                std::rc::Rc::new(outcomes)
+            }
+        };
+        if descriptors.len() != self.descriptor_memberships.len()
+            || !descriptors.iter().zip(self.descriptor_memberships.iter()).all(|(a, b)| same_matches(a, b)) {
+            return Err(io::Error::other("task descriptor membership or provenance changed"));
+        }
+        if self.foreign {
+            let root = self.pins.root().as_ref().ok_or_else(|| io::Error::other("proxy task lacks root"))?;
+            for (_, held) in self.pins.descriptors().iter().filter(|(_, held)| held.directory) {
+                if !objects::contained_directory(&held.file, &root.file, deadline)? {
+                    return Err(io::Error::other("proxy directory containment changed"));
+                }
+            }
+        }
+        let mappings = match &self.pins {
+            Pins::Ordinary(resources) => candidates.mapping_matches(resources, &resources.mappings, task, self.mounted.as_ref(), true, deadline)?,
+            Pins::Management(pins) => {
+                let mut outcomes = Vec::with_capacity(pins.mappings.len());
+                for (_, held) in &pins.mappings {
+                    qualify_object(held)?;
+                    outcomes.push(candidates.recheck_matches(&held.file, &task.scope, ReferenceKind::Map,
+                        self.mounted.as_ref(), deadline)?);
+                }
+                std::rc::Rc::new(outcomes)
+            }
+        };
+        if mappings.len() != self.mapping_memberships.len()
+            || !mappings.iter().zip(self.mapping_memberships.iter()).all(|(a, b)| same_matches(a, b)) {
+            return Err(io::Error::other("task mapping membership or provenance changed"));
+        }
         if self.foreign {
             let root = self.pins.root().as_ref().ok_or_else(|| io::Error::other("proxy task lacks root"))?;
             runtime.ok_or_else(|| io::Error::other("missing retained proxy proof"))?
@@ -379,27 +853,120 @@ impl References {
                 }
             }
         }
+        for coverage in &self.closing_mounts { coverage.recheck(candidates, deadline)?; }
         Ok(())
     }
 }
 
 impl ObservedProcess {
+    fn capture_pending(&mut self, request: &protocol::Request, candidates: &CandidateSet,
+        store_client: Option<&Client>, management: bool, runtime: &mut Option<Runtime>,
+        observation: &mut protocol::Observation, reference_count: &mut usize,
+        aliases: &mut AliasSeal, object_count: &Cell<usize>, total_tasks: &mut usize,
+        seal: bool, deadline: Instant) -> io::Result<()> {
+        loop {
+            let captured = (|| {
+                if self.scope.terminated()? { return self.recheck_retained(candidates, deadline); }
+                let _phase = self.scope.resource_phase(deadline)?;
+                if management && self.scope.tasks.len() != 1 {
+                    return Err(io::Error::other("server management task set changed"));
+                }
+                while self.references.len() < self.scope.tasks.len() {
+                    let index = self.references.len();
+                    let references = match References::collect(&self.scope, index, request, candidates,
+                        store_client, management, runtime, observation, reference_count, aliases,
+                        object_count, deadline) {
+                        Err(error) if error.kind() == io::ErrorKind::NotFound
+                            && self.scope.task_departed(index, deadline)? => None,
+                        result => result?,
+                    };
+                    // Keep successfully acquired capabilities even when charging
+                    // or a later task fails. No successful prefix is recaptured.
+                    self.references.push(references);
+                    if let Some(references) = self.references[index].as_ref() {
+                        let descriptors = match &references.pins {
+                            Pins::Ordinary(pins) => pins.uncharged_descriptor_pin_count(),
+                            Pins::Management(pins) => pins.descriptors.len(),
+                        };
+                        let mappings = match &references.pins {
+                            // Ordinary class pins reserve this same budget
+                            // before retention, even if task capture fails.
+                            Pins::Ordinary(_) => 0,
+                            Pins::Management(pins) => pins.mappings.len(),
+                        };
+                        charge_objects(object_count, references.pins.root().iter().count()
+                            + references.pins.cwd().iter().count() + references.pins.exe().iter().count()
+                            + descriptors + mappings)?;
+                    }
+                }
+                self.close_descriptors(candidates, object_count, true, deadline)?;
+                self.scope.recheck(deadline)?;
+                drop(_phase);
+                if seal {
+                    self.recheck(candidates, runtime.as_ref(), request, store_client, object_count, deadline)?;
+                    self.recheck_mounts(candidates, deadline)?;
+                }
+                Ok(())
+            })();
+            match captured {
+                Err(error) if task_membership_changed(&error) => {
+                    let added = self.scope.reconcile_tasks(deadline)?;
+                    *total_tasks = total_tasks.checked_add(added)
+                        .ok_or_else(|| io::Error::other("task count overflow"))?;
+                    if *total_tasks > TASK_LIMIT { return Err(io::Error::other("task census capacity")); }
+                }
+                Err(error) if process_lifecycle_error(&error) && self.scope.terminated()? => {
+                    return self.recheck_retained(candidates, deadline);
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn recheck_retained(&self, candidates: &CandidateSet, deadline: Instant) -> io::Result<()> {
+        for references in self.references.iter().flatten() {
+            if let Some(coverage) = &references.mounted { coverage.recheck_retained(candidates, deadline)?; }
+            for coverage in &references.closing_mounts { coverage.recheck_retained(candidates, deadline)?; }
+            match &references.pins {
+                Pins::Ordinary(pins) => pins.qualify_retained(deadline)?,
+                Pins::Management(pins) => {
+                    for held in pins.root.iter().chain(pins.cwd.iter()).chain(pins.exe.iter())
+                        .chain(pins.descriptors.iter().map(|(_, held)| held))
+                        .chain(pins.mappings.iter().map(|(_, held)| held)) {
+                        deadline_check(deadline)?;
+                        qualify_object(held)?;
+                    }
+                }
+            }
+        }
+        deadline_check(deadline)
+    }
+
     fn recheck(&self, candidates: &CandidateSet, runtime: Option<&Runtime>,
         request: &protocol::Request, store_client: Option<&Client>, object_count: &Cell<usize>,
         deadline: Instant) -> io::Result<()> {
+        if self.scope.terminated()? { return self.recheck_retained(candidates, deadline); }
         self.scope.recheck(deadline)?;
+        let _phase = self.scope.resource_phase(deadline)?;
         let all_terminal = whole_group_terminal(&self.scope.tasks);
         if self.references.len() != self.scope.tasks.len() {
             return Err(io::Error::other("unobserved task resources"));
         }
         for (index, task) in self.scope.tasks.iter().enumerate() {
-            if self.scope.task_departed(index, deadline)? { continue; }
+            if !self.scope.task_present(index, deadline)? {
+                if let Some(references) = &self.references[index] {
+                    if let Pins::Ordinary(pins) = &references.pins { pins.qualify_retained(deadline)?; }
+                    if let Some(coverage) = &references.mounted { coverage.recheck_retained(candidates, deadline)?; }
+                    for coverage in &references.closing_mounts { coverage.recheck_retained(candidates, deadline)?; }
+                }
+                continue;
+            }
             let references = self.references[index].as_ref()
                 .ok_or_else(|| io::Error::other("live task lacks resources"))?;
             let checked: io::Result<()> = (|| {
                 task.recheck(deadline)?;
                 references.recheck(&self.scope, index, candidates, runtime, request, store_client,
-                    object_count, deadline)?;
+                    &self.references, object_count, deadline)?;
                 if let Some(runtime) = runtime {
                     runtime.scoped_task(self.scope.identity.pid, task.identity.pid, all_terminal, deadline)?;
                 }
@@ -411,15 +978,29 @@ impl ObservedProcess {
                 result => result?,
             }
         }
+        self.close_descriptors(candidates, object_count, false, deadline)?;
         self.scope.recheck(deadline)
     }
 
+    fn close_descriptors(&self, candidates: &CandidateSet, object_count: &Cell<usize>,
+        collecting: bool, deadline: Instant) -> io::Result<()> {
+        let ordinary = self.references.iter().enumerate().filter_map(|(index, references)|
+            match references.as_ref().map(|references| &references.pins) {
+                Some(Pins::Ordinary(pins)) => Some((index, pins)), _ => None,
+            });
+        let mut prove = CandidateNegativeProof { candidates, object_count, process: &self.scope,
+            coverage: ProofCoverage::Retained { references: &self.references },
+            collecting, deadline };
+        self.scope.finish_resource_phase(ordinary, deadline, Some(&mut prove))
+    }
+
     fn recheck_mounts(&self, candidates: &CandidateSet, deadline: Instant) -> io::Result<()> {
+        if self.scope.terminated()? { return self.recheck_retained(candidates, deadline); }
         self.scope.recheck(deadline)?;
         for (index, references) in self.references.iter().enumerate() {
             let Some(mounted) = references.as_ref().and_then(|references| references.mounted.as_ref())
                 else { continue; };
-            if !self.scope.task_departed(index, deadline)? {
+            if self.scope.task_present(index, deadline)? {
                 match mounted.recheck(candidates, deadline) {
                     Ok(()) => continue,
                     Err(error) if error.kind() == io::ErrorKind::NotFound
@@ -435,10 +1016,10 @@ impl ObservedProcess {
         self.scope.recheck(deadline)
     }
 }
-impl<'a> Census<'a> {
+impl<'a, 'nonce> Census<'a, 'nonce> {
     pub fn collect(request: &'a protocol::Request, candidates: &CandidateSet,
         store_client: Option<&Client>, peer: &Peer, self_role: &'a SelfRole,
-        deadline: Instant) -> io::Result<Self>
+        survey: &'a RefCell<ProcessSurvey<'nonce>>, deadline: Instant) -> io::Result<Self>
     {
         deadline_check(deadline)?;
         self_role.recheck(deadline)?;
@@ -458,62 +1039,28 @@ impl<'a> Census<'a> {
                 complete: true, status: Status::NoCurrentReference, references_complete: true,
                 references: Vec::new(), unknown_reasons: Vec::new() });
         }
+        let object_count = std::rc::Rc::new(Cell::new(0));
         let mut census = Self { runtime: None, processes: Vec::new(), self_role, request,
-            aliases: AliasSeal::default(), object_count: Cell::new(0),
+            witnesses: Vec::new(), deferred_exits: Vec::new(),
+            memory_classes: MemoryClasses::with_budget(std::rc::Rc::clone(&object_count), OBJECT_LIMIT),
+            seen: Default::default(), total_tasks: 0, reference_count: 0,
+            scope_frozen: false, aliases: AliasSeal {
+                retained_object_count: std::rc::Rc::clone(&object_count), ..AliasSeal::default()
+            }, object_count, survey,
             observation: protocol::Observation { complete: true, process_count: 0, task_count: 0,
                 roots, receipt: Vec::new() } };
-        let pids = numbers("/proc", deadline)?;
-        let mut total_tasks = 0usize;
-        let mut reference_count = 0usize;
-        for pid in &pids {
-            // No unpinned process_gone shortcut: discovery churn is UNKNOWN.
-            let process = ProcessScope::discover(*pid, deadline)?;
-            let management = *pid == self_role.pid();
-            if management && process.tasks.len() != 1 {
-                return Err(io::Error::other("server management task set changed"));
-            }
-            total_tasks += process.tasks.len();
-            if total_tasks > TASK_LIMIT { return Err(io::Error::other("task census capacity")); }
-            let mut resources = Vec::with_capacity(process.tasks.len());
-            for index in 0..process.tasks.len() {
-                // Still inspect any root/cwd held by a proven no-mm task.
-                let captured = References::collect(&process, index, request, candidates,
-                    store_client, management, &mut census.runtime, &mut census.observation,
-                    &mut reference_count, &mut census.aliases, &census.object_count, deadline);
-                let references = match captured {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound
-                        && process.task_departed(index, deadline)? => None,
-                    result => result?,
-                };
-                if let Some(references) = &references {
-                    charge_objects(&census.object_count, references.pins.root().iter().count()
-                        + references.pins.cwd().iter().count() + references.pins.exe().iter().count()
-                        + references.pins.descriptors().len() + references.pins.mappings().len())?;
-                }
-                resources.push(references);
-            }
-            // Discovery closes the complete group before resource capture.
-            // Close it again after every retained task slot has been collected;
-            // per-task resource checks never substitute for this sibling seal.
-            process.recheck(deadline)?;
-            census.processes.push(ObservedProcess { scope: process, references: resources });
-        }
-        if numbers("/proc", deadline)? != pids {
-            return Err(io::Error::other("full process membership changed"));
-        }
-        census.observation.process_count = u32::try_from(census.processes.len())
-            .map_err(|_| io::Error::other("process count overflow"))?;
-        census.observation.task_count = u32::try_from(total_tasks)
-            .map_err(|_| io::Error::other("task count overflow"))?;
+        candidates.begin_mapping_proof_phase();
+        census.reconcile_global(candidates, store_client, deadline)?;
         // Final reference closure may not grow this transaction's scope devices.
-        candidates.freeze_scope_devices(deadline)?;
-        census.recheck(candidates, store_client, deadline)?;
-        for root in &mut census.observation.roots {
-            if !root.complete || !root.references_complete { root.status = Status::Unknown; }
-            else if root.references.iter().any(|reference| reference.effect == ReferenceEffect::InUse) {
-                root.status = Status::InUse;
-            }
+        if let Err(error) = candidates.freeze_scope_devices(deadline) {
+            survey.borrow_mut().mark_global_failure("scope-freeze");
+            // No closing native negative is meaningful with an incomplete
+            // backing inventory. Keep UNKNOWN; do not misclassify every later
+            // process as independently failing the frozen prerequisite.
+            return Err(error);
         }
+        census.scope_frozen = true;
+        census.recheck(candidates, store_client, deadline)?;
         census.observation.receipt = format!(
             "all-uid-all-task-root-scoped-census-v1 processes={} tasks={} self_role=immutable-server-bootstrap self_tgid={} self_start={} peer_tgid={} peer_start={}\n",
             census.observation.process_count, census.observation.task_count,
@@ -522,78 +1069,655 @@ impl<'a> Census<'a> {
         Ok(census)
     }
 
-    fn recheck_selection(&self, deadline: Instant) -> io::Result<()> {
-        let pids = numbers("/proc", deadline)?;
-        if !pids.iter().copied().eq(self.processes.iter().map(|process| process.scope.identity.pid)) {
-            return Err(io::Error::other("full process membership did not close"));
-        }
-        for retained in &self.processes {
-            let current = ProcessScope::discover(retained.scope.identity.pid, deadline)?;
-            if !retained.scope.same_selection(&current, deadline)? {
-                return Err(io::Error::other("all-task identity credentials or membership changed"));
+    /// Cover additions, not equality of two all-host PID lists. Old pidfds and
+    /// proc inode capabilities remain retained; numeric reuse is a new admission.
+    fn reconcile_global(&mut self, candidates: &CandidateSet, store_client: Option<&Client>,
+        deadline: Instant) -> io::Result<()> {
+        self.reconcile_departed(candidates, deadline)?;
+        reconcile_additions(deadline, || {
+            let pending = pending_processes(&self.witnesses, &self.survey.borrow().failed,
+                numbers("/proc", deadline)?, deadline)?;
+            if pending.is_empty() { return Ok(false); }
+            for pid in pending {
+                self.seen.insert(pid);
+                self.survey.borrow_mut().discovered = Some(self.seen.len());
+                let witness = match ProcessWitness::capture(pid, deadline) {
+                    Ok(Some(witness)) => witness,
+                    Ok(None) => { self.survey.borrow_mut().prove(pid); continue; }
+                    Err(error) => {
+                        self.survey.borrow_mut().fail(pid, None, "witness", &error,
+                            NativeStatus::Unknown, NativeStatus::Unknown);
+                        continue;
+                    }
+                };
+                let captured = witness.discover(deadline);
+                let exited = witness.terminated()?;
+                self.witnesses.push(witness);
+                let witness_index = self.witnesses.len() - 1;
+                let mut scope = match captured {
+                    Ok(scope) => scope,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound && exited => {
+                        self.survey.borrow_mut().prove(pid);
+                        continue;
+                    }
+                    Err(error) => {
+                        if let Some(exit) = DeferredExit::new(pid, witness_index, None, &error) {
+                            self.deferred_exits.push(exit);
+                        }
+                        self.survey.borrow_mut().fail(pid, None, "discover", &error,
+                            NativeStatus::Unknown, NativeStatus::Unknown);
+                        continue;
+                    }
+                };
+                scope.use_memory_classes(std::rc::Rc::clone(&self.memory_classes))?;
+                self.total_tasks = self.total_tasks.checked_add(scope.tasks.len())
+                    .ok_or_else(|| io::Error::other("task count overflow"))?;
+                let mut process = ObservedProcess { scope, references: Vec::new(), witness_index };
+                let captured = if self.total_tasks > TASK_LIMIT {
+                    Err(io::Error::other("task census capacity"))
+                } else {
+                    process.capture_pending(self.request, candidates, store_client, pid == self.self_role.pid(),
+                        &mut self.runtime, &mut self.observation, &mut self.reference_count,
+                        &mut self.aliases, &self.object_count, &mut self.total_tasks, self.scope_frozen, deadline)
+                };
+                match captured {
+                    Ok(()) => self.survey.borrow_mut().prove(pid),
+                    Err(error) => {
+                        if let Some(exit) = DeferredExit::new(pid, witness_index, Some(self.processes.len()), &error) {
+                            self.deferred_exits.push(exit);
+                        }
+                        if candidates.retain_failed_task_view().is_err() { self.survey.borrow_mut().global_failure = true; }
+                        let (cwd, maps) = diagnostic_cwd_maps(&process.scope, candidates, deadline, Some(&process.references));
+                        self.survey.borrow_mut().fail(pid, Some(&process.scope), "resources", &error, cwd, maps);
+                    }
+                }
+                self.processes.push(process);
             }
-        }
-        if numbers("/proc", deadline)? != pids {
-            return Err(io::Error::other("full process membership changed during closure"));
+            Ok(true)
+        })?;
+        self.observation.process_count = u32::try_from(self.processes.len())
+            .map_err(|_| io::Error::other("process count overflow"))?;
+        self.observation.task_count = u32::try_from(self.total_tasks)
+            .map_err(|_| io::Error::other("task count overflow"))?;
+        Ok(())
+    }
+
+    fn reconcile_departed(&mut self, candidates: &CandidateSet, deadline: Instant) -> io::Result<()> {
+        for exit in &mut self.deferred_exits {
+            if exit.resolved { continue; }
+            let witness = &self.witnesses[exit.witness_index];
+            let process_index = exit.process_index;
+            let retained = || match process_index {
+                Some(index) => self.processes[index].recheck_retained(candidates, deadline),
+                None => Ok(()), // Discovery never collected resource capabilities.
+            };
+            if let Err(error) = exit.prove(witness, retained, &mut self.survey.borrow_mut(), deadline) {
+                // The original process failure remains authoritative. Never
+                // turn a failed retained proof into a global absence claim.
+                if !exit.resolved { return Err(error); }
+            }
         }
         Ok(())
     }
 
-    pub fn recheck(&self, candidates: &CandidateSet, store_client: Option<&Client>, deadline: Instant) -> io::Result<()> {
-        deadline_check(deadline)?;
-        match (&self.request.store, store_client) {
-            (Some(store), Some(client)) => client.recheck(store)?,
-            (None, None) => (),
-            _ => return Err(io::Error::other("store recheck authentication mismatch")),
+    fn recheck_selection(&mut self, candidates: &CandidateSet, store_client: Option<&Client>,
+        deadline: Instant) -> io::Result<()> {
+        for pid in numbers("/proc", deadline)? {
+            let mut covered = false;
+            for witness in self.witnesses.iter().filter(|witness| witness.pid == pid) {
+                if witness.covers_current(deadline)? { covered = true; break; }
+            }
+            if !covered { return Err(io::Error::other("new live process not captured")); }
         }
-        self.self_role.recheck(deadline)?;
-        candidates.recheck(deadline)?;
-        self.recheck_selection(deadline)?;
-        for process in &self.processes {
-            process.recheck(candidates, self.runtime.as_ref(), self.request, store_client,
-                &self.object_count, deadline)?;
+        for process in &mut self.processes {
+            if self.survey.borrow().failed.contains(&process.scope.identity.pid) { continue; }
+            match process.scope.recheck(deadline) {
+                Err(error) if task_membership_changed(&error) => {
+                    process.capture_pending(self.request, candidates, store_client,
+                        process.scope.identity.pid == self.self_role.pid(), &mut self.runtime,
+                        &mut self.observation, &mut self.reference_count, &mut self.aliases,
+                        &self.object_count, &mut self.total_tasks, self.scope_frozen, deadline)?;
+                }
+                Err(error) if process_lifecycle_error(&error) && process.scope.terminated()? => {
+                    process.recheck_retained(candidates, deadline)?;
+                }
+                result => result?,
+            }
         }
-        // Departed-task shortcuts never waive retained mount contributions.
-        for process in &self.processes {
-            process.recheck_mounts(candidates, deadline)?;
+        Ok(())
+    }
+
+    pub fn recheck(&mut self, candidates: &CandidateSet, store_client: Option<&Client>, deadline: Instant) -> io::Result<()> {
+        candidates.begin_mapping_proof_phase();
+        let opening: io::Result<()> = (|| {
+            deadline_check(deadline)?;
+            match (&self.request.store, store_client) {
+                (Some(store), Some(client)) => client.recheck(store)?,
+                (None, None) => (),
+                _ => return Err(io::Error::other("store recheck authentication mismatch")),
+            }
+            self.self_role.recheck(deadline)?;
+            candidates.recheck(deadline)?;
+            self.reconcile_global(candidates, store_client, deadline)
+        })();
+        if opening.is_err() {
+            let mut survey = self.survey.borrow_mut();
+            survey.global_failure = true; survey.phase = "global-opening";
         }
-        if let Some(runtime) = &self.runtime { runtime.recheck(deadline)?; }
-        self.recheck_selection(deadline)?;
-        candidates.recheck(deadline)?;
-        self.self_role.recheck(deadline)?;
-        if let (Some(store), Some(client)) = (&self.request.store, store_client) { client.recheck(store)?; }
-        self.aliases.recheck(deadline)?;
-        deadline_check(deadline)
+        for (process_index, process) in self.processes.iter_mut().enumerate() {
+            if Instant::now() >= deadline { self.survey.borrow_mut().phase = "deadline"; break; }
+            if self.survey.borrow().failed.contains(&process.scope.identity.pid) { continue; }
+            // Only typed births may reopen admission. Opaque/unsupported errors
+            // are sticky; neither the task nor object budget is reset.
+            let closed = loop {
+                let closed = process.recheck(candidates, self.runtime.as_ref(), self.request, store_client,
+                    &self.object_count, deadline).and_then(|()| process.recheck_mounts(candidates, deadline));
+                match closed {
+                    Err(error) if task_membership_changed(&error) => {
+                        let repaired = (|| {
+                            let added = process.scope.reconcile_tasks(deadline)?;
+                            self.total_tasks = self.total_tasks.checked_add(added)
+                                .ok_or_else(|| io::Error::other("task count overflow"))?;
+                            if self.total_tasks > TASK_LIMIT { return Err(io::Error::other("task census capacity")); }
+                            process.capture_pending(self.request, candidates, store_client,
+                                process.scope.identity.pid == self.self_role.pid(), &mut self.runtime,
+                                &mut self.observation, &mut self.reference_count, &mut self.aliases,
+                                &self.object_count, &mut self.total_tasks, self.scope_frozen, deadline)
+                        })();
+                        if let Err(error) = repaired { break Err(error); }
+                    }
+                    Err(error) if process_lifecycle_error(&error) && process.scope.terminated()? => {
+                        break process.recheck_retained(candidates, deadline);
+                    }
+                    result => break result,
+                }
+            };
+            match closed {
+                Ok(()) => self.survey.borrow_mut().prove(process.scope.identity.pid),
+                Err(error) => {
+                    if let Some(exit) = DeferredExit::new(process.scope.identity.pid,
+                        process.witness_index, Some(process_index), &error) {
+                        self.deferred_exits.push(exit);
+                    }
+                    let (cwd, maps) = diagnostic_cwd_maps(&process.scope, candidates, deadline, Some(&process.references));
+                    self.survey.borrow_mut().fail(process.scope.identity.pid, Some(&process.scope),
+                        "closure", &error, cwd, maps);
+                }
+            }
+        }
+        let mut closing_seal = "runtime";
+        let closing: io::Result<()> = (|| {
+            if let Some(runtime) = &self.runtime { runtime.recheck(deadline)?; }
+            closing_seal = "process-reconciliation";
+            self.reconcile_global(candidates, store_client, deadline)?;
+            closing_seal = "process-selection";
+            self.recheck_selection(candidates, store_client, deadline)?;
+            closing_seal = "candidate-roots";
+            candidates.recheck(deadline)?;
+            closing_seal = "self-role";
+            self.self_role.recheck(deadline)?;
+            closing_seal = "store";
+            if let (Some(store), Some(client)) = (&self.request.store, store_client) { client.recheck(store)?; }
+            closing_seal = "files-classes";
+            self.aliases.recheck(deadline)?;
+            closing_seal = "memory-classes";
+            self.memory_classes.recheck(deadline)?;
+            closing_seal = "deadline";
+            deadline_check(deadline)
+        })();
+        if let Err(error) = closing {
+            let mut survey = self.survey.borrow_mut();
+            let detail = error.to_string();
+            let bytes = detail.as_bytes();
+            eprintln!("worktree-holder-evidence: census-global-failure nonce={} producer={} phase=global-closing seal={} errno={} kind={:?} error_hex={} error_truncated={}",
+                survey.nonce, super::PRODUCER, closing_seal,
+                DiagnosticCount(error.raw_os_error().map(|errno| errno as usize)), error.kind(),
+                DiagnosticHex(&bytes[..bytes.len().min(512)]), bytes.len() > 512);
+            survey.global_failure = true; survey.phase = "global-closing";
+        }
+        if self.survey.borrow().incomplete() {
+            return Err(io::Error::other("one or more processes or global seals remain unproven"));
+        }
+        self.survey.borrow_mut().phase = "complete";
+        self.observation.task_count = u32::try_from(self.total_tasks)
+            .map_err(|_| io::Error::other("task count overflow"))?;
+        for root in &mut self.observation.roots {
+            if !root.complete || !root.references_complete { root.status = Status::Unknown; }
+            else if root.references.iter().any(|reference| reference.effect == ReferenceEffect::InUse) {
+                root.status = Status::InUse;
+            }
+        }
+        Ok(())
     }
 
     pub fn into_observation(mut self) -> (protocol::Observation, AliasSeal) {
         let mut slots = 0;
         let mut pins = 0;
         let mut objects = 0;
+        let mut seen_snapshots = std::collections::BTreeSet::new();
         for process in &self.processes {
             for references in process.references.iter().flatten() {
                 objects += references.pins.root().iter().count() + references.pins.cwd().iter().count()
-                    + references.pins.exe().iter().count() + references.pins.mappings().len();
+                    + references.pins.exe().iter().count();
                 if let Pins::Ordinary(resources) = &references.pins {
                     slots += resources.current_descriptor_count();
-                    let descriptor_pins = resources.descriptor_pin_count();
+                    let descriptor_pins = resources.unique_descriptor_pin_count(&mut seen_snapshots);
                     pins += descriptor_pins;
-                    objects += descriptor_pins;
+                    objects += descriptor_pins + resources.unique_mapping_pin_count(&mut seen_snapshots)
+                        + resources.closing_context_pin_count();
                 }
                 else {
-                    objects += references.pins.descriptors().len();
+                    objects += references.pins.descriptors().len() + references.pins.mappings().len();
                 }
             }
         }
         self.observation.receipt.extend_from_slice(format!(
+            "reconciled_processes={} reconciled_tasks={}\n",
+            self.observation.process_count, self.observation.task_count).as_bytes());
+        self.observation.receipt.extend_from_slice(format!(
             "retained_objects={} ordinary_sealed_descriptor_slots={} ordinary_retained_descriptor_pins={}\n",
             objects, slots, pins).as_bytes());
+        self.aliases.retained_processes = self.processes;
+        self.aliases.retained_witnesses = self.witnesses;
+        self.aliases.retained_runtime = self.runtime;
+        self.aliases.retained_object_count = self.object_count;
+        self.aliases.retained_memory_classes = Some(self.memory_classes);
         (self.observation, self.aliases)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "isolated root Linux, native temp filesystem, KCMP_FILES/VM/FS and mount namespaces; HOLDER_MEMORY_FIXTURE; serial"]
+    fn actual_shared_descriptor_batches_keep_mount_views_and_positive_veto() {
+        use std::io::{BufRead, Write};
+        use std::os::unix::fs::MetadataExt;
+        use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+        use std::rc::Rc;
+        use super::super::candidates::owned_kernel_test_support::{descriptor_proof_work, fixture_set};
+        struct Owned {
+            child: Child, input: Option<ChildStdin>,
+            output: std::io::BufReader<ChildStdout>, root: std::path::PathBuf,
+        }
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                self.input.take();
+                let _ = self.child.wait();
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let executable = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .or_else(|| option_env!("HOLDER_MEMORY_FIXTURE").map(std::ffi::OsString::from))
+            .expect("provide the packaged native memory fixture in HOLDER_MEMORY_FIXTURE");
+        for (mode, tasks, contexts, regular_fds, positive) in [
+            ("fd-threads", 129usize, 1usize, 64usize, false),
+            ("split-mount-fd-threads", 9, 2, 64, false),
+            ("split-mount-single-fd-threads", 9, 2, 1, true),
+        ] {
+            let root = std::env::temp_dir().join(format!("holder-descriptor-batch-{}-{}",
+                std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            std::fs::create_dir(&root).unwrap();
+            let candidate = root.join("candidate");
+            std::fs::create_dir(&candidate).unwrap();
+            let payload = if positive { candidate.join("payload") } else { root.join("outside") };
+            std::fs::write(&payload, [0u8; 4096]).unwrap();
+            let payload_metadata = std::fs::metadata(&payload).unwrap();
+            let payload_identity = (payload_metadata.dev(), payload_metadata.ino());
+            let mut child = Command::new(&executable).arg(mode).arg(&payload)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let input = child.stdin.take();
+            let output = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut owner = Owned { child, input, output, root };
+            let mut ready = String::new();
+            assert_ne!(owner.output.read_line(&mut ready).unwrap(), 0);
+            let ready = ready.split_whitespace().collect::<Vec<_>>();
+            assert_eq!(ready.len(), 3);
+            assert_eq!(ready[0], "READY");
+            assert_eq!(ready[1].parse::<u32>().unwrap(), owner.child.id());
+            let last_tid = ready[2].parse::<u32>().unwrap();
+            assert!(linux::same_task_descriptor_table(owner.child.id(), last_tid).unwrap());
+            let leader_mount = std::fs::metadata(format!("/proc/{}/ns/mnt", owner.child.id())).unwrap().ino();
+            let thread_mount = std::fs::metadata(format!("/proc/{last_tid}/ns/mnt")).unwrap().ino();
+            assert_eq!(leader_mount == thread_mount, contexts == 1,
+                "the split case must really unshare CLONE_NEWNS, not only a Rust view label");
+            let deadline = Instant::now() + std::time::Duration::from_secs(30);
+            let count = Rc::new(Cell::new(0));
+            let mut scope = ProcessScope::discover(owner.child.id(), deadline).unwrap();
+            scope.use_memory_classes(MemoryClasses::with_budget(Rc::clone(&count), OBJECT_LIMIT)).unwrap();
+            assert_eq!(scope.tasks.len(), tasks);
+            let candidates = fixture_set(std::slice::from_ref(&candidate));
+            let request = protocol::Request { version: 2, nonce: "00000000000000000000000000000000".into(),
+                kind: protocol::Kind::Worktree, paths: vec![candidate.clone()], store: None };
+            let mut observation = protocol::Observation { complete: true, process_count: 1,
+                task_count: u32::try_from(tasks).unwrap(), receipt: Vec::new(),
+                roots: vec![RootEvidence { path: candidate, identity: Some(candidates.get(0).identity.clone()),
+                    complete: true, status: Status::NoCurrentReference, references_complete: true,
+                    references: Vec::new(), unknown_reasons: Vec::new() }] };
+            let mut observed = ObservedProcess { scope, references: Vec::new(), witness_index: 0 };
+            let (mut runtime, mut total_references, mut aliases, mut total_tasks) =
+                (None, 0, AliasSeal::default(), tasks);
+            observed.capture_pending(&request, &candidates, None, false, &mut runtime,
+                &mut observation, &mut total_references, &mut aliases, &count, &mut total_tasks,
+                false, deadline).unwrap();
+            assert!(runtime.is_none());
+            let initial = observed.references.iter().flatten().next().unwrap();
+            let Pins::Ordinary(initial) = &initial.pins else { unreachable!() };
+            let fd_count = initial.descriptors.len();
+            assert_eq!(initial.descriptors.iter().filter(|(_, held)|
+                held.identity == payload_identity).count(), regular_fds);
+            for references in observed.references.iter().flatten() {
+                let Pins::Ordinary(pins) = &references.pins else { unreachable!() };
+                assert!(Rc::ptr_eq(&initial.descriptors, &pins.descriptors),
+                    "all threads must retain the same real KCMP_FILES snapshot");
+            }
+            if positive {
+                let tids = observation.roots[0].references.iter()
+                    .filter(|reference| reference.reference == ReferenceKind::Fd)
+                    .map(|reference| reference.tid).collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(tids.len(), tasks, "sharing must not collapse logical positive task effects");
+                // The last (split-namespace) task contributed the latest
+                // ledger revision. Its initial positive must remain a veto
+                // even when the raw repair callback hits that exact cache.
+                let index = observed.scope.task_index(last_tid).unwrap();
+                let references = observed.references[index].as_ref().unwrap();
+                let Pins::Ordinary(pins) = &references.pins else { unreachable!() };
+                descriptor_proof_work(true);
+                let mut proof = CandidateNegativeProof { candidates: &candidates, object_count: &count,
+                    process: &observed.scope,
+                    coverage: ProofCoverage::Retained { references: &observed.references },
+                    collecting: true, deadline };
+                let error = proof.descriptors(&observed.scope.tasks[index], pins, &pins.descriptors, false).unwrap_err();
+                assert!(error.to_string().contains("lacks native negative proof"));
+                assert_eq!(descriptor_proof_work(false), (0, 0), "the retained positive must veto on a real cache hit");
+            } else {
+                candidates.begin_mapping_proof_phase();
+                descriptor_proof_work(true);
+                let mut proof = CandidateNegativeProof { candidates: &candidates, object_count: &count,
+                    process: &observed.scope,
+                    coverage: ProofCoverage::Retained { references: &observed.references },
+                    collecting: true, deadline };
+                for (index, references) in observed.references.iter().enumerate() {
+                    let references = references.as_ref().unwrap();
+                    let Pins::Ordinary(pins) = &references.pins else { unreachable!() };
+                    proof.descriptors(&observed.scope.tasks[index], pins, &pins.descriptors, false).unwrap();
+                }
+                assert_eq!(descriptor_proof_work(false), (contexts, contexts * fd_count),
+                    "native FD work must scale with qualified views, not task aliases");
+                candidates.freeze_scope_devices(deadline).unwrap();
+                candidates.begin_mapping_proof_phase();
+                descriptor_proof_work(true);
+                observed.recheck(&candidates, None, &request, None, &count, deadline).unwrap();
+                assert_eq!(descriptor_proof_work(false), (contexts, contexts * fd_count),
+                    "logical final closure must use fresh phase-qualified vectors with the same view split");
+                assert!(observation.roots[0].references.is_empty());
+            }
+            // Drive an actual shared FD disappearance through the production
+            // descriptor close/repair/witness route, not just the callback.
+            if !positive { candidates.begin_mapping_proof_phase(); }
+            descriptor_proof_work(true);
+            NATIVE_DESCRIPTOR_BATCHES.with(|batches| batches.set(0));
+            owner.input.as_mut().unwrap().write_all(b"c").unwrap();
+            owner.input.as_mut().unwrap().flush().unwrap();
+            let mut ack = String::new();
+            assert_ne!(owner.output.read_line(&mut ack).unwrap(), 0);
+            assert_eq!(ack.trim(), "CLOSED");
+            let closed = observed.close_descriptors(&candidates, &count, true, deadline);
+            assert!(NATIVE_DESCRIPTOR_BATCHES.with(Cell::get) > 0,
+                "the production FD repair must invoke the real batch override");
+            let (vectors, pins) = descriptor_proof_work(false);
+            if positive {
+                assert!(closed.unwrap_err().to_string().contains("lacks native negative proof"));
+                assert!(vectors <= contexts && pins <= contexts * fd_count,
+                    "retained positive snapshots veto before collecting a replacement");
+            } else {
+                closed.unwrap();
+                assert!(vectors > 0 && vectors <= 2 * contexts);
+                assert!(pins <= contexts * (2 * fd_count - 1),
+                    "initial and replacement FD snapshots have bounded per-view proof work");
+                assert!(observation.roots[0].references.is_empty());
+            }
+            assert!(count.get() <= OBJECT_LIMIT);
+        }
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux, native temp filesystem, KCMP_VM/FS; HOLDER_MEMORY_FIXTURE; serial"]
+    fn actual_raw_mapping_repair_proofs_share_context_work_and_keep_positive_veto() {
+        use std::io::{BufRead, Write};
+        use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+        use std::rc::Rc;
+        use super::super::candidates::owned_kernel_test_support::{mapping_proof_work, fixture_set};
+        struct Owned {
+            child: Child, input: Option<ChildStdin>,
+            output: std::io::BufReader<ChildStdout>, root: std::path::PathBuf,
+        }
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                self.input.take();
+                let _ = self.child.wait();
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let executable = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .or_else(|| option_env!("HOLDER_MEMORY_FIXTURE").map(std::ffi::OsString::from))
+            .expect("provide the packaged native memory fixture in HOLDER_MEMORY_FIXTURE");
+        for (mode, tasks, contexts, positive) in [
+            ("large-threads", 129usize, 1usize, false),
+            ("split-fs-threads", 9, 2, false),
+            ("split-fs-threads", 9, 2, true),
+        ] {
+            let root = std::env::temp_dir().join(format!("holder-raw-map-proof-{}-{}",
+                std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            std::fs::create_dir(&root).unwrap();
+            let candidate = root.join("candidate");
+            std::fs::create_dir(&candidate).unwrap();
+            let mapped = if positive { candidate.join("payload") } else { root.join("outside") };
+            std::fs::write(&mapped, [0u8; 4096]).unwrap();
+            let mut child = Command::new(&executable).arg(mode).arg(&mapped)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let input = child.stdin.take();
+            let output = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut owner = Owned { child, input, output, root };
+            let mut ready = String::new();
+            assert_ne!(owner.output.read_line(&mut ready).unwrap(), 0);
+            let ready = ready.split_whitespace().collect::<Vec<_>>();
+            assert_eq!(ready.len(), 3);
+            assert_eq!(ready[0], "READY");
+            assert_eq!(ready[1].parse::<u32>().unwrap(), owner.child.id());
+            let deadline = Instant::now() + std::time::Duration::from_secs(30);
+            let count = Rc::new(Cell::new(0));
+            let classes = MemoryClasses::with_budget(Rc::clone(&count), OBJECT_LIMIT);
+            let mut scope = ProcessScope::discover(owner.child.id(), deadline).unwrap();
+            scope.use_memory_classes(classes).unwrap();
+            assert_eq!(scope.tasks.len(), tasks);
+            for (index, task) in scope.tasks.iter().enumerate() {
+                assert_eq!(scope.task_index(task.identity.pid).unwrap(), index);
+            }
+            let candidates = fixture_set(std::slice::from_ref(&candidate));
+            let request = protocol::Request { version: 2, nonce: "00000000000000000000000000000000".into(),
+                kind: protocol::Kind::Worktree, paths: vec![candidate.clone()], store: None };
+            let mut observation = protocol::Observation { complete: true, process_count: 1,
+                task_count: u32::try_from(tasks).unwrap(),
+                receipt: Vec::new(), roots: vec![RootEvidence { path: candidate,
+                    identity: Some(candidates.get(0).identity.clone()), complete: true,
+                    status: Status::NoCurrentReference, references_complete: true,
+                    references: Vec::new(), unknown_reasons: Vec::new() }] };
+            let mut observed = ObservedProcess { scope, references: Vec::new(), witness_index: 0 };
+            let mut runtime = None;
+            let mut references = 0;
+            let mut aliases = AliasSeal::default();
+            let mut total_tasks = tasks;
+            observed.capture_pending(&request, &candidates, None, false, &mut runtime,
+                &mut observation, &mut references, &mut aliases, &count, &mut total_tasks,
+                false, deadline).unwrap();
+            assert!(runtime.is_none(), "the owned fixture must use actual native proofs");
+            let initial_maps = observed.references.iter().flatten().find_map(|references|
+                match &references.pins { Pins::Ordinary(pins) => Some(pins.mappings.len()), _ => None }).unwrap();
+            assert!(initial_maps > 0);
+            let before = count.get();
+            // Keep initial positive vectors eligible in the veto case: an
+            // initial positive must NEVER become a reusable repair negative.
+            if !positive { candidates.begin_mapping_proof_phase(); }
+            native_proof_work(true);
+            mapping_proof_work(true);
+            owner.input.as_mut().unwrap().write_all(b"r").unwrap();
+            owner.input.as_mut().unwrap().flush().unwrap();
+            let mut ack = String::new();
+            assert_ne!(owner.output.read_line(&mut ack).unwrap(), 0);
+            assert_eq!(ack.trim(), "REMAPPED");
+            let closed = observed.close_descriptors(&candidates, &count, true, deadline);
+            let (objects, batches, logical_maps) = native_proof_work(false);
+            let (vectors, native_maps) = mapping_proof_work(false);
+            if positive {
+                let error = closed.unwrap_err();
+                assert!(error.to_string().contains("lacks native negative proof"));
+                assert!(batches > 0, "the real raw mapping repair proof must execute");
+                assert_eq!((vectors, native_maps), (0, 0), "the retained positive itself vetoes repair");
+                assert_eq!(count.get(), before, "a positive cannot advance to a new repair snapshot");
+                assert_eq!(observation.roots[0].references.iter().filter(|reference|
+                    reference.reference == ReferenceKind::Map).count(), tasks);
+            } else {
+                closed.unwrap();
+                assert_eq!(objects, 0, "mapping repair must not fall back to per-object callbacks");
+                assert!(batches >= tasks && logical_maps > native_maps,
+                    "exercise real per-alias raw repair/witness callbacks, not only collection cache hits");
+                assert_eq!(vectors, contexts + 1,
+                    "one old snapshot proof, then one repaired snapshot proof per native FS context");
+                assert!(native_maps <= (contexts + 1) * initial_maps);
+                assert!(count.get() > before && count.get() <= OBJECT_LIMIT);
+                for references in observed.references.iter().flatten() {
+                    let Pins::Ordinary(pins) = &references.pins else { unreachable!() };
+                    assert_eq!(pins.mapping_generation(), 1);
+                }
+            }
+            // Exercise the retained process-closing witness boundary after
+            // native pidfd-qualified group departure, without live proc reads.
+            owner.input.take();
+            assert!(owner.child.wait().unwrap().success());
+            assert!(observed.scope.terminated().unwrap());
+            native_proof_work(true);
+            mapping_proof_work(true);
+            let index = observed.references.iter().position(Option::is_some).unwrap();
+            assert!(observed.scope.task_departed(index, deadline).unwrap());
+            let references = observed.references[index].as_ref().unwrap();
+            let Pins::Ordinary(pins) = &references.pins else { unreachable!() };
+            let mut proof = CandidateNegativeProof { candidates: &candidates, object_count: &count,
+                process: &observed.scope,
+                coverage: ProofCoverage::Retained { references: &observed.references },
+                collecting: true, deadline };
+            let result = proof.mappings(&observed.scope.tasks[index], pins, &pins.mappings);
+            if positive {
+                assert!(result.unwrap_err().to_string().contains("lacks native negative proof"));
+            } else { result.unwrap(); }
+            let (objects, batches, logical_maps) = native_proof_work(false);
+            assert_eq!(batches, 1);
+            assert_eq!(logical_maps, initial_maps);
+            assert!(objects > 0 && objects <= initial_maps);
+            if !positive { assert_eq!(objects, initial_maps); }
+            assert_eq!(mapping_proof_work(false), (0, 0), "departed witnesses never require a live context cache");
+        }
+    }
+
+    #[test]
+    fn global_admission_keeps_the_original_deadline_and_cumulative_object_budget() {
+        let mut calls = 0;
+        let expired = reconcile_additions(Instant::now(), || {
+            calls += 1;
+            Ok(false)
+        }).unwrap_err();
+        assert_eq!(expired.kind(), io::ErrorKind::Other);
+        assert_eq!(expired.to_string(), "process census deadline");
+        assert_eq!(calls, 0, "an expired census cannot start a fresh admission window");
+
+        let count = Cell::new(OBJECT_LIMIT - 5);
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let exhausted = reconcile_additions(deadline, || {
+            calls += 1;
+            charge_objects(&count, 1)?;
+            Ok(true)
+        });
+        assert!(exhausted.is_err());
+        assert_eq!(calls, 6, "five admissions consume one shared budget, not five fresh budgets");
+        assert_eq!(count.get(), OBJECT_LIMIT);
+        let overflow = reconcile_additions(deadline, || {
+            charge_objects(&count, usize::MAX)?;
+            Ok(false)
+        });
+        assert!(overflow.is_err(), "accounting overflow cannot certify an empty pending set");
+        assert_eq!(count.get(), OBJECT_LIMIT);
+
+        // These are global closure failures, never native negative evidence.
+        for error in [expired, exhausted.unwrap_err(), overflow.unwrap_err()] {
+            let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+            survey.mark_global_failure("global-closing");
+            assert!(survey.global_failure && survey.incomplete(), "{error}");
+        }
+    }
+
+    #[test]
+    #[ignore = "requires isolated Linux root with native process scope visibility"]
+    fn actual_six_successive_native_admissions_retain_one_graph_without_recapture() {
+        use std::process::{Child, Command, Stdio};
+        use std::time::Duration;
+        struct Owned(Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut workers = Vec::new();
+        let mut witnesses: Vec<ProcessWitness> = Vec::new();
+        let mut scopes = Vec::new();
+        let mut generations = std::collections::BTreeSet::new();
+        let mut captures = std::collections::BTreeMap::new();
+        let mut enumerations = 0;
+        reconcile_additions(deadline, || {
+            // Each round creates one actual unique process, not a scripted PID
+            // or a mock negative. The seventh round is the first empty pending
+            // set. Restrict only enumeration to this test's owned processes;
+            // every generation is captured and discovered by the real library.
+            if workers.len() < 6 {
+                workers.push(Owned(Command::new("sleep").arg("60")
+                    .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?));
+            }
+            enumerations += 1;
+            let pids = numbers("/proc", deadline)?.into_iter()
+                .filter(|pid| workers.iter().any(|worker| worker.0.id() == *pid));
+            let pending = pending_processes(&witnesses, &Default::default(), pids, deadline)?;
+            if pending.is_empty() { return Ok(false); }
+            assert_eq!(pending.len(), 1);
+            for pid in pending {
+                *captures.entry(pid).or_insert(0) += 1;
+                let witness = ProcessWitness::capture(pid, deadline)?
+                    .ok_or_else(|| io::Error::other("owned admission vanished"))?;
+                let scope = witness.discover(deadline)?;
+                assert!(generations.insert((scope.identity.pid, scope.identity.start)));
+                scope.recheck(deadline)?;
+                witnesses.push(witness);
+                scopes.push(scope);
+            }
+            Ok(true)
+        }).unwrap();
+        assert_eq!(enumerations, 7);
+        assert_eq!(generations.len(), 6);
+        assert_eq!(scopes.len(), 6);
+        assert_eq!(witnesses.len(), 6);
+        assert_eq!(captures.values().sum::<usize>(), 6);
+        assert!(captures.values().all(|count| *count == 1),
+            "later admissions must not recapture previously covered processes");
+        for scope in &scopes { scope.recheck(deadline).unwrap(); }
+        workers[0].0.kill().unwrap();
+        workers[0].0.wait().unwrap();
+        assert!(witnesses[0].terminated().unwrap());
+        assert_eq!(witnesses.len(), 6, "closed native witnesses remain retained");
+        assert_eq!(scopes.len(), 6, "closure never replaces the retained graph");
+        // Membership reconciliation alone grants no root-negative authority.
+        // Ordinary resource capture and every final alias/task seal still run
+        // in Census; this regression exercises only actual native admissions.
+    }
 
     #[test]
     fn repaired_descriptor_pins_share_the_existing_global_object_bound() {
@@ -607,10 +1731,15 @@ mod tests {
     }
 
     fn task() -> TaskScope {
-        TaskScope { tgid: 7, identity: Process { pid: 8, parent: 1, start: 101, state: b'S' },
-            uids: [9, 10, 11, 12], scope: File::open("/proc/self").unwrap(),
-            mapping_scope: File::open("/proc/self").unwrap(),
-            namespaces: Vec::new() }
+        let pid = std::process::id();
+        let scope = File::open("/proc/self").unwrap();
+        let mut task = TaskScope::capture(pid, pid, &scope, Instant::now() + std::time::Duration::from_secs(5)).unwrap();
+        // Receipt-only data below deliberately differs in every credential;
+        // these tests do not query native liveness of the modified metadata.
+        task.tgid = 7;
+        task.identity = Process { pid: 8, parent: 1, start: 101, state: b'S' };
+        task.uids = [9, 10, 11, 12];
+        task
     }
 
     fn observation() -> protocol::Observation {
@@ -657,15 +1786,15 @@ mod tests {
 
     #[test]
     fn renamed_member_or_changed_effect_never_closes() {
-        let before = MatchOutcome::Native(vec![matched()]);
+        let before = MatchOutcome::Native(vec![matched()].into());
         let mut renamed = matched();
         renamed.relative_path = "renamed".into();
-        assert!(!same_matches(&before, &MatchOutcome::Native(vec![renamed])));
+        assert!(!same_matches(&before, &MatchOutcome::Native(vec![renamed].into())));
         let mut active = matched();
         active.effect = ReferenceEffect::InUse;
-        assert!(!same_matches(&before, &MatchOutcome::Native(vec![active])));
+        assert!(!same_matches(&before, &MatchOutcome::Native(vec![active].into())));
         assert!(!same_matches(&before, &MatchOutcome::NeedsProxy));
-        assert!(!same_matches(&before, &MatchOutcome::Native(Vec::new())));
+        assert!(!same_matches(&before, &MatchOutcome::Native(Vec::new().into())));
     }
 
     #[test]
@@ -745,11 +1874,10 @@ mod tests {
         });
         let tid = ready_rx.recv().unwrap();
         let pid = std::process::id();
-        let scope = File::open(format!("/proc/{pid}/task/{tid}")).unwrap();
-        let task = TaskScope { tgid: pid, identity: client::process(tid).unwrap(),
-            uids: [0; 4], mapping_scope: scope.try_clone().unwrap(), scope, namespaces: Vec::new() };
-        let leader = client::process(pid).unwrap();
+        let scope = File::open(format!("/proc/{pid}")).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
+        let task = TaskScope::capture(pid, tid, &scope, deadline).unwrap();
+        let leader = client::process(pid).unwrap();
         let held = Held::pin(format!("/proc/{tid}/fd/{number}"), deadline).unwrap();
         let proof = LeaderFdAlias::capture(&leader, &task, number, &held, deadline).unwrap();
         proof.recheck(deadline).unwrap();
@@ -758,6 +1886,105 @@ mod tests {
         stop_tx.send(()).unwrap();
         thread.join().unwrap();
         assert!(proof.recheck(deadline).is_err());
+    }
+
+    #[test]
+    fn incomplete_native_diagnostics_never_become_negative_or_complete() {
+        let mut status = NativeStatus::Negative;
+        status.merge(NativeStatus::Unknown);
+        status.merge(NativeStatus::Negative);
+        assert!(status == NativeStatus::Unknown);
+        status.merge(NativeStatus::Positive);
+        assert!(status == NativeStatus::Positive);
+        let survey = ProcessSurvey::new("00000000000000000000000000000000");
+        assert!(survey.incomplete(), "setup failure is not an empty fully surveyed host");
+        assert!(survey.discovered.is_none());
+    }
+
+    #[test]
+    #[ignore = "requires isolated Linux root with native process scope visibility"]
+    fn actual_independent_owned_process_failures_aggregate_without_hiding_unvisited() {
+        use std::process::{Child, Command, Stdio};
+        use std::time::Duration;
+        struct Owned(Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let mut workers = (0..4).map(|_| Owned(Command::new("sleep").arg("60")
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()))
+            .collect::<Vec<_>>();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let scopes = workers.iter().map(|worker| ProcessScope::discover(worker.0.id(), deadline).unwrap())
+            .collect::<Vec<_>>();
+        let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+        survey.discovered = Some(scopes.len()); // Fourth owned process intentionally unvisited.
+        for index in 0..2 {
+            workers[index].0.kill().unwrap();
+            workers[index].0.wait().unwrap();
+            let failure = scopes[index].recheck(deadline).unwrap_err();
+            survey.fail(scopes[index].identity.pid, Some(&scopes[index]), "closure", &failure,
+                NativeStatus::Unknown, NativeStatus::Unknown);
+            // A second phase failing for the same TGID is not a second process.
+            survey.fail(scopes[index].identity.pid, Some(&scopes[index]), "mounts", &failure,
+                NativeStatus::Unknown, NativeStatus::Unknown);
+        }
+        scopes[2].recheck(deadline).unwrap();
+        survey.prove(scopes[2].identity.pid);
+        assert_eq!(survey.visited.len(), 3);
+        assert_eq!(survey.proven.len(), 1);
+        assert_eq!(survey.failed.len(), 2);
+        assert_eq!(survey.discovered.unwrap() - survey.visited.len(), 1);
+        assert!(survey.incomplete());
+        assert!(!survey.truncated);
+    }
+
+    #[test]
+    fn deferred_departure_admits_only_typed_lifecycle_errors() {
+        for errno in [2, 3] {
+            assert!(DeferredExit::new(1, 0, None, &io::Error::from_raw_os_error(errno)).is_some());
+        }
+        for errno in [1, 4, 13, 95, 110] {
+            assert!(DeferredExit::new(1, 0, None, &io::Error::from_raw_os_error(errno)).is_none());
+        }
+        assert!(DeferredExit::new(1, 0, None, &io::Error::other("candidate positive")).is_none());
+        assert!(DeferredExit::new(1, 0, None, &io::Error::other("unsupported path-bearing kernel object")).is_none());
+    }
+
+    #[test]
+    #[ignore = "real-root Linux native process pidfds; owned children; serial"]
+    fn actual_deferred_lifecycle_failure_requires_its_native_exit_and_is_consumed_once() {
+        struct Owned(std::process::Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let mut first = Owned(std::process::Command::new("sleep").arg("30").spawn().unwrap());
+        let second = Owned(std::process::Command::new("sleep").arg("30").spawn().unwrap());
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let first_witness = ProcessWitness::capture(first.0.id(), deadline).unwrap().unwrap();
+        let second_witness = ProcessWitness::capture(second.0.id(), deadline).unwrap().unwrap();
+        let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+        survey.discovered = Some(3); // One independent failure and one unvisited process survive.
+        let missing = io::Error::from_raw_os_error(2);
+        survey.fail(first.0.id(), None, "discover", &missing, NativeStatus::Unknown, NativeStatus::Unknown);
+        survey.fail(second.0.id(), None, "resources", &io::Error::from_raw_os_error(13),
+            NativeStatus::Unknown, NativeStatus::Unknown);
+        let mut exit = DeferredExit::new(first.0.id(), 0, None, &missing).unwrap();
+        assert!(!exit.prove(&first_witness, || panic!("live process cannot discharge"), &mut survey, deadline).unwrap());
+        assert!(exit.prove(&second_witness, || panic!("wrong witness cannot discharge"), &mut survey, deadline).is_err());
+        assert_eq!(survey.failed.len(), 2);
+        first.0.kill().unwrap();
+        first.0.wait().unwrap();
+        assert!(exit.prove(&first_witness, || Ok(()), &mut survey, deadline).unwrap());
+        assert!(survey.proven.contains(&first.0.id()));
+        assert_eq!(survey.failed.len(), 1);
+        assert!(survey.failed.contains(&second.0.id()));
+        assert_eq!(survey.discovered.unwrap() - survey.visited.len(), 1);
+        assert!(survey.incomplete());
+        // An old exited generation cannot clear a later failure for that PID.
+        survey.fail(first.0.id(), None, "resources", &io::Error::from_raw_os_error(13),
+            NativeStatus::Unknown, NativeStatus::Unknown);
+        assert!(!exit.prove(&first_witness, || panic!("consumed exit cannot discharge"), &mut survey, deadline).unwrap());
+        assert_eq!(survey.failed.len(), 2);
     }
 
 }

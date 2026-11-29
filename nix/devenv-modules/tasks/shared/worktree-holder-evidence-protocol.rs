@@ -1,4 +1,4 @@
-//! Shared holder-evidence v1 wire authority. No filesystem or absence authority
+//! Shared holder-evidence v2 wire authority. No filesystem or absence authority
 //! follows from decoding: enrollment, authentication and freshness are mandatory.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -8,7 +8,8 @@ pub const MAX_REQUEST: usize = 1024 * 1024;
 pub const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 pub const MAX_ROOTS: usize = 4096;
 pub const MAX_REFERENCES: usize = 65536;
-pub const TTL_NS: u64 = 30_000_000_000;
+pub const TTL_NS: u64 = 120_000_000_000;
+pub const MAX_CAPTURE_NS: u64 = 90_000_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind { Worktree, Store }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,7 +61,7 @@ pub struct Response {
     pub host_id: String, pub boot_id: String, pub capture: Capture, pub scope: Scope,
     pub roots: Vec<RootEvidence>,
 }
-fn invalid() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "invalid holder-evidence v1 frame") }
+fn invalid() -> io::Error { io::Error::new(io::ErrorKind::InvalidData, "invalid holder-evidence v2 frame") }
 pub fn hex(value: &str, length: usize) -> bool {
     value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
@@ -245,7 +246,7 @@ impl Request {
         let request = Self { version, nonce, kind, paths, store }; request.validate()?; Ok(request)
     }
     pub fn validate(&self) -> io::Result<()> {
-        if self.version != 1 || !hex(&self.nonce,32) || self.paths.is_empty() || self.paths.len() > MAX_ROOTS { return Err(invalid()); }
+        if self.version != 2 || !hex(&self.nonce,32) || self.paths.is_empty() || self.paths.len() > MAX_ROOTS { return Err(invalid()); }
         let mut seen = BTreeSet::new();
         for p in &self.paths { let s = p.to_str().ok_or_else(invalid)?; if !canonical_path(s) || !seen.insert(s) { return Err(invalid()); } }
         match (&self.kind, &self.store) {
@@ -258,7 +259,7 @@ impl Request {
     pub fn serialize(&self) -> io::Result<Vec<u8>> {
         use std::fmt::Write;
         self.validate()?;
-        let mut out = String::from("{\"version\":1,"); pair(&mut out,"nonce",&self.nonce); out.push(','); pair(&mut out,"kind",kind(self.kind));
+        let mut out = String::from("{\"version\":2,"); pair(&mut out,"nonce",&self.nonce); out.push(','); pair(&mut out,"kind",kind(self.kind));
         out.push_str(",\"paths\":[");
         for (i,p) in self.paths.iter().enumerate() { if i>0 { out.push(','); } quoted(&mut out,p.to_str().ok_or_else(invalid)?); }
         out.push(']');
@@ -269,9 +270,9 @@ impl Request {
         }
         out.push('}'); if out.len()>MAX_REQUEST { return Err(invalid()); } Ok(out.into_bytes())
     }
-    /// Frozen v1 ordered path digest input; canonical paths cannot contain NUL.
+    /// Frozen v2 ordered path digest input; canonical paths cannot contain NUL.
     pub fn paths_receipt(&self) -> Vec<u8> {
-        let mut out = b"holder-evidence-paths-v1\0".to_vec();
+        let mut out = b"holder-evidence-paths-v2\0".to_vec();
         out.extend_from_slice(kind(self.kind).as_bytes()); out.push(0);
         for p in &self.paths { out.extend_from_slice(p.as_os_str().as_encoded_bytes()); out.push(0); }
         out
@@ -280,7 +281,7 @@ impl Request {
 impl Response {
     pub fn serialize(&self) -> io::Result<Vec<u8>> {
         use std::fmt::Write;
-        let mut out = String::from("{\"version\":1,");
+        let mut out = String::from("{\"version\":2,");
         for (i,(key,value)) in [("nonce",self.nonce.as_str()),("kind",kind(self.kind)),("producerId",&self.producer_id),("policyId",&self.policy_id),("model","managed-cooperative-v1"),("hostId",&self.host_id),("bootId",&self.boot_id)].into_iter().enumerate() { if i>0 { out.push(','); } pair(&mut out,key,value); }
         out.push_str(",\"capture\":{"); decimal_pair(&mut out,"startedBootNs",self.capture.started_boot_ns); out.push(',');
         decimal_pair(&mut out,"finishedBootNs",self.capture.finished_boot_ns); out.push(','); decimal_pair(&mut out,"expiresBootNs",self.capture.expires_boot_ns);
@@ -314,7 +315,7 @@ impl Response {
     }
     pub fn parse(input: &[u8]) -> io::Result<Self> {
         let mut o = object(json(input,MAX_RESPONSE)?)?;
-        if number(take(&mut o,"version")?)? != 1 || text(&mut o,"model")? != "managed-cooperative-v1" { return Err(invalid()); }
+        if number(take(&mut o,"version")?)? != 2 || text(&mut o,"model")? != "managed-cooperative-v1" { return Err(invalid()); }
         let nonce=text(&mut o,"nonce")?; let kind=parse_kind(&text(&mut o,"kind")?)?;
         let producer_id=text(&mut o,"producerId")?; let policy_id=text(&mut o,"policyId")?;
         let host_id=text(&mut o,"hostId")?; let boot_id=text(&mut o,"bootId")?;
@@ -337,7 +338,7 @@ impl Response {
             || self.boot_id!=boot || self.scope.namespaces!=namespaces || self.scope.namespaces.contains(&0)
             || self.scope.requested_paths_digest!=paths_digest || !hex(paths_digest,64) || !hex(&self.scope.digest,64)
             || c.started_boot_ns>c.finished_boot_ns || c.finished_boot_ns>now || now>=c.expires_boot_ns
-            || c.finished_boot_ns-c.started_boot_ns>25_000_000_000 || c.started_boot_ns.checked_add(TTL_NS)!=Some(c.expires_boot_ns)
+            || c.finished_boot_ns-c.started_boot_ns>MAX_CAPTURE_NS || c.started_boot_ns.checked_add(TTL_NS)!=Some(c.expires_boot_ns)
             || self.roots.len()!=request.paths.len() || self.scope.process_count>self.scope.task_count { return Err(invalid()); }
         let mut total=0;
         for (r,path) in self.roots.iter().zip(&request.paths) {
@@ -424,13 +425,13 @@ pub fn codec_fixtures() -> io::Result<Vec<Vec<u8>>> {
             },
             _=>{roots[0]=unknown.clone();complete=false;},
         }
-        let request=Request {version:1,nonce:"0123456789abcdef0123456789abcdef".into(),kind:Kind::Worktree,paths:roots.iter().map(|r|r.path.clone()).collect(),store:None};
+        let request=Request {version:2,nonce:"0123456789abcdef0123456789abcdef".into(),kind:Kind::Worktree,paths:roots.iter().map(|r|r.path.clone()).collect(),store:None};
         let requested_paths_digest=super::digest::digest(request.paths_receipt(),deadline)?;
         let response=Response {
             nonce:request.nonce.clone(),kind:request.kind,
-            producer_id:"/nix/store/00000000000000000000000000000000-holder-evidence-codec-fixture".into(),
+            producer_id:"/nix/store/00000000000000000000000000000000-holder-evidence-codec-fixture-v2".into(),
             policy_id:"a".repeat(64),host_id:"b".repeat(64),boot_id:"00000000-0000-4000-8000-000000000001".into(),
-            capture:Capture {started_boot_ns:1_000_000_000,finished_boot_ns:2_000_000_000,expires_boot_ns:31_000_000_000},
+            capture:Capture {started_boot_ns:1_000_000_000,finished_boot_ns:2_000_000_000,expires_boot_ns:1_000_000_000+TTL_NS},
             scope:Scope {complete,process_count:1,task_count:2,namespaces:[4026531837,4026531836,4026531832,4026531833],requested_paths_digest,digest:"d".repeat(64)},
             roots,
         };
@@ -441,18 +442,18 @@ pub fn codec_fixtures() -> io::Result<Vec<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn request() -> Request { Request {version:1,nonce:"0123456789abcdef0123456789abcdef".into(),kind:Kind::Worktree,paths:vec!["/srv/worktrees/fixture".into()],store:None} }
+    fn request() -> Request { Request {version:2,nonce:"0123456789abcdef0123456789abcdef".into(),kind:Kind::Worktree,paths:vec!["/srv/worktrees/fixture".into()],store:None} }
     #[test]
     fn strict_request_roundtrip_and_rejections() {
         let r=request(); assert_eq!(Request::parse(&r.serialize().unwrap(),false).unwrap(),r);
-        for input in [r#"{"version":1,"version":1,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a"]}"#, r#"{"version":2,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a"]}"#, r#"{"version":1,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a","/a"]}"#, r#"{"version":1,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a/../b"]}"#] { assert!(Request::parse(input.as_bytes(),false).is_err()); }
+        for input in [r#"{"version":2,"version":2,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a"]}"#, r#"{"version":1,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a"]}"#, r#"{"version":2,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a","/a"]}"#, r#"{"version":2,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a/../b"]}"#] { assert!(Request::parse(input.as_bytes(),false).is_err()); }
         assert!(Request::parse(&vec![b' ';MAX_REQUEST+1],false).is_err());
     }
     #[test]
     fn store_adapter_roundtrip_never_becomes_generic_worktree_input() {
         let fields=["/srv/worktrees/fixture/.devenv/pnpm-store-pure-v1","8","9","7","8","0123456789abcdef0123456789abcdef","456"];
         let store=super::super::request::StoreRequest::parse(fields.into_iter().map(Into::into)).unwrap();
-        let r=Request {version:1,nonce:store.nonce.clone(),kind:Kind::Store,paths:vec![store.candidate.clone()],store:Some(store)};
+        let r=Request {version:2,nonce:store.nonce.clone(),kind:Kind::Store,paths:vec![store.candidate.clone()],store:Some(store)};
         let bytes=r.serialize().unwrap();
         assert_eq!(Request::parse(&bytes,true).unwrap(),r);
         assert!(Request::parse(&bytes,false).is_err());
@@ -465,7 +466,7 @@ mod tests {
         bytes.resize(MAX_REQUEST,b' ');
         assert_eq!(Request::parse(&bytes,false).unwrap(),r);
         bytes.push(b' '); assert!(Request::parse(&bytes,false).is_err());
-        assert_eq!(r.paths_receipt(),b"holder-evidence-paths-v1\0worktree\0/srv/worktrees/fixture\0");
+        assert_eq!(r.paths_receipt(),b"holder-evidence-paths-v2\0worktree\0/srv/worktrees/fixture\0");
         let mut two=r.clone(); two.paths.push("/srv/worktrees/second".into());
         let receipt=two.paths_receipt(); two.paths.reverse(); assert_ne!(two.paths_receipt(),receipt);
         let mut many=r; many.paths=(0..MAX_ROOTS).map(|i|PathBuf::from(format!("/srv/worktrees/{i}"))).collect();
@@ -475,14 +476,14 @@ mod tests {
     #[test]
     fn strict_json_escapes_types_and_unknown_fields() {
         for input in [
-            r#"{"version":1,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a"],"extra":null}"#,
-            r#"{"version":"1","nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a"]}"#,
-            r#"{"version":01,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a"]}"#,
-            r#"{"version":1,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a\u0000b"]}"#,
-            r#"{"version":1,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a\ud800"]}"#,
-            r#"{"version":1,"nonce":"0123456789abcdef0123456789abcdef","kind":"store","paths":["/a"]}"#,
+            r#"{"version":2,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a"],"extra":null}"#,
+            r#"{"version":"2","nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a"]}"#,
+            r#"{"version":02,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a"]}"#,
+            r#"{"version":2,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a\u0000b"]}"#,
+            r#"{"version":2,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a\ud800"]}"#,
+            r#"{"version":2,"nonce":"0123456789abcdef0123456789abcdef","kind":"store","paths":["/a"]}"#,
         ] { assert!(Request::parse(input.as_bytes(),false).is_err()); }
-        let unicode=r#"{"version":1,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a\ud801\udc00"]}"#;
+        let unicode=r#"{"version":2,"nonce":"0123456789abcdef0123456789abcdef","kind":"worktree","paths":["/a\ud801\udc00"]}"#;
         assert_eq!(Request::parse(unicode.as_bytes(),false).unwrap().paths,[PathBuf::from("/a\u{10400}")]);
     }
     #[test]
@@ -519,8 +520,18 @@ mod tests {
             let r=Response::parse(&bytes).unwrap(); assert_eq!(r.serialize().unwrap(),bytes);
             let mut req=request();req.paths=r.roots.iter().map(|root|root.path.clone()).collect();
             let paths=super::super::digest::digest(req.paths_receipt(),std::time::Instant::now()+std::time::Duration::from_secs(1)).unwrap();
-            let valid=|r:&Response,now|r.validate(&req,"/nix/store/00000000000000000000000000000000-holder-evidence-codec-fixture",&"a".repeat(64),&"b".repeat(64),"00000000-0000-4000-8000-000000000001",[4026531837,4026531836,4026531832,4026531833],&paths,now);
-            valid(&r,3_000_000_000).unwrap(); assert!(valid(&r,31_000_000_000).is_err());
+            let valid=|r:&Response,now|r.validate(&req,"/nix/store/00000000000000000000000000000000-holder-evidence-codec-fixture-v2",&"a".repeat(64),&"b".repeat(64),"00000000-0000-4000-8000-000000000001",[4026531837,4026531836,4026531832,4026531833],&paths,now);
+            valid(&r,3_000_000_000).unwrap(); assert!(valid(&r,1_000_000_000+TTL_NS).is_err());
+            valid(&r,r.capture.expires_boot_ns-1).unwrap();
+            let mut boundary=r.clone();
+            boundary.capture.finished_boot_ns=boundary.capture.started_boot_ns+MAX_CAPTURE_NS;
+            valid(&boundary,boundary.capture.finished_boot_ns).unwrap();
+            boundary.capture.finished_boot_ns+=1;
+            assert!(valid(&boundary,boundary.capture.finished_boot_ns).is_err());
+            for version in ["1", "3"] {
+                let old=String::from_utf8(bytes.clone()).unwrap().replacen("\"version\":2",&format!("\"version\":{version}"),1);
+                assert!(Response::parse(old.as_bytes()).is_err());
+            }
             let mut wrong=r.clone(); wrong.nonce="f".repeat(32); assert!(valid(&wrong,3_000_000_000).is_err());
             let mut wrong=r.clone(); wrong.roots.clear(); assert!(valid(&wrong,3_000_000_000).is_err());
             let mut wrong=r.clone(); wrong.scope.complete=false; wrong.roots[0].status=Status::NoCurrentReference; assert!(valid(&wrong,3_000_000_000).is_err());

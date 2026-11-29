@@ -8,7 +8,7 @@ pub struct Mount {
     pub parent: u64,
     pub device_major: u32,
     pub device_minor: u32,
-    pub root: PathBuf,
+    pub root: super::namespace::NamespaceRoot,
     pub point: PathBuf,
     pub options: String,
     pub optional: Vec<String>,
@@ -24,7 +24,7 @@ fn number<T: std::str::FromStr>(value: &str) -> Result<T, &'static str> {
     value.parse().map_err(|_| "mount numeric overflow")
 }
 
-fn pathname(value: &str) -> Result<PathBuf, &'static str> {
+fn decoded_name(value: &str) -> Result<PathBuf, &'static str> {
     let mut decoded = Vec::with_capacity(value.len());
     let bytes = value.as_bytes();
     let mut index = 0;
@@ -48,10 +48,25 @@ fn pathname(value: &str) -> Result<PathBuf, &'static str> {
             index += 1;
         }
     }
-    if !decoded.starts_with(b"/") {
-        return Err("relative mount pathname");
-    }
     Ok(std::ffi::OsString::from_vec(decoded).into())
+}
+
+fn pathname(value: &str) -> Result<PathBuf, &'static str> {
+    let path = decoded_name(value)?;
+    if !path.is_absolute() { return Err("relative mount pathname"); }
+    Ok(path)
+}
+
+fn mount_root(value: &str, kind: &str) -> Result<super::namespace::NamespaceRoot, &'static str> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = decoded_name(value)?;
+    // mountinfo's nsfs root is a namespace-object name, not a relative backing
+    // path. The kind below selects syntax only: unlike statmount's filesystem
+    // magic it is not kernel identity attestation. Path consumers must still
+    // call NamespaceRoot::path(), which refuses namespace objects.
+    super::namespace::mount_root(name.as_os_str().as_bytes(),
+        if kind == "nsfs" { 0x6e736673 } else { 0 }, kind)
+        .map_err(|_| "unsupported mount root")
 }
 
 /// Decode a complete bounded snapshot. Textual backing paths are never trusted
@@ -82,7 +97,7 @@ pub fn parse(snapshot: &str) -> Result<BTreeMap<u64, Mount>, &'static str> {
             parent: number(fields[1])?,
             device_major: number(major)?,
             device_minor: number(minor)?,
-            root: pathname(fields[3])?,
+            root: mount_root(fields[3], suffix[0])?,
             point: pathname(fields[4])?,
             options: fields[5].to_owned(),
             optional: fields[6..].iter().map(|value| (*value).to_owned()).collect(),
@@ -235,6 +250,10 @@ impl NativeView {
         self.namespace.records().values()
     }
 
+    pub fn mount(&self, id: u64) -> Option<&super::namespace::NamespaceMount> {
+        self.namespace.records().get(&id)
+    }
+
     pub fn namespace_id(&self) -> u64 { self.namespace.id() }
 
     pub fn covered_mount(&self, id: u64, deadline: std::time::Instant) -> std::io::Result<bool> {
@@ -287,33 +306,40 @@ impl NativeView {
     use std::io;
     use std::os::fd::AsRawFd;
     use super::{linux, objects};
-    let unknown = |_stage: &'static str| {
+    // Fixed phase labels only: never expose a foreign pathname or an underlying
+    // error's Display text. These errors remain failures in production too.
+    let unknown = |stage: &'static str| {
         #[cfg(holder_owned_vm_class_diagnostics)]
-        eprintln!("worktree-holder-native-location-owned-vm reason={_stage}");
-        io::Error::other("native mount backing unobservable or changed")
+        eprintln!("worktree-holder-native-location-owned-vm reason={stage}");
+        io::Error::other(format!("native mount backing unobservable or changed: phase={stage}"))
     };
     if !self.full_root { return Err(unknown("partial-task-root")); }
-    if std::time::Instant::now() >= deadline || !objects::native_filesystem(file)? {
-        return Err(unknown("deadline-or-nonnative-filesystem"));
+    if std::time::Instant::now() >= deadline { return Err(unknown("deadline")); }
+    if !objects::native_filesystem(file)? {
+        return Err(unknown("nonnative-filesystem"));
     }
     let held_mount = objects::mount_id(file)?;
     let mount = self.namespace.records().get(&held_mount).ok_or_else(|| unknown("held-mount-not-listed"))?;
     let root = mount.root.path()?;
-    if !canonical(root) || !canonical(&mount.point) {
-        return Err(unknown("noncanonical-mount-coordinate"));
-    }
+    if !canonical(root) { return Err(unknown("noncanonical-mount-root")); }
+    if !canonical(&mount.point) { return Err(unknown("noncanonical-mount-point")); }
     let task_root = &self.root;
     let point_relative = mount.point.strip_prefix("/").map_err(|_| unknown("mount-point-relative"))?;
     let point = objects::pin_beneath(task_root,
         if point_relative.as_os_str().is_empty() { std::ffi::OsStr::new(".") }
         else { point_relative.as_os_str() })?;
     let held_identity = objects::identity(file)?;
-    if objects::mount_id(&point)? != held_mount
-        || objects::identity(&point)?.0 != held_identity.0
-        || device_pair(held_identity.0) != (mount.device_major, mount.device_minor)
-        || linux::filesystem_type(&point)? != linux::filesystem_type(file)?
-    {
-        return Err(unknown("mount-point-identity"));
+    if objects::mount_id(&point)? != held_mount {
+        return Err(unknown("mount-point-mount-id"));
+    }
+    if objects::identity(&point)?.0 != held_identity.0 {
+        return Err(unknown("mount-point-device"));
+    }
+    if device_pair(held_identity.0) != (mount.device_major, mount.device_minor) {
+        return Err(unknown("mount-record-device"));
+    }
+    if linux::filesystem_type(&point)? != linux::filesystem_type(file)? {
+        return Err(unknown("mount-point-filesystem"));
     }
     let spelling = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
     let root_spelling = fs::read_link(format!("/proc/self/fd/{}", task_root.as_raw_fd()))?;
@@ -323,19 +349,37 @@ impl NativeView {
         if inside != spelling { spellings.push(inside); }
     }
     let mut coordinate = None;
+    // At most two spellings are considered. Preserve the first failed attempt
+    // only if neither succeeds; a failed spelling is not itself an exclusion.
+    let mut first_rejection: Option<(&'static str, Option<i32>)> = None;
     for spelling in spellings {
-        if !canonical(&spelling) { continue; }
-        let Ok(relative) = spelling.strip_prefix(&mount.point) else { continue };
+        if !canonical(&spelling) {
+            first_rejection.get_or_insert(("noncanonical-held-spelling", None));
+            continue;
+        }
+        let Ok(relative) = spelling.strip_prefix(&mount.point) else {
+            first_rejection.get_or_insert(("held-spelling-outside-mount-point", None));
+            continue;
+        };
         let root_relative = spelling.strip_prefix("/").map_err(|_| unknown("held-spelling-relative"))?;
         let reopened = match objects::pin_beneath(task_root,
             if root_relative.as_os_str().is_empty() { std::ffi::OsStr::new(".") }
             else { root_relative.as_os_str() })
         {
             Ok(value) => value,
-            Err(_) => continue,
+            Err(error) => {
+                first_rejection.get_or_insert(("held-spelling-reopen", error.raw_os_error()));
+                continue;
+            }
         };
-        if objects::identity(&reopened)? != held_identity
-            || objects::mount_id(&reopened)? != held_mount { continue; }
+        if objects::identity(&reopened)? != held_identity {
+            first_rejection.get_or_insert(("reopened-object-identity", None));
+            continue;
+        }
+        if objects::mount_id(&reopened)? != held_mount {
+            first_rejection.get_or_insert(("reopened-object-mount-id", None));
+            continue;
+        }
         let path = if relative.as_os_str().is_empty() { root.clone() }
             else { root.join(relative) };
         if !canonical(&path) { return Err(unknown("invalid-object-coordinate")); }
@@ -346,15 +390,21 @@ impl NativeView {
     }
     // The held name is rechecked per object; the complete task mount snapshot
     // is rechecked once at the task boundary, not parsed for every open FD.
-    if std::time::Instant::now() >= deadline
-        || objects::mount_id(file)? != held_mount
-        || fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))? != spelling
-    {
-        return Err(unknown("held-view-recheck"));
+    if std::time::Instant::now() >= deadline { return Err(unknown("recheck-deadline")); }
+    if objects::mount_id(file)? != held_mount {
+        return Err(unknown("recheck-held-mount-id"));
     }
+    if fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))? != spelling {
+        return Err(unknown("recheck-held-spelling"));
+    }
+    let coordinate = coordinate.ok_or_else(|| {
+        let (first, errno) = first_rejection.unwrap_or(("no-spelling", None));
+        io::Error::other(format!(
+            "native mount backing unobservable or changed: phase=no-reopenable-coordinate first={first} errno={errno:?}"))
+    })?;
     Ok(NativeLocation { device: held_identity.0,
         filesystem: linux::filesystem_type(file)?,
-        path: coordinate.ok_or_else(|| unknown("no-reopenable-coordinate"))?, _mountpoint: point })
+        path: coordinate, _mountpoint: point })
 }
 }
 
@@ -393,9 +443,87 @@ mod tests {
         let mount = &graph[&12];
         assert_eq!(mount.parent, 9);
         assert_eq!(mount.point, PathBuf::from("/config space"));
-        assert_eq!(mount.root, PathBuf::from("/lib/config"));
+        assert_eq!(mount.root.path().unwrap(), &PathBuf::from("/lib/config"));
         assert_eq!(mount.device_minor, 32);
         assert_eq!(mount.optional, ["shared:7"]);
+    }
+
+    #[test]
+    fn namespace_object_syntax_never_grants_a_backing_coordinate() {
+        let graph = parse("12 9 0:4 net:[4026532000] /netns rw - nsfs nsfs rw\n").unwrap();
+        assert_eq!(graph[&12].root, super::super::namespace::NamespaceRoot::NamespaceObject {
+            namespace: "net", inode: 4026532000,
+        });
+        assert!(graph[&12].root.path().is_err());
+        for (root, kind) in [
+            ("relative", "overlay"), ("net:[4026532000]", "overlay"),
+            ("net:[0]", "nsfs"), ("net:[01]", "nsfs"),
+            ("unknown:[42]", "nsfs"), ("net:[42]suffix", "nsfs"),
+            ("/pool/../candidate", "overlay"),
+        ] {
+            assert!(parse(&format!("12 9 0:4 {root} /netns rw - {kind} source rw\n")).is_err());
+        }
+        assert!(parse("12 9 0:4 net:[42] relative rw - nsfs nsfs rw\n").is_err());
+    }
+
+    #[test]
+    #[ignore = "requires controlled guest root with CAP_SYS_ADMIN and native mount queries"]
+    fn owned_nsfs_bind_root_matches_native_snapshot_without_becoming_a_path() {
+        use std::fs::File;
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+        use super::super::{namespace::NamespaceRoot, objects};
+        const CHILD: &str = "HOLDER_OWNED_NSFS_ROOT_PROBE";
+        const TEST: &str = "mounts::tests::owned_nsfs_bind_root_matches_native_snapshot_without_becoming_a_path";
+        if std::env::var_os(CHILD).is_none() {
+            let status = Command::new("unshare")
+                .args(["--mount", "--propagation", "private"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", TEST, "--nocapture"])
+                .env(CHILD, "1").status().unwrap();
+            assert!(status.success(), "owned kernel nsfs root probe failed");
+            return;
+        }
+        struct OwnedBind(PathBuf);
+        impl Drop for OwnedBind {
+            fn drop(&mut self) {
+                let _ = Command::new("umount").arg(&self.0).status();
+                let _ = std::fs::remove_file(&self.0);
+                let _ = std::fs::remove_dir(self.0.parent().unwrap());
+            }
+        }
+        let directory = std::env::temp_dir().join(format!("holder-owned-nsfs-root-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let point = directory.join("namespace");
+        File::create(&point).unwrap();
+        let _owned = OwnedBind(point.clone());
+        assert!(Command::new("mount").args(["--bind", "/proc/self/ns/net"])
+            .arg(&point).status().unwrap().success());
+        let object = File::open(&point).unwrap();
+        let expected = File::open("/proc/thread-self/ns/net").unwrap();
+        assert_eq!(objects::identity(&object).unwrap(), objects::identity(&expected).unwrap());
+        assert_eq!(super::super::linux::filesystem_type(&object).unwrap(), 0x6e736673);
+        let id = objects::mount_id(&object).unwrap();
+        let text = objects::bounded_text("/proc/thread-self/mountinfo", 1_048_576).unwrap();
+        let graph = parse(&text).unwrap();
+        let record = graph.get(&id).unwrap();
+        assert_eq!(record.point, point);
+        assert_eq!(record.kind, "nsfs");
+        assert_eq!(record.root, NamespaceRoot::NamespaceObject {
+            namespace: "net", inode: objects::identity(&expected).unwrap().1,
+        });
+        assert!(record.root.path().is_err(), "text parsing cannot authorize a backing coordinate");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let task = objects::pin_magic("/proc/thread-self").unwrap();
+        let view = NativeView::capture(&task, deadline).unwrap();
+        let actual = view.mounts().find(|mount| mount.id == id).unwrap();
+        assert_eq!(actual.filesystem, 0x6e736673);
+        assert_eq!(actual.root, record.root);
+        assert_eq!(actual.point, record.point);
+        assert!(actual.root.path().is_err());
+        assert!(view.location(&object, deadline).is_err(),
+            "a namespace object must never become a native filesystem coordinate");
+        view.recheck(deadline).unwrap();
     }
 
     #[test]

@@ -33,15 +33,15 @@ pub(super) fn worktree_client(deadline: Instant) -> io::Result<()> {
 pub(super) fn store_client(deadline: Instant) -> io::Result<()> {
     std::env::set_current_dir("/")?;
     let mut arguments=std::env::args_os().skip(2);
-    if arguments.next().as_deref()!=Some(OsStr::new("--pnpm-store-evidence-v1")) { return Err(io::Error::other("missing fixed pnpm adapter selector")); }
+    if arguments.next().as_deref()!=Some(OsStr::new("--pnpm-store-evidence-v2")) { return Err(io::Error::other("missing fixed pnpm adapter selector")); }
     let store=request::StoreRequest::parse(arguments).map_err(io::Error::other)?;
-    let request=Request {version:1,nonce:store.nonce.clone(),kind:Kind::Store,paths:vec![store.candidate.clone()],store:Some(store)};
+    let request=Request {version:2,nonce:store.nonce.clone(),kind:Kind::Store,paths:vec![store.candidate.clone()],store:Some(store)};
     let response=client_response(&request,&request.serialize()?,deadline)?;
     let root=&response.roots[0]; let store=request.store.as_ref().ok_or_else(||io::Error::other("missing store binding"))?;
     if !response.scope.complete || !root.complete || !root.references_complete || root.status!=Status::NoCurrentReference
         || root.identity.as_ref().is_none_or(|id|id.dev!=store.device||id.ino!=store.inode)
         || linux::boot_time_ns()?>=response.capture.expires_boot_ns { return Err(io::Error::other("store not proved absent")); }
-    let line=format!("pnpm-store-evidence-v1\t{}\t{}\t{}\tabsent\t{}\t{}\n",store.nonce,store.device,store.inode,response.scope.digest,store.client_start);
+    let line=format!("pnpm-store-evidence-v2\t{}\t{}\t{}\tabsent\t{}\t{}\n",store.nonce,store.device,store.inode,response.scope.digest,store.client_start);
     if line.len()>256 { return Err(io::Error::other("pnpm evidence output bound")); }
     let mut stdout=io::stdout().lock(); stdout.write_all(line.as_bytes())?; stdout.flush()
 }

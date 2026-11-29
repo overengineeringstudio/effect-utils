@@ -6,9 +6,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-const VERSION: &str = "pnpm-store-evidence-v1";
+const VERSION: &str = "pnpm-store-evidence-v2";
 const COMMAND: Option<&str> = option_env!("PNPM_GC_PROCESS_EVIDENCE_COMMAND");
-const PROOF_TTL_NS: u64 = 30_000_000_000;
+const PROOF_TTL_NS: u64 = 120_000_000_000;
 
 // /proc/uptime is Linux's suspend-inclusive boot clock, truncated to centiseconds.
 // Keep the lower reading and charge its entire uncertainty at acceptance.
@@ -89,20 +89,20 @@ pub(super) fn prove(root: &Path, directory: &fs::File, lease: Option<&fs::File>)
     let metadata = directory.metadata().map_err(|error| error.to_string())?;
     let requested_at = boot_time_ns()?;
     let bytes = run(command, &[
-        std::ffi::OsStr::new("--pnpm-store-evidence-v1"), root.as_os_str(),
+        std::ffi::OsStr::new("--pnpm-store-evidence-v2"), root.as_os_str(),
         std::ffi::OsStr::new(&metadata.dev().to_string()), std::ffi::OsStr::new(&metadata.ino().to_string()),
         std::ffi::OsStr::new(&directory.as_raw_fd().to_string()), std::ffi::OsStr::new(&lease.as_raw_fd().to_string()),
         std::ffi::OsStr::new(&nonce), std::ffi::OsStr::new(start),
     ])?;
     validate(&bytes, &nonce, metadata.dev(), metadata.ino(), start)?;
     // Launch predates the privileged capture, so this conservatively expires
-    // no later than capture-start+30s, even after collector suspend/descheduling.
+    // no later than capture-start+120s, even after collector suspend/descheduling.
     fresh(requested_at, boot_time_ns()?)
 }
 
 fn run(command: &str, args: &[&std::ffi::OsStr]) -> Result<Vec<u8>, String> {
     let started = boot_time_ns()?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(115);
     run_with_lifetime(command, args, started, deadline)
 }
 
@@ -205,6 +205,9 @@ mod tests {
         let digest = "b".repeat(64);
         let valid = format!("{VERSION}\t{nonce}\t32\t123\tabsent\t{digest}\t456\n");
         assert!(validate(valid.as_bytes(), &nonce, 32, 123, "456").is_ok());
+        for version in ["pnpm-store-evidence-v1", "pnpm-store-evidence-v3"] {
+            assert!(validate(valid.replace(VERSION, version).as_bytes(), &nonce, 32, 123, "456").is_err());
+        }
         for invalid in [valid.replace("absent", "unknown"), valid.replace("\t123\t", "\t124\t"),
             valid.replace("\t456\n", "\t457\n"), valid.replace(&digest, &"B".repeat(64)),
             format!("{valid}extra\n"), valid.trim_end().into(), valid.replace(&nonce, &"c".repeat(32))] {

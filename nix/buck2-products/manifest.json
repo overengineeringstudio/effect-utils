@@ -834,11 +834,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/megarepo:megarepo-candidate"
       },
-      "recipeIdentity": "54d218c48ab6024b53079973ed87189bf33451dd6a23167dbe38b5f8cc57c518",
+      "recipeIdentity": "12bad6955963725ffbb92c757123a213886b35540588e86916b6e3d3eb435849",
       "sha256": "8c844bc181e6c578b6c3ecfee1c7abacb8ba321459c771c9170837021c6a635c",
       "size": 3074661,
-      "sourceEvidenceSha256": "75a67b8127b8beaddf7707b73448356f69c353954cd4c4fc5f7e8244e1f09bc8",
-      "sourceEvidenceStorePath": "/nix/store/nyavlml5vcy13hlwsrpqjn4rnx0imlnb-megarepo-source-evidence",
+      "sourceEvidenceSha256": "9e3f0278db9b07cd331c45ab8281d616820c26005906bb153be038a354ebae45",
+      "sourceEvidenceStorePath": "/nix/store/1lcaf81vjwa4d7c0kg9m0jzq399lx5s2-megarepo-source-evidence",
       "storePath": "/nix/store/m2jn09mkr7pqd4gr476x16cizmc1ydqr-megarepo-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -1141,11 +1141,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/tui-stories:tui-stories-candidate"
       },
-      "recipeIdentity": "f78a21a16dedfd81394ccd878238ccb113b4c846cce2727ac226fc718b39baa6",
+      "recipeIdentity": "24f47008bb60a94accd9581e94d074abdf549488c9e4180ae047ca53a90f394b",
       "sha256": "9bbf843481bc824749d75e49bf3d61217124ded2687b43372825afb9c38c2127",
       "size": 1674887,
-      "sourceEvidenceSha256": "87cc2ce2f4926b9d50c51d7a7afa15e30db18ac085e6bb7228bb3d5d3cc910f7",
-      "sourceEvidenceStorePath": "/nix/store/rff38k084jmm5prfdsdz35h1g41r52jy-tui-stories-source-evidence",
+      "sourceEvidenceSha256": "8c1ea0172af19f6d63bd96282121f241527c72c8eb1ef4648822432d59d4325d",
+      "sourceEvidenceStorePath": "/nix/store/j1hc21cblzpxbwqhvm76knlyv1lql66y-tui-stories-source-evidence",
       "storePath": "/nix/store/g16fciaf5k0x70adip944z5xkzw1rgyi-tui-stories-buck2-from-source-0.0.0",
       "version": "0.0.0"
     }

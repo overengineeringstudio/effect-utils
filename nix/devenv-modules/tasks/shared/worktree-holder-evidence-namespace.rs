@@ -26,7 +26,7 @@ impl NamespaceRoot {
     }
 }
 
-fn mount_root(bytes: &[u8], filesystem: u64, kind: &str) -> io::Result<NamespaceRoot> {
+pub(super) fn mount_root(bytes: &[u8], filesystem: u64, kind: &str) -> io::Result<NamespaceRoot> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::path::Path::new(std::ffi::OsStr::from_bytes(bytes));
     if mounts::canonical(path) { return Ok(NamespaceRoot::Path(path.to_owned())); }
@@ -68,6 +68,10 @@ pub struct NamespaceMount {
 }
 
 fn incomplete() -> io::Error { io::Error::other("incomplete kernel mount namespace snapshot") }
+fn namespace_incomplete(id: u64, invariant: impl std::fmt::Display) -> io::Error {
+    io::Error::other(format!(
+        "incomplete kernel mount namespace snapshot namespace={id} invariant={invariant}"))
+}
 fn bound(deadline: Instant) -> io::Result<()> {
     if Instant::now() >= deadline { return Err(incomplete()); }
     Ok(())
@@ -105,7 +109,7 @@ fn decode(bytes: &[u8], unique_id: u64, namespace_id: u64) -> io::Result<Namespa
         master: u64_at(bytes, 88)?, root, point, kind })
 }
 
-fn list_all(namespace: &File, deadline: Instant) -> io::Result<BTreeSet<u64>> {
+fn list_all(namespace: &File, namespace_id: u64, deadline: Instant) -> io::Result<BTreeSet<u64>> {
     let mut ids = BTreeSet::new();
     let mut page = [0u64; 256];
     let mut cursor = 0;
@@ -114,9 +118,15 @@ fn list_all(namespace: &File, deadline: Instant) -> io::Result<BTreeSet<u64>> {
         let count = linux::list_mount_page(namespace, cursor, &mut page)?;
         if count == 0 { break; }
         for id in &page[..count] {
-            if *id <= cursor || *id == u64::MAX || !ids.insert(*id) { return Err(incomplete()); }
+            if *id <= cursor || *id == u64::MAX || !ids.insert(*id) {
+                return Err(namespace_incomplete(namespace_id, format_args!(
+                    "list-order cursor={cursor} current={id}")));
+            }
             cursor = *id;
-            if ids.len() > LIMIT { return Err(incomplete()); }
+            if ids.len() > LIMIT {
+                return Err(namespace_incomplete(namespace_id, format_args!(
+                    "list-limit actual={} limit={LIMIT}", ids.len())));
+            }
         }
     }
     Ok(ids)
@@ -130,24 +140,43 @@ fn read_records(
     bound(deadline)?;
     let id = linux::mount_namespace_id(namespace)?;
     let before = linux::mount_namespace_info(namespace)?;
-    if before.namespace_id != id || before.mounts == 0 || before.mounts as usize > LIMIT {
-        return Err(incomplete());
+    if before.namespace_id != id {
+        return Err(namespace_incomplete(id, format_args!("opening-identity actual={}", before.namespace_id)));
     }
-    let ids = list_all(namespace, deadline)?;
+    if before.mounts == 0 || before.mounts as usize > LIMIT {
+        return Err(namespace_incomplete(id, format_args!("opening-count actual={} limit={LIMIT}", before.mounts)));
+    }
+    let ids = list_all(namespace, id, deadline)?;
     // LSMT_ROOT itself still applies reachability filtering. The independent
     // nsfs count includes all namespace mounts except the kernel's internal
     // root: a filtered/partial list cannot serve as complete evidence.
-    if ids.len() != before.mounts as usize { return Err(incomplete()); }
+    if ids.len() != before.mounts as usize {
+        return Err(namespace_incomplete(id, format_args!(
+            "complete-list listed={} counted={}", ids.len(), before.mounts)));
+    }
     let mut buffer = linux::MountBuffer::new();
     for unique_id in &ids {
         bound(deadline)?;
-        let record = decode(linux::stat_mount(namespace, *unique_id, &mut buffer)?, *unique_id, id)?;
+        let record = decode(linux::stat_mount(namespace, *unique_id, &mut buffer)?, *unique_id, id)
+            .map_err(|error| namespace_incomplete(id, format_args!(
+                "decode-record unique_id={unique_id} error={error}")))?;
         visit(record)?;
     }
     let after = linux::mount_namespace_info(namespace)?;
-    if after != before || linux::mount_namespace_id(namespace)? != id
-        || list_all(namespace, deadline)? != ids
-    { return Err(incomplete()); }
+    if after != before {
+        return Err(namespace_incomplete(id, format_args!(
+            "scan-count-changed before={} after={} after_namespace={}",
+            before.mounts, after.mounts, after.namespace_id)));
+    }
+    let after_id = linux::mount_namespace_id(namespace)?;
+    if after_id != id {
+        return Err(namespace_incomplete(id, format_args!("scan-identity-changed actual={after_id}")));
+    }
+    let closing_ids = list_all(namespace, id, deadline)?;
+    if closing_ids != ids {
+        return Err(namespace_incomplete(id, format_args!(
+            "scan-membership-changed opening={} closing={}", ids.len(), closing_ids.len())));
+    }
     bound(deadline)?;
     Ok((id, ids.len()))
 }
@@ -207,7 +236,9 @@ impl NamespaceSnapshot {
     pub fn id(&self) -> u64 { self.id }
 
     pub fn covered_mount(&self, id: u64, deadline: Instant) -> io::Result<bool> {
-        covered_mount(&self.records, id, deadline)
+        covered_mount(&self.records, id, deadline).map_err(|error|
+            namespace_incomplete(self.id, format_args!(
+                "topology mount={id} deadline_elapsed={} error={error}", Instant::now() >= deadline)))
     }
 
     pub fn same_namespace(&self, namespace: &File) -> io::Result<bool> {
@@ -216,12 +247,42 @@ impl NamespaceSnapshot {
     }
 
     pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
-        if objects::identity(&self.namespace)? != self.identity { return Err(incomplete()); }
+        if objects::identity(&self.namespace)? != self.identity {
+            return Err(namespace_incomplete(self.id, "retained-fd-identity"));
+        }
         let (id, count) = read_records(&self.namespace, deadline, |record| {
-            if self.records.get(&record.id) != Some(&record) { return Err(incomplete()); }
+            let Some(expected) = self.records.get(&record.id) else {
+                return Err(namespace_incomplete(self.id, format_args!("record-added mount={}", record.id)));
+            };
+            if expected != &record {
+                // Report field names and native IDs, never filesystem path data.
+                let changed: Vec<_> = [
+                    ("unique-id", expected.unique_id != record.unique_id),
+                    ("parent", expected.parent != record.parent || expected.unique_parent != record.unique_parent),
+                    ("device", expected.device_major != record.device_major || expected.device_minor != record.device_minor),
+                    ("filesystem", expected.filesystem != record.filesystem || expected.kind != record.kind),
+                    ("super-flags", expected.super_flags != record.super_flags),
+                    ("attributes", expected.attributes != record.attributes),
+                    ("propagation", expected.propagation != record.propagation || expected.peer_group != record.peer_group || expected.master != record.master),
+                    ("root", expected.root != record.root),
+                    ("point", expected.point != record.point),
+                ].into_iter().filter_map(|(name, changed)| changed.then_some(name)).collect();
+                return Err(namespace_incomplete(self.id, format_args!(
+                    "record-changed mount={} fields={}", record.id, changed.join(","))));
+            }
             Ok(())
+        }).map_err(|error| {
+            // Preserve native errno/kind for existing typed discharge paths.
+            if error.raw_os_error().is_some() { return error; }
+            io::Error::new(error.kind(), format!(
+                "incomplete kernel mount namespace snapshot namespace={} invariant=closing-scan deadline_elapsed={} error={error}",
+                self.id, Instant::now() >= deadline))
         })?;
-        if id != self.id || count != self.records.len() { return Err(incomplete()); }
+        if id != self.id || count != self.records.len() {
+            return Err(namespace_incomplete(self.id, format_args!(
+                "closing-inventory actual_namespace={id} opening_count={} closing_count={count}",
+                self.records.len())));
+        }
         Ok(())
     }
 }
@@ -243,8 +304,11 @@ impl CachedNamespace {
     pub(super) fn snapshot(&self) -> &NamespaceSnapshot { &self.snapshot }
 
     pub(super) fn recheck(&self, deadline: Instant) -> io::Result<()> {
-        bound(deadline)?;
-        let owner = self.epoch.upgrade().ok_or_else(incomplete)?;
+        if Instant::now() >= deadline {
+            return Err(namespace_incomplete(self.snapshot.id(), "cached-closure-deadline"));
+        }
+        let owner = self.epoch.upgrade()
+            .ok_or_else(|| namespace_incomplete(self.snapshot.id(), "request-owner-gone"))?;
         let epoch = owner.get();
         if self.validated.get() != epoch {
             self.snapshot.recheck(deadline)?;
@@ -265,7 +329,9 @@ impl NamespaceCache {
         bound(deadline)?;
         let identity = objects::identity(&namespace)?;
         if let Some(snapshot) = self.snapshots.borrow().get(&identity) {
-            if !snapshot.snapshot.same_namespace(&namespace)? { return Err(incomplete()); }
+            if !snapshot.snapshot.same_namespace(&namespace)? {
+                return Err(namespace_incomplete(snapshot.snapshot.id(), "cache-identity"));
+            }
             return Ok(Rc::clone(snapshot));
         }
         let snapshot = NamespaceSnapshot::capture(namespace, deadline)?;
@@ -276,8 +342,12 @@ impl NamespaceCache {
     }
 
     pub fn recheck_all(&self, deadline: Instant) -> io::Result<()> {
-        bound(deadline)?;
-        self.epoch.set(self.epoch.get().checked_add(1).ok_or_else(incomplete)?);
+        if Instant::now() >= deadline {
+            return Err(io::Error::other(
+                "incomplete kernel mount namespace snapshot scope=all invariant=closure-deadline"));
+        }
+        self.epoch.set(self.epoch.get().checked_add(1).ok_or_else(||
+            io::Error::other("incomplete kernel mount namespace snapshot scope=all invariant=epoch-overflow"))?);
         // Compare every record and the independently counted full namespace,
         // once per namespace per closure, even if its original task departed.
         for snapshot in self.snapshots.borrow().values() { snapshot.recheck(deadline)?; }
@@ -431,8 +501,11 @@ mod tests {
         cache.recheck_all(deadline).unwrap();
         assert!(std::process::Command::new("mount").arg("--bind")
             .arg(root.join("source")).arg(root.join("target")).status().unwrap().success());
-        assert!(cache.recheck_all(deadline).is_err(),
-            "a fresh closure must enumerate the complete changed namespace, not reuse a prior round");
+        let error = cache.recheck_all(deadline).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains(&format!("namespace={}", first.snapshot().id()))
+            && message.contains("invariant="),
+            "changed namespace must HOLD with its exact native identity and failed invariant: {message}");
         // This process exits its private namespace before the parent removes
         // its owned empty directories; no host mount is changed or detached.
     }

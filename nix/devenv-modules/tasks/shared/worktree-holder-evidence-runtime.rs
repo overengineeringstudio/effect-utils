@@ -28,6 +28,25 @@ then error("unsupported runtime") else
 .HostnamePath,.HostsPath,.ResolvConfPath]|@tsv end"#);
 const IMAGE: &str = r#"if (.Id|type) != "string" then error("missing image identity") else [.Id]|@tsv end"#;
 fn unknown(message: &'static str) -> io::Error { io::Error::other(message) }
+
+#[derive(Debug)]
+struct RuntimeFailure {
+    phase: &'static str,
+    source: io::Error,
+}
+impl std::fmt::Display for RuntimeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "runtime proof phase={} errno={:?}: {}", self.phase,
+            self.source.raw_os_error(), self.source)
+    }
+}
+impl std::error::Error for RuntimeFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> { Some(&self.source) }
+}
+// Phase context never admits a failed proof or changes the caller's error kind.
+fn in_phase<T>(phase: &'static str, result: io::Result<T>) -> io::Result<T> {
+    result.map_err(|source| io::Error::new(source.kind(), RuntimeFailure { phase, source }))
+}
 fn due(deadline: Instant) -> io::Result<()> {
     if Instant::now() >= deadline { Err(unknown("runtime deadline")) } else { Ok(()) }
 }
@@ -85,12 +104,18 @@ pub struct Runtime {
 }
 impl Runtime {
     pub fn attest(candidate_devices: &BTreeSet<u64>, deadline: Instant) -> io::Result<Self> {
+        // Static coordinate classes identify failed proof steps without exposing
+        // daemon paths, container identifiers, or foreign pathname contents.
+        let mut phase = "policy";
+        let result = (|| {
         managed_enabled()?;
         daemon::validate_policy()?;
         due(deadline)?;
+        phase = "daemon-activation";
         let activation = daemon::Activation::attest(deadline)?;
         let mut container = daemon::get(&activation, daemon::Resource::Container, deadline)?;
         let mut image = daemon::get(&activation, daemon::Resource::Image, deadline)?;
+        phase = "daemon-metadata";
         let metadata = decoded(CONTAINER, std::mem::take(&mut container.body), deadline)?;
         let image_id = decoded(IMAGE, std::mem::take(&mut image.body), deadline)?;
         if metadata.len() != 11 || image_id.len() != 1 || !digest(&metadata[0])
@@ -98,22 +123,26 @@ impl Runtime {
             return Err(unknown("runtime image/content identity mismatch"));
         }
         let pid = metadata[2].parse::<u32>().ok().filter(|p| *p > 1).ok_or_else(|| unknown("invalid runtime init"))?;
+        phase = "init-process-and-root";
         let init = client::process(pid)?;
         let pidfd = linux::pin_process(pid)?;
         let root = objects::pin_magic(format!("/proc/{pid}/root"))?;
         if linux::filesystem_type(&root)? != 0x794c7630 || candidate_devices.contains(&root.metadata()?.dev()) { return Err(unknown("unadmitted actual runtime root")); }
         let mut namespaces = Vec::new();
+        phase = "init-and-host-namespaces";
         for name in ["user", "pid", "mnt", "net", "ipc", "cgroup"] {
             let actual = objects::pin_magic(format!("/proc/{pid}/ns/{name}"))?;
             let host = objects::pin_magic(format!("/proc/1/ns/{name}"))?;
             if (objects::identity(&actual)? == objects::identity(&host)?) != (name == "user") { return Err(unknown("runtime namespace isolation mismatch")); }
             namespaces.push(actual);
         }
+        phase = "init-mount-snapshot";
         let snapshot = objects::bounded_text(format!("/proc/{pid}/mountinfo"), 1048576)?;
         let graph = mounts::parse(&snapshot).map_err(unknown)?;
         let root_id = objects::mount_id(&root)?;
         let root_mount = graph.get(&root_id).ok_or_else(|| unknown("runtime root mount absent"))?;
-        if root_mount.point != Path::new("/") || root_mount.root != Path::new("/") || root_mount.kind != "overlay" { return Err(unknown("actual overlay root mismatch")); }
+        if root_mount.point != Path::new("/") || root_mount.root.path()? != Path::new("/") || root_mount.kind != "overlay" { return Err(unknown("actual overlay root mismatch")); }
+        phase = "docker-backing-root";
         let docker = objects::pin_magic("/var/lib/docker/overlay2")?;
         if !objects::native_filesystem(&docker)? || docker.metadata()?.uid() != 0 || docker.metadata()?.mode() & 0o022 != 0 { return Err(unknown("unsafe Docker backing root")); }
         let overlay = options(&root_mount.super_options)?;
@@ -127,6 +156,11 @@ impl Runtime {
             let declared: Vec<_> = metadata[index].split(':').collect();
             if actual.len() != declared.len() || actual.is_empty() || actual.len() > 128 { return Err(unknown("overlay edge cardinality mismatch")); }
             for (actual, declared) in actual.into_iter().zip(declared) {
+                phase = match key {
+                    "lowerdir" => "overlay-lower-backing",
+                    "upperdir" => "overlay-upper-backing",
+                    _ => "overlay-work-backing",
+                };
                 due(deadline)?;
                 // Both edges resolve only inside the held trusted Docker root.
                 // Short l/ links are allowed, but neither '..' escape nor a
@@ -141,10 +175,12 @@ impl Runtime {
                 backings.push(backing);
             }
         }
+        phase = "overlay-merged-root";
         let merged_relative = metadata[7].strip_prefix("/var/lib/docker/overlay2/").ok_or_else(|| unknown("merged path outside Docker root"))?;
         let merged_name = CString::new(merged_relative).map_err(|_| unknown("NUL merged path"))?;
         let merged = File::from(linux::open_path(docker.as_raw_fd(), &merged_name, 0, linux::RESOLVE_BENEATH | linux::RESOLVE_NO_MAGICLINKS)?);
         if objects::identity(&merged)? != objects::identity(&root)? { return Err(unknown("daemon merged root differs from actual root")); }
+        phase = "declared-bind-policy";
         let declared_binds = declared_binds(deadline)?;
         let mut binds: BTreeMap<String, String> = declared_binds.iter()
             .map(|(point, (source, _))| (point.clone(), source.clone())).collect();
@@ -153,10 +189,12 @@ impl Runtime {
             if metadata[index] != expected { return Err(unknown("unconfined generated Docker source")); }
             binds.insert(point.to_owned(), expected);
         }
+        phase = "host-mount-snapshot";
         let host_snapshot = objects::bounded_text("/proc/1/mountinfo",1048576)?;
         let host_graph = mounts::parse(&host_snapshot).map_err(unknown)?;
         // procfs is tied to a PID namespace at mount time, not to the
         // namespace of the task reading it. Authenticate its actual PID 1.
+        phase = "runtime-proc-init-pid-namespace";
         let proc_init_namespace = objects::pin_magic(format!("/proc/self/fd/{}/proc/1/ns/pid", root.as_raw_fd()))?;
         if objects::identity(&proc_init_namespace)? != objects::identity(&namespaces[1])? {
             return Err(unknown("runtime procfs belongs to a foreign PID namespace"));
@@ -164,6 +202,7 @@ impl Runtime {
         for mount in graph.values().filter(|m| matches!(m.kind.as_str(),"proc"|"tmpfs"|"devpts"|"mqueue")) {
             let shared: Vec<_> = host_graph.values().filter(|h| (h.device_major,h.device_minor) == (mount.device_major,mount.device_minor)).collect();
             if !shared.is_empty() {
+                phase = "shared-memory-backing";
                 let source = format!("/var/lib/docker/containers/{}/mounts/shm", metadata[0]);
                 if mount.point != Path::new("/dev/shm") || shared.len() != 1 || shared[0].point != Path::new(&source) || shared[0].kind != "tmpfs" {
                     return Err(unknown("runtime private pseudo filesystem shares an undeclared host superblock"));
@@ -176,6 +215,7 @@ impl Runtime {
                 backings.push(backing);
             }
         }
+        phase = "actual-mount-topology";
         let mut expected_points: BTreeSet<&str> = ["/", "/proc", "/dev", "/dev/pts", "/sys", "/sys/fs/cgroup", "/dev/mqueue", "/dev/shm", "/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger", "/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys", "/proc/scsi", "/proc/timer_list", "/sys/devices/virtual/powercap", "/sys/firmware"].into_iter().collect();
         expected_points.extend(declared_binds.keys().map(String::as_str));
         let actual_points: BTreeSet<&str> = graph.values().map(|m| m.point.to_str().ok_or_else(|| unknown("non-text mount point"))).collect::<io::Result<_>>()?;
@@ -183,11 +223,13 @@ impl Runtime {
         let mut mount_objects = Vec::new();
         for mount in graph.values() {
             due(deadline)?;
+            phase = "actual-mount-object";
             if mount.id != root_id && !graph.contains_key(&mount.parent) { return Err(unknown("detached runtime mount")); }
             let point = mount.point.to_str().ok_or_else(|| unknown("non-text mount point"))?;
             let object = rooted(&root, &mount.point)?;
             if objects::mount_id(&object)? != mount.id || candidate_devices.contains(&object.metadata()?.dev()) { return Err(unknown("actual mount object mismatch")); }
             if let Some(source) = binds.get(point) {
+                phase = "declared-bind-backing";
                 let backing = HeldPath::pin(source.clone(), candidate_devices)?;
                 if objects::identity(&object)? != objects::identity(&backing.file)? { return Err(unknown("bind source actual inode mismatch")); }
                 if host_graph.values().any(|m| m.point != Path::new(source) && m.point.starts_with(source)) { return Err(unknown("source bind contains host submount")); }
@@ -197,20 +239,27 @@ impl Runtime {
                 }
                 backings.push(backing);
             } else if point != "/" {
+                phase = "pseudo-mount-provenance";
                 qualify_pseudo(mount, &object, &metadata[0], &graph, &root)?;
             }
             mount_objects.push((mount.id, object));
         }
+        phase = "backing-submount-exclusion";
         // A backing directory cannot hide a native candidate bridge below it.
         for backing in &backings {
             if host_graph.values().any(|m| m.point != Path::new(&backing.path) && m.point.starts_with(&backing.path)) { return Err(unknown("overlay backing contains host submount")); }
         }
+        phase = "host-ipc-proof";
         let ipc = host_ipc::Proof::attest(deadline)?;
+        phase = "managed-unit-proof";
         let unit_snapshot = runtime_unit(deadline)?;
         let receipt = format!("runtime=managed\ncontainer={}\nimage={}\ninit={}:{}\nmounts={}\n", metadata[0],metadata[1],pid,init.start,graph.len()).into_bytes();
         let proof = Self { candidates: candidate_devices.clone(), activation, responses: std::cell::RefCell::new(vec![container,image]), metadata, init, _pidfd: pidfd, root, namespaces, snapshot, host_snapshot, unit_snapshot, backings, mount_objects, ipc, receipt };
+        phase = "initial-recheck";
         proof.recheck(deadline)?;
         Ok(proof)
+        })();
+        in_phase(phase, result)
     }
     fn cgroup_scope(&self, prefix: &str) -> io::Result<bool> {
         let text = objects::bounded_text(format!("{prefix}/cgroup"), 65536)?;
@@ -223,6 +272,7 @@ impl Runtime {
     /// outside the Docker cgroup is an unqualified capability route, not an
     /// unrelated task. Namespace ancestry uses actual NSFS descriptors.
     pub fn scoped_task(&self, pid: u32, tid: u32, terminal: bool, deadline: Instant) -> io::Result<bool> {
+        let result = (|| {
         due(deadline)?;
         let prefix = format!("/proc/{pid}/task/{tid}");
         if self.cgroup_scope(&prefix)? { return Ok(true); }
@@ -244,8 +294,11 @@ impl Runtime {
             }
         }
         Err(unknown("PID namespace ancestry bound"))
+        })();
+        in_phase("task-pid-namespace-scope", result)
     }
     pub fn admits(&self, pid: u32, tid: u32, root: &File, deadline: Instant) -> io::Result<()> {
+        let result = (|| {
         due(deadline)?;
         if objects::identity(root)? != objects::identity(&self.root)? || objects::mount_id(root)? != objects::mount_id(&self.root)? { return Err(unknown("foreign process root")); }
         let prefix = format!("/proc/{pid}/task/{tid}");
@@ -255,31 +308,44 @@ impl Runtime {
         if !self.cgroup_scope(&prefix)?
             || objects::bounded_text(format!("{prefix}/mountinfo"),1048576)? != self.snapshot { return Err(unknown("process runtime membership changed")); }
         Ok(())
+        })();
+        in_phase("task-membership", result)
     }
     pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
+        let mut phase = "recheck-process-and-graphs";
+        let result = (|| {
         due(deadline)?;
         if !client::process(self.init.pid)?.same_identity(&self.init)
             || objects::identity(&objects::pin_magic(format!("/proc/{}/root",self.init.pid))?)? != objects::identity(&self.root)?
             || objects::bounded_text(format!("/proc/{}/mountinfo",self.init.pid),1048576)? != self.snapshot
             || objects::bounded_text("/proc/1/mountinfo",1048576)? != self.host_snapshot { return Err(unknown("runtime generation or graph changed")); }
         self.admits(self.init.pid,self.init.pid,&self.root,deadline)?;
+        phase = "recheck-backing";
         for backing in &self.backings { due(deadline)?; backing.recheck()?; }
+        phase = "recheck-held-mounts";
         for (id, object) in &self.mount_objects {
             if objects::mount_id(object)? != *id || self.candidates.contains(&object.metadata()?.dev()) { return Err(unknown("held mount changed")); }
         }
+        phase = "recheck-daemon-responses";
         for response in self.responses.borrow().iter() { response.recheck(&self.activation,deadline)?; }
+        phase = "recheck-managed-unit";
         if runtime_unit(deadline)? != self.unit_snapshot { return Err(unknown("managed unit generation changed")); }
         if self.responses.borrow().len() >= 16 { return Err(unknown("runtime response retention bound")); }
+        phase = "recheck-daemon-metadata";
         let mut current = daemon::get(&self.activation,daemon::Resource::Container,deadline)?;
         let mut image = daemon::get(&self.activation,daemon::Resource::Image,deadline)?;
         let metadata = decoded(CONTAINER, std::mem::take(&mut current.body), deadline)?;
         let image_metadata = decoded(IMAGE, std::mem::take(&mut image.body), deadline)?;
         if metadata != self.metadata || image_metadata.len() != 1 || image_metadata[0] != self.metadata[1] { return Err(unknown("Docker runtime/image generation changed")); }
+        phase = "recheck-host-ipc";
         self.ipc.recheck(deadline)?;
+        phase = "recheck-current-responses";
         current.recheck(&self.activation,deadline)?;
         image.recheck(&self.activation,deadline)?;
         self.responses.borrow_mut().extend([current, image]);
         Ok(())
+        })();
+        in_phase(phase, result)
     }
     pub fn receipt(&self) -> &[u8] { &self.receipt }
 }
@@ -301,15 +367,15 @@ fn qualify_pseudo(mount: &mounts::Mount, object: &File, container: &str, graph: 
         _ => ("tmpfs",0x01021994),
     };
     if mount.kind != kind || linux::filesystem_type(object)? != magic || !mount.optional.is_empty() { return Err(unknown("unsupported pseudo mount provenance")); }
-    if point == "/sys/fs/cgroup" && mount.root != Path::new(&format!("/system.slice/docker-{container}.scope")) { return Err(unknown("foreign cgroup mount root")); }
+    if point == "/sys/fs/cgroup" && mount.root.path()? != Path::new(&format!("/system.slice/docker-{container}.scope")) { return Err(unknown("foreign cgroup mount root")); }
     if ["/proc/interrupts","/proc/kcore","/proc/keys","/proc/timer_list"].contains(&point) {
         let null = rooted(root,Path::new("/dev/null"))?;
-        if objects::identity(object)? != objects::identity(&null)? || mount.root != Path::new("/null") { return Err(unknown("masked proc device differs from private dev/null")); }
+        if objects::identity(object)? != objects::identity(&null)? || mount.root.path()? != Path::new("/null") { return Err(unknown("masked proc device differs from private dev/null")); }
     } else if point.starts_with("/proc/") && kind == "proc" {
         let proc_mount = graph.values().find(|m| m.point == Path::new("/proc")).ok_or_else(|| unknown("missing proc parent"))?;
         if (mount.device_major,mount.device_minor) != (proc_mount.device_major,proc_mount.device_minor)
-            || mount.root != Path::new(point.strip_prefix("/proc").ok_or_else(|| unknown("bad proc point"))?) { return Err(unknown("proc submount origin differs")); }
-    } else if point != "/sys/fs/cgroup" && mount.root != Path::new("/") { return Err(unknown("unexpected pseudo mount root")); }
+            || mount.root.path()? != Path::new(point.strip_prefix("/proc").ok_or_else(|| unknown("bad proc point"))?) { return Err(unknown("proc submount origin differs")); }
+    } else if point != "/sys/fs/cgroup" && mount.root.path()? != Path::new("/") { return Err(unknown("unexpected pseudo mount root")); }
     if point.starts_with("/sys") || (point.starts_with("/proc/") && !["/proc/interrupts","/proc/kcore","/proc/keys","/proc/timer_list"].contains(&point)) {
         if !options(&mount.options)?.contains_key("ro") { return Err(unknown("unmasked writable kernel interface")); }
     }
@@ -381,6 +447,23 @@ mod tests {
     use std::collections::BTreeSet;
     use std::io::ErrorKind;
     use std::time::Instant;
+
+    #[test]
+    fn phase_context_retains_failure_kind_and_original_errno() {
+        let source = std::io::Error::from_raw_os_error(2);
+        let error = super::in_phase::<()>("runtime-proc-init-pid-namespace", Err(source)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotFound);
+        let failure = error.get_ref().unwrap().downcast_ref::<super::RuntimeFailure>().unwrap();
+        assert_eq!(failure.source.raw_os_error(), Some(2));
+        let display = error.to_string();
+        assert!(display.contains("phase=runtime-proc-init-pid-namespace"));
+        assert!(display.contains("errno=Some(2)"));
+        assert!(!display.contains("/proc/"));
+        let policy = super::in_phase::<()>("policy",
+            Err(std::io::Error::new(ErrorKind::Unsupported, "managed proxy policy disabled"))).unwrap_err();
+        assert_eq!(policy.kind(), ErrorKind::Unsupported);
+        assert_eq!(super::in_phase("success", Ok(42)).unwrap(), 42);
+    }
 
     #[test]
     fn managed_disabled_refuses_before_deadline_or_host_access() {

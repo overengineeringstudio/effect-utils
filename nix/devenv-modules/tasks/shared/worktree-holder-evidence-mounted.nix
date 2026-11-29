@@ -52,11 +52,15 @@ pkgs.runCommand
       --extern holder_evidence_protocol=${protocol}/lib/libholder_evidence_protocol.rlib
       --extern worktree_holder_proc=${kernel}/lib/libworktree_holder_proc.rlib
     )
-    rustc --edition=2024 -D warnings --check-cfg 'cfg(test)' --check-cfg 'cfg(holder_owned_vm_class_diagnostics)' ${lib.optionalString ownedVmClassDiagnostics "--cfg holder_owned_vm_class_diagnostics"} "''${externs[@]}" --test worktree-holder-evidence-mounted-lib.rs -o mounted-tests
+    rustc --edition=2024 -D warnings --check-cfg 'cfg(test)' --check-cfg 'cfg(holder_owned_kernel_tests)' --check-cfg 'cfg(holder_owned_vm_class_diagnostics)' ${lib.optionalString ownedVmClassDiagnostics "--cfg holder_owned_vm_class_diagnostics"} "''${externs[@]}" --test worktree-holder-evidence-mounted-lib.rs -o mounted-tests
     ./mounted-tests
     mkdir -p "$out/lib" "$out/libexec" "$out/share/holder-evidence-mounted/src"
-    rustc --edition=2024 -D warnings --check-cfg 'cfg(test)' --check-cfg 'cfg(holder_owned_vm_class_diagnostics)' ${lib.optionalString ownedVmClassDiagnostics "--cfg holder_owned_vm_class_diagnostics"} "''${externs[@]}" --crate-name holder_evidence_mounted --crate-type rlib \
+    rustc --edition=2024 -D warnings --check-cfg 'cfg(test)' --check-cfg 'cfg(holder_owned_kernel_tests)' --check-cfg 'cfg(holder_owned_vm_class_diagnostics)' ${lib.optionalString ownedVmClassDiagnostics "--cfg holder_owned_vm_class_diagnostics"} "''${externs[@]}" --crate-name holder_evidence_mounted --crate-type rlib \
       worktree-holder-evidence-mounted-lib.rs -o "$out/lib/libholder_evidence_mounted.rlib"
+    # Only server qualification tests link this explicitly isolated fixture API.
+    # The optimized server continues to link the ordinary library above.
+    rustc --edition=2024 -D warnings --check-cfg 'cfg(test)' --check-cfg 'cfg(holder_owned_kernel_tests)' --check-cfg 'cfg(holder_owned_vm_class_diagnostics)' --cfg holder_owned_kernel_tests -C metadata=owned-kernel-tests ${lib.optionalString ownedVmClassDiagnostics "--cfg holder_owned_vm_class_diagnostics"} "''${externs[@]}" --crate-name holder_evidence_mounted --crate-type rlib \
+      worktree-holder-evidence-mounted-lib.rs -o "$out/lib/libholder_evidence_mounted_owned_kernel.rlib"
     cp worktree-holder-evidence*.rs "$out/share/holder-evidence-mounted/src/"
     cp mounted-tests "$out/libexec/worktree-holder-mounted-tests"
   ''

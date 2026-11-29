@@ -17,7 +17,7 @@ let
     withClients = true;
   };
   adapter = pkgs.writeShellScriptBin "pnpm-store-evidence" ''
-    exec ${evidence}/bin/worktree-holder-evidence --pnpm-client-v1 "$@"
+    exec ${evidence}/bin/worktree-holder-evidence --pnpm-client-v2 "$@"
   '';
   evidence = server.overrideAttrs (old: {
     name = "worktree-holder-evidence";

@@ -28,7 +28,7 @@ const canonicalPath = (path: string) =>
     .every((part) => part !== '' && part !== '.' && part !== '..')
 const u64 = (value: string) => /^(0|[1-9][0-9]{0,19})$/u.test(value) && BigInt(value) <= U64_MAX
 const Request = Schema.Struct({
-  version: Schema.Literal(1),
+  version: Schema.Literal(2),
   nonce: Schema.String,
   kind: Schema.Literal('worktree'),
   paths: Schema.Array(Schema.String),
@@ -57,9 +57,10 @@ export const holderCaptureFitsBootWindow = ({
   const expires = BigInt(capture.expiresBootNs)
   return (
     started <= finished &&
+    finished - started <= 90_000_000_000n &&
     finished <= lowerBootNs &&
     expires > finished &&
-    expires - started === 30_000_000_000n &&
+    expires - started === 120_000_000_000n &&
     upperBootNs < expires
   )
 }
@@ -140,7 +141,7 @@ export const readWorktreeHolderEvidence = ({
     const nonce = yield* Effect.try({ try: () => randomBytes(16).toString('hex'), catch: refused })
     const input = encoder.encode(
       yield* Schema.encodeEffect(Schema.fromJsonString(Request))({
-        version: 1,
+        version: 2,
         nonce,
         kind: 'worktree',
         paths,
@@ -151,7 +152,7 @@ export const readWorktreeHolderEvidence = ({
       Effect.gen(function* () {
         const spawner = yield* ChildProcessSpawner
         const child = yield* spawner.spawn(
-          ChildProcess.make(client.path, ['--client-v1'], {
+          ChildProcess.make(client.path, ['--client-v2'], {
             cwd: '/',
             stdin: Stream.succeed(input),
             stdout: 'pipe',
