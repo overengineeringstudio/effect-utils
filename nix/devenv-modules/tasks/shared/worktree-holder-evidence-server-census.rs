@@ -1776,7 +1776,7 @@ mod tests {
             .and_then(|selection| selection.seal(&mut clean, &mut retained, deadline)).err().unwrap();
         assert_eq!(error.to_string(), "new live process not captured");
         let error = require_final_process_coverage(&baseline, deadline).err().unwrap();
-        assert_eq!(error.to_string(), "new process after final census seal");
+        assert_eq!(error.to_string(), format!("new process after final census seal pid={}", live.0.id()));
     }
 
     #[test]
@@ -1818,7 +1818,7 @@ mod tests {
         let metrics = survey.late_arrivals.unwrap();
         assert_eq!((metrics.departed, metrics.unproven), (0, 1));
         assert_eq!(require_final_process_coverage(&baseline, deadline).err().unwrap().to_string(),
-            "new process after final census seal");
+            format!("new process after final census seal pid={pid}"));
     }
 
     #[test]
