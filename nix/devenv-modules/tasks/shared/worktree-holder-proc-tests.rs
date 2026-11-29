@@ -658,6 +658,7 @@ fn actual_missing_descriptor_worker() {
     let mut duplicate = None;
     let mut private_worker = None;
     let mut shared_workers = Vec::new();
+    let mut pair_growth = Vec::new();
     let mut replacement = 0u32;
     println!("MISSING-FD-ACK {number}");
     std::io::stdout().flush().unwrap();
@@ -671,6 +672,34 @@ fn actual_missing_descriptor_worker() {
             "open-candidate" => {
                 slot = Some(std::fs::File::open(root.join("candidate")).unwrap());
                 assert_eq!(slot.as_ref().unwrap().as_raw_fd(), number);
+            }
+            "open-pipe" => {
+                unsafe extern "C" { fn pipe(fds: *mut i32) -> i32; }
+                slot.take();
+                let mut fds = [-1; 2];
+                // SAFETY: the kernel initializes this owned pair on success.
+                assert_eq!(unsafe { pipe(fds.as_mut_ptr()) }, 0);
+                assert_eq!(fds[0], number);
+                slot = Some(unsafe { std::fs::File::from_raw_fd(fds[0]) });
+                drop(unsafe { std::fs::File::from_raw_fd(fds[1]) });
+            }
+            "grow-pipe" => {
+                unsafe extern "C" { fn pipe(fds: *mut i32) -> i32; }
+                let mut fds = [-1; 2];
+                // SAFETY: both descriptors are exclusively owned by this
+                // bounded fixture; keep only its newly numbered read end.
+                assert_eq!(unsafe { pipe(fds.as_mut_ptr()) }, 0);
+                pair_growth.push(unsafe { std::fs::File::from_raw_fd(fds[0]) });
+                drop(unsafe { std::fs::File::from_raw_fd(fds[1]) });
+            }
+            "open-memfd" => {
+                unsafe extern "C" { fn memfd_create(name: *const i8, flags: u32) -> i32; }
+                slot.take();
+                // SAFETY: a static terminated name; successful FD ownership
+                // transfers exactly once into the target's replacement slot.
+                let fd = unsafe { memfd_create(b"holder-pair\0".as_ptr().cast(), 1) };
+                assert_eq!(fd, number, "memfd_create: {}", std::io::Error::last_os_error());
+                slot = Some(unsafe { std::fs::File::from_raw_fd(fd) });
             }
             "duplicate" => { duplicate = Some(std::fs::File::open(root.join("candidate")).unwrap()); }
             "drop-duplicate" => { duplicate.take(); }

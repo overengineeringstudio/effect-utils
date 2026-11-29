@@ -59,6 +59,13 @@ pub trait NativeProof {
     /// proof. A batch override must bind its verdict to the actual task view.
     fn descriptors(&mut self, task: &TaskScope, _references: &References,
         snapshot: &Rc<DescriptorSnapshot>, fresh: bool) -> io::Result<()> {
+        self.descriptor_witness(task, snapshot, fresh)
+    }
+
+    /// Exceptional physical-table witnesses cannot borrow another member's
+    /// References/view cache. Every pin still needs the actual task's proof.
+    fn descriptor_witness(&mut self, task: &TaskScope,
+        snapshot: &Rc<DescriptorSnapshot>, fresh: bool) -> io::Result<()> {
         for (_, held) in snapshot.iter() {
             qualify_object(held)?;
             self.object(task, held, ResourceKind::Fd, fresh).map_err(descriptor_proof_error)?;
@@ -508,6 +515,12 @@ impl DescriptorSnapshot {
         let proof = repair.as_mut().ok_or_else(|| io::Error::other("missing native descriptor proof"))?;
         let charge = fresh && self.claim_charge();
         proof.descriptors(task, references, self, charge).map_err(descriptor_proof_error)
+    }
+    fn prove_witness(self: &Rc<Self>, task: &TaskScope,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        let proof = repair.as_mut().ok_or_else(|| io::Error::other("missing native descriptor witness proof"))?;
+        let charge = self.claim_charge();
+        proof.descriptor_witness(task, self, charge).map_err(descriptor_proof_error)
     }
 }
 struct DescriptorTable {
@@ -1477,15 +1490,30 @@ impl ProcessScope {
             references.prove_repaired_descriptors(&self.tasks[index], &mut proof)?;
         }
         self.recheck_task_scopes(deadline)?;
+        let mut repaired_classes = BTreeSet::new();
         for (index, references) in resources.clone() {
             if !self.task_present(index, deadline)? || !seen.remove(&self.task_file_class[index]) { continue; }
-            match check_descriptors(&references.table.latest(), &self.tasks[index], deadline, &mut proof) {
+            let old_repairs = references.table.repairs.borrow().len();
+            match check_descriptors(&references.table, &self.tasks[index], deadline, &mut proof, &self.fd_repair_passes) {
                 Ok(()) => (),
                 Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
                     self.close_missing_descriptors(index, references, deadline, &mut proof)
                         .map_err(descriptor_proof_error)?;
                 }
                 Err(error) => return Err(error),
+            }
+            if references.table.repairs.borrow().len() != old_repairs {
+                repaired_classes.insert(self.task_file_class[index]);
+            }
+        }
+        // A final class seal may itself retain a fresh non-path pair. Do not
+        // let that representative's view stand in for its other members.
+        if !repaired_classes.is_empty() {
+            for (index, references) in resources.clone() {
+                if repaired_classes.contains(&self.task_file_class[index])
+                    && self.task_present(index, deadline)? {
+                    references.prove_repaired_descriptors(&self.tasks[index], &mut proof)?;
+                }
             }
         }
         self.finish_mapping_classes(resources, deadline, &mut proof)?;
@@ -1874,7 +1902,7 @@ impl ProcessScope {
                         self.recheck_file_class(class, deadline)?;
                         let Some(index) = self.live_file_representative(class, deadline)?
                             else { return Ok(()); };
-                        check_descriptors(&table.latest(), &self.tasks[index], deadline, repair)?;
+                        check_descriptors(table, &self.tasks[index], deadline, repair, &closing_pair_budget)?;
                         self.tasks[index].recheck(deadline)?;
                         self.recheck_file_class(class, deadline)
                     })();
@@ -2296,7 +2324,7 @@ impl References {
         if self.table.sealed_epoch.get() == epoch {
             return self.prove_repaired_descriptors(task, repair);
         }
-        let checked = check_descriptors(&self.table.latest(), task, deadline, repair);
+        let checked = check_descriptors(&self.table, task, deadline, repair, budget);
         if checked.is_ok() {
             self.prove_repaired_descriptors(task, repair)?;
             self.table.sealed_epoch.set(epoch);
@@ -2323,7 +2351,7 @@ impl References {
             } else {
                 self.table.prove(task, self, repair, false)?;
             }
-            match check_descriptors(&self.table.latest(), task, deadline, repair) {
+            match check_descriptors(&self.table, task, deadline, repair, budget) {
                 Ok(()) => {
                     task.recheck(deadline)?;
                     self.table.sealed_epoch.set(epoch);
@@ -2423,6 +2451,7 @@ pub(crate) enum DescriptorCaptureStage {
     MapPinned(u32, Identity),
     MappingRetained(u32),
     MemoryComparison(u32, u32),
+    NonpathBeforePin(u32, u32), NonpathComplete(u32),
 }
 #[cfg(test)]
 thread_local! {
@@ -2468,7 +2497,97 @@ fn capture_descriptors(task: &TaskScope, deadline: Instant) -> io::Result<(Vec<(
     Ok((descriptors, missing))
 }
 
-fn check_descriptors(descriptors: &[(u32, Held)], task: &TaskScope,
+/// Keep the strict fast path. Only a failed descriptor pair can enter the
+/// bounded non-path repair; task, view, class and all other seals stay outside.
+fn check_descriptors(table: &DescriptorTable, task: &TaskScope,
+    deadline: Instant, repair: &mut Option<&mut NativeNegativeProof<'_>>,
+    budget: &Cell<usize>) -> io::Result<()> {
+    let previous = table.latest();
+    match check_descriptor_snapshot(&previous, task, deadline, repair) {
+        Err(error) if repair.is_some()
+            && matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
+            if budget.get() >= FD_SNAPSHOT_PASSES {
+                return Err(io::Error::other(DescriptorInstability::StablePair));
+            }
+            budget.set(budget.get() + 1);
+            check_nonpath_descriptor_pair(table, &previous, task, deadline, repair)
+        }
+        result => result,
+    }
+}
+
+/// Filesystem magic, never file type: a FIFO/socket/device inode on a candidate
+/// filesystem is path-bearing. Namespace custody and file/memfd churn remain
+/// strict. Anonymous objects use the existing closed, typed qualification.
+fn nonpath_descriptor(held: &Held) -> io::Result<bool> {
+    Ok(match linux::filesystem_type(&held.file)? {
+        0x50495045 | 0x534f434b => true,
+        0x09041934 => anonymous_kernel_object(&fs::read_link(scope_path(&held.file))?)
+            .path_class() == KernelObjectPathClass::NonPathKernelObject,
+        _ => false,
+    })
+}
+
+fn check_nonpath_descriptor_pair(table: &DescriptorTable, previous: &Rc<DescriptorSnapshot>,
+    task: &TaskScope, deadline: Instant,
+    repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+    let base = scope_path(&task.scope);
+    let mut pins = Vec::new();
+    let mut missing = false;
+    // E1: pin EVERY current occupant, even when its old slot was non-path.
+    for number in numbers(format!("{base}/fd"), deadline)? {
+        if pins.len() >= OBJECT_LIMIT { return Err(io::Error::other("descriptor capacity")); }
+        #[cfg(test)]
+        descriptor_capture_step(DescriptorCaptureStage::NonpathBeforePin(task.identity.pid, number));
+        match Held::pin(format!("{base}/fd/{number}"), deadline) {
+            Ok(held) => pins.push((number, held)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing = true,
+            Err(error) => return Err(descriptor_proof_error(error)),
+        }
+    }
+    let snapshot = DescriptorSnapshot::new(pins);
+    // Retain before proof, including failed/positive observations. This is a
+    // full physical table, so later member proofs also recheck these pins.
+    table.repairs.borrow_mut().push(Rc::clone(&snapshot));
+    if missing { table.missing.set(true); }
+    snapshot.prove_witness(task, repair)?;
+    previous.prove_witness(task, repair)?;
+    if missing {
+        return Err(io::Error::other("non-path descriptor slot vanished unobserved"));
+    }
+    #[cfg(test)]
+    descriptor_capture_step(DescriptorCaptureStage::NonpathComplete(task.identity.pid));
+    for (number, old) in previous.iter() {
+        match snapshot.binary_search_by_key(number, |(number, _)| *number) {
+            Ok(index) => {
+                let current = &snapshot[index].1;
+                if current.identity == old.identity && current.mount == old.mount
+                    && current.directory == old.directory { continue; }
+                if !nonpath_descriptor(old)? || !nonpath_descriptor(current)? {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "path-bearing descriptor slot changed"));
+                }
+            }
+            Err(_) if nonpath_descriptor(old)? => (),
+            Err(_) => return Err(io::Error::new(io::ErrorKind::Interrupted, "path-bearing descriptor slot closed")),
+        }
+    }
+    for (number, current) in snapshot.iter() {
+        if previous.binary_search_by_key(number, |(number, _)| *number).is_err()
+            && !nonpath_descriptor(current)? {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "path-bearing descriptor slot appeared"));
+        }
+    }
+    // E2 may lose already observed closed numbers, never gain an unpinned
+    // number. The caller's existing cumulative retries handle any new slot.
+    for number in numbers(format!("{base}/fd"), deadline)? {
+        if snapshot.binary_search_by_key(&number, |(number, _)| *number).is_err() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "descriptor subset pair did not close"));
+        }
+    }
+    Ok(())
+}
+
+fn check_descriptor_snapshot(descriptors: &[(u32, Held)], task: &TaskScope,
     deadline: Instant, repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
     #[cfg(test)]
     descriptor_capture_step(DescriptorCaptureStage::BeforeSeal(task.identity.pid));
@@ -2748,4 +2867,222 @@ mod member_generation_memo_tests {
         drop(hook);
         classes.recheck(deadline).unwrap();
     }
+}
+
+#[cfg(test)]
+mod nonpath_descriptor_pair_tests {
+    use super::*;
+    use std::io::{BufRead, Write};
+    use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+    use std::time::Duration;
+
+    #[derive(Clone, Copy)]
+    enum Case { Pipe, Candidate, Vanished, Memfd, NewCandidate, EndlessNumbers }
+
+    struct Worker {
+        child: Child, input: Option<ChildStdin>, output: io::BufReader<ChildStdout>,
+    }
+    impl Worker {
+        fn ack(&mut self) -> u32 {
+            loop {
+                let mut line = String::new();
+                assert_ne!(self.output.read_line(&mut line).unwrap(), 0, "owned helper exited");
+                if let Some((_, number)) = line.split_once("MISSING-FD-ACK ") {
+                    return number.trim().parse().unwrap();
+                }
+            }
+        }
+        fn command(&mut self, command: &str) {
+            writeln!(self.input.as_mut().unwrap(), "{command}").unwrap();
+            self.input.as_mut().unwrap().flush().unwrap();
+            self.ack();
+        }
+    }
+    impl Drop for Worker {
+        fn drop(&mut self) { self.input.take(); let _ = self.child.wait(); }
+    }
+    struct Root(std::path::PathBuf);
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(self.0.join("outside"));
+            let _ = fs::remove_file(self.0.join("candidate"));
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+    struct Hook;
+    impl Drop for Hook {
+        fn drop(&mut self) { descriptor_capture_hook(None); }
+    }
+
+    fn run(case: Case) {
+        let root = Root(std::env::temp_dir().join(format!("holder-nonpath-pair-{}-{}",
+            std::process::id(), linux::boot_time_ns().unwrap())));
+        fs::create_dir(&root.0).unwrap();
+        fs::write(root.0.join("outside"), b"outside").unwrap();
+        fs::write(root.0.join("candidate"), b"candidate").unwrap();
+        let candidate = objects::identity(&File::open(root.0.join("candidate")).unwrap()).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "tests::actual_missing_descriptor_worker", "--nocapture", "--test-threads=1"])
+            .env("HOLDER_MISSING_FD_ROOT", &root.0).stdin(Stdio::piped()).stdout(Stdio::piped())
+            .spawn().unwrap();
+        let input = child.stdin.take();
+        let output = io::BufReader::new(child.stdout.take().unwrap());
+        let worker = Rc::new(RefCell::new(Worker { child, input, output }));
+        let slot = worker.borrow_mut().ack();
+        worker.borrow_mut().command("open-pipe");
+        let pid = worker.borrow().child.id();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let process = ProcessScope::discover(pid, deadline).unwrap();
+        let _phase = process.resource_phase(deadline).unwrap();
+        let charged = Cell::new(0usize);
+        let positive = Cell::new(false);
+        let mut negative = |_: &TaskScope, held: &Held, _: ResourceKind, fresh: bool| {
+            if fresh { charged.set(charged.get() + 1); }
+            if held.identity == candidate {
+                positive.set(true);
+                return Err(io::Error::other("owned candidate pin veto"));
+            }
+            Ok(())
+        };
+        let mut resources = Vec::new();
+        for index in 0..process.tasks.len() {
+            if let Some(references) = process.collect_resources(index, deadline, Some(&mut negative)).unwrap() {
+                resources.push((index, references));
+            }
+        }
+        let (index, references) = resources.iter().find(|(index, _)| process.tasks[*index].identity.pid == pid).unwrap();
+        assert!(process.tasks.len() >= 2, "the real helper has a shared-table test worker");
+        assert_eq!(process.descriptor_class_count(), 1, "requires actual KCMP_FILES authority");
+        let original_pins = references.descriptor_pin_count();
+        let original_charge = charged.get();
+        let fixture = Rc::clone(&worker);
+        descriptor_capture_hook(Some(Box::new(move |stage| {
+            match stage {
+                DescriptorCaptureStage::BeforeSeal(target) if target == pid => {
+                    fixture.borrow_mut().command(if matches!(case, Case::Memfd) { "open-memfd" } else { "open-pipe" });
+                }
+                DescriptorCaptureStage::NonpathBeforePin(target, number) if target == pid && number == slot => {
+                    match case {
+                        Case::Candidate => {
+                            fixture.borrow_mut().command("close");
+                            fixture.borrow_mut().command("open-candidate");
+                        }
+                        Case::Vanished => fixture.borrow_mut().command("close"),
+                        _ => (),
+                    }
+                }
+                DescriptorCaptureStage::NonpathComplete(target) if target == pid => match case {
+                    Case::NewCandidate => fixture.borrow_mut().command("duplicate"),
+                    Case::EndlessNumbers => fixture.borrow_mut().command("grow-pipe"),
+                    _ => (),
+                },
+                _ => (),
+            }
+        })));
+        let hook = Hook;
+        let mut proof: Option<&mut NativeNegativeProof<'_>> = Some(&mut negative);
+        let budget = Cell::new(0);
+        match case {
+            Case::Pipe => {
+                check_descriptors(&references.table, &process.tasks[*index], deadline, &mut proof, &budget).unwrap();
+                assert_eq!(budget.get(), 1);
+                assert!(references.descriptor_pin_count() > original_pins, "keep every fresh physical table");
+                assert!(charged.get() > original_charge, "new pins consume the cumulative budget");
+                process.finish_resource_phase(resources.iter().map(|(index, references)| (*index, references)),
+                    deadline, Some(&mut **proof.as_mut().unwrap())).unwrap();
+            }
+            Case::Candidate => {
+                assert!(check_descriptors(&references.table, &process.tasks[*index], deadline, &mut proof, &budget).is_err());
+                assert!(positive.get(), "the fresh filesystem candidate must reach native proof");
+                drop(hook);
+                worker.borrow_mut().command("close");
+                worker.borrow_mut().command("open-pipe");
+                assert!(references.table.prove(&process.tasks[*index], references, &mut proof, false).is_err(),
+                    "a previously observed candidate stays positive after replacement");
+                return;
+            }
+            Case::Vanished => {
+                let error = check_descriptors(&references.table, &process.tasks[*index], deadline, &mut proof, &budget).unwrap_err();
+                assert!(error.to_string().contains("vanished unobserved"));
+                assert!(references.table.missing.get());
+            }
+            Case::NewCandidate => {
+                let error = check_descriptors(&references.table, &process.tasks[*index], deadline, &mut proof, &budget).unwrap_err();
+                assert!(error.to_string().contains("subset pair"));
+                drop(hook);
+                let (pins, missing) = capture_descriptors(&process.tasks[*index], deadline).unwrap();
+                assert!(!missing);
+                let snapshot = DescriptorSnapshot::new(pins);
+                references.table.repairs.borrow_mut().push(Rc::clone(&snapshot));
+                assert!(snapshot.prove_witness(&process.tasks[*index], &mut proof).is_err());
+                assert!(positive.get(), "the new number's actual candidate pin must veto");
+                return;
+            }
+            Case::Memfd | Case::EndlessNumbers => {
+                for _ in 0..FD_SNAPSHOT_PASSES {
+                    assert!(check_descriptors(&references.table, &process.tasks[*index], deadline, &mut proof, &budget).is_err());
+                }
+                assert_eq!(budget.get(), FD_SNAPSHOT_PASSES);
+                let pins = references.descriptor_pin_count();
+                assert!(check_descriptors(&references.table, &process.tasks[*index], deadline, &mut proof, &budget).is_err());
+                assert_eq!(references.descriptor_pin_count(), pins, "exhausted budget cannot capture again");
+                assert!(Instant::now() < deadline, "termination is bounded, not a retry storm");
+            }
+        }
+        drop(hook);
+    }
+
+    #[test]
+    fn actual_candidate_filesystem_fifo_socket_and_namespace_are_not_nonpath() {
+        use std::os::unix::net::UnixListener;
+        use std::ffi::CString;
+        unsafe extern "C" { fn mkfifo(path: *const i8, mode: u32) -> i32; }
+        let root = std::env::temp_dir().join(format!("holder-path-object-{}-{}",
+            std::process::id(), linux::boot_time_ns().unwrap()));
+        fs::create_dir(&root).unwrap();
+        struct Owned(std::path::PathBuf);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0.join("fifo"));
+                let _ = fs::remove_file(self.0.join("socket"));
+                let _ = fs::remove_dir(&self.0);
+            }
+        }
+        let root = Owned(root);
+        let fifo = root.0.join("fifo");
+        let name = CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: create only this fixture's private, previously absent inode.
+        assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
+        let socket = root.0.join("socket");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for path in [&fifo, &socket, &root.0] {
+            let held = Held::pin(path, deadline).unwrap();
+            qualify_object(&held).unwrap();
+            assert!(!nonpath_descriptor(&held).unwrap(), "filesystem mode alone cannot waive a slot");
+        }
+        let namespace = Held::pin("/proc/self/ns/mnt", deadline).unwrap();
+        qualify_object(&namespace).unwrap();
+        assert_eq!(linux::filesystem_type(&namespace.file).unwrap(), 0x6e736673);
+        assert!(!nonpath_descriptor(&namespace).unwrap(), "namespace custody stays strict");
+    }
+
+    #[test]
+    #[ignore = "requires root native pidfd/KCMP task visibility"]
+    fn actual_pipe_churn_closes_with_retained_charged_shared_table() { run(Case::Pipe); }
+    #[test]
+    #[ignore = "requires root native pidfd/KCMP task visibility"]
+    fn actual_pipe_slot_candidate_reuse_stays_positive() { run(Case::Candidate); }
+    #[test]
+    #[ignore = "requires root native pidfd/KCMP task visibility"]
+    fn actual_nonpath_listed_but_vanished_slot_holds() { run(Case::Vanished); }
+    #[test]
+    #[ignore = "requires root native pidfd/KCMP task visibility"]
+    fn actual_memfd_churn_does_not_get_nonpath_waiver() { run(Case::Memfd); }
+    #[test]
+    #[ignore = "requires root native pidfd/KCMP task visibility"]
+    fn actual_new_candidate_number_requires_another_pass_and_vetoes() { run(Case::NewCandidate); }
+    #[test]
+    #[ignore = "requires root native pidfd/KCMP task visibility"]
+    fn actual_endless_nonpath_numbers_hold_at_original_budget() { run(Case::EndlessNumbers); }
 }

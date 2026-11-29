@@ -384,9 +384,24 @@ root/cwd/executable/mapping seals also remain required. A formerly seen candidat
 vetoes closure even if its numeric slot subsequently vanishes or is reused.
 Persistent uncertainty, missing native provenance, opaque objects or exhausted
 closing bounds remain UNKNOWN/HOLD. No PID/name/path-prefix
-waiver exists. Each successful table closes an independent enumeration against
-all retained slot identities and a second enumeration, with unchanged task,
-namespace, whole-group, mount and alias seals. Exhaustion remains UNKNOWN/HOLD.
+waiver exists. A stable strict table still closes both enumerations and every
+retained slot identity. Only a failed pair may enter a bounded non-path pair:
+enumerate E1 and freshly pin **every** current occupant, including slots whose
+old pin was a socket/pipe. Retain and cumulatively charge the whole physical
+table before native qualification; every fresh and historical pin must prove
+native-negative in the actual task view. Only pipefs/sockfs magic or an exact
+closed `NonPathKernelObject` on anon_inode_fs may waive changed/closed/added
+slots. This is not a file-type exemption: filesystem FIFOs, sockets, device
+nodes, namespace custody, directories and file/memfd churn remain strict.
+The closing enumeration E2 must be a subset of the numbers pinned in E1;
+new numbers consume the existing bounded retries, while an enumerated but
+unobserved ENOENT stays HOLD. A final class repair also replays its new retained
+table in every logical member's own view before process closure. Task,
+namespace, KCMP, whole-group, mount, memory and alias seals are unchanged.
+No PID/comm or daemon schedule grants an exemption. In-flight SCM_RIGHTS and
+socket→candidate→socket changes wholly between per-slot observations remain
+the existing managed-cooperative sequential-snapshot residual, not covered by
+this repair. Exhaustion remains UNKNOWN/HOLD under the original deadlines.
 Additional pins share the existing transaction-wide physical object bound;
 pointer-shared snapshots are charged/counted once even when adopted by a closing
 witness. The receipt separately reports physical retained objects/ordinary FD
@@ -458,6 +473,13 @@ initial capture, two late noncandidate repairs, a closed candidate FD veto,
 io_uring rejection, five-pass pair exhaustion and bounded process-closing
 exhaustion without foreign lifecycle changes. Source/build success is not
 execution of this kernel fixture.
+The ignored `scopes::nonpath_descriptor_pair_tests::actual_*` controls reexec
+an owned target with real shared files_struct tasks, replace a pipe slot using
+real kernel FDs, retain and charge successful repairs, and reject candidate
+reuse (including a later closed candidate), listed-but-unobserved disappearance,
+memfd churn and newly numbered candidate FDs. Endless new pipe numbers exhaust
+the original cumulative pass budget rather than restart it. These are owned
+kernel controls, not an authenticated whole-host completion claim.
 The ignored proc regressions
 `tests::actual_vanished_before_pin_full_process_negative_closes`,
 `tests::actual_vanished_slot_preserves_current_and_prior_candidate_pins`,

@@ -745,6 +745,20 @@ impl NativeProof for CandidateNegativeProof<'_> {
         self.candidates.fixed_descriptor_disjoint(&held.file, self.deadline)
     }
 
+    fn descriptor_witness(&mut self, task: &TaskScope,
+        snapshot: &std::rc::Rc<worktree_holder_proc::scopes::DescriptorSnapshot>,
+        fresh: bool) -> io::Result<()> {
+        // Reserve the whole retained table before any classification can fail.
+        // This exceptional class seal has no other member's References/view
+        // cache to borrow; use the same actual-task native per-object proof.
+        if fresh { charge_objects(self.object_count, snapshot.len())?; }
+        snapshot.qualify(self.deadline)?;
+        for (_, held) in snapshot.iter() {
+            self.object(task, held, ResourceKind::Fd, false)?;
+        }
+        Ok(())
+    }
+
     fn object(&mut self, task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool)
         -> io::Result<()> {
         #[cfg(test)]
