@@ -1571,15 +1571,25 @@ mod tests {
     #[test]
     #[ignore = "isolated root Linux with native process pidfds; owned children; serial"]
     fn actual_admission_batch_pins_later_departures_before_resource_capture() {
+        use std::io::BufRead;
         use std::process::{Child, Command, Stdio};
         struct Owned(Child);
         impl Drop for Owned {
             fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
         }
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        let mut workers = (0..2).map(|_| Owned(Command::new("sleep").arg("60")
-            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        let mut workers = (0..2).map(|_| Owned(Command::new("sh")
+            .args(["-c", "printf 'ready\\n'; read -r token"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
             .spawn().unwrap())).collect::<Vec<_>>();
+        // A real readiness handshake finishes loader FD churn before resource
+        // capture; production membership-change vetoes are not retried or waived.
+        for worker in &mut workers {
+            let mut ready = String::new();
+            std::io::BufReader::new(worker.0.stdout.take().unwrap())
+                .read_line(&mut ready).unwrap();
+            assert_eq!(ready, "ready\n");
+        }
         let pids = [workers[0].0.id(), workers[1].0.id(), u32::MAX];
         let mut witnesses = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
