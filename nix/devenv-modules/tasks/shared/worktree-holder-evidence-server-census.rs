@@ -26,6 +26,7 @@ pub struct ProcessSurvey<'a> {
     proven: std::collections::BTreeSet<u32>,
     failed: std::collections::BTreeSet<u32>,
     failures: Vec<ProcessFailure>,
+    metadata: std::collections::BTreeMap<u32, ArrivalMetadata>,
     truncated: bool,
     global_failure: bool,
     #[cfg(test)]
@@ -36,6 +37,7 @@ struct ProcessFailure {
     pid: u32, uid: Option<u32>, tasks: Option<usize>, phase: &'static str, reason: &'static str,
     cwd: NativeStatus, maps: NativeStatus,
     error: Vec<u8>, error_truncated: bool,
+    metadata: Option<ArrivalMetadata>,
 }
 struct DiagnosticCount(Option<usize>);
 impl std::fmt::Display for DiagnosticCount {
@@ -53,7 +55,8 @@ impl std::fmt::Display for DiagnosticHex<'_> {
 impl<'a> ProcessSurvey<'a> {
     pub fn new(nonce: &'a str) -> Self {
         Self { nonce, discovered: None, visited: Default::default(), proven: Default::default(),
-            failed: Default::default(), failures: Vec::new(), truncated: false, global_failure: false,
+            failed: Default::default(), failures: Vec::new(), metadata: Default::default(),
+            truncated: false, global_failure: false,
             #[cfg(test)]
             late_arrivals: None,
             phase: "setup" }
@@ -92,8 +95,10 @@ impl<'a> ProcessSurvey<'a> {
         };
         let detail = error.to_string();
         let bytes = detail.as_bytes();
+        let metadata = self.metadata.remove(&pid)
+            .filter(|metadata| process.is_none_or(|process| metadata.start == process.identity.start));
         self.failures.push(ProcessFailure { pid, uid, tasks, phase, reason, cwd, maps,
-            error: bytes[..bytes.len().min(512)].to_vec(), error_truncated: bytes.len() > 512 });
+            metadata, error: bytes[..bytes.len().min(512)].to_vec(), error_truncated: bytes.len() > 512 });
     }
     fn prove(&mut self, pid: u32) {
         self.visited.insert(pid);
@@ -102,6 +107,7 @@ impl<'a> ProcessSurvey<'a> {
     fn prove_departed(&mut self, pid: u32) {
         self.failed.remove(&pid);
         self.failures.retain(|failure| failure.pid != pid);
+        self.metadata.remove(&pid);
         self.prove(pid);
         eprintln!("worktree-holder-evidence: census-native-departure nonce={} producer={} pid={} proof=retained-process-pidfd",
             self.nonce, super::PRODUCER, pid);
@@ -113,10 +119,10 @@ impl<'a> ProcessSurvey<'a> {
 impl Drop for ProcessSurvey<'_> {
     fn drop(&mut self) {
         for failure in &self.failures {
-            eprintln!("worktree-holder-evidence: census-process nonce={} producer={} pid={} uid={} tasks={} phase={} reason={} native_cwd={} native_maps={} error_hex={} error_truncated={}",
+            eprintln!("worktree-holder-evidence: census-process nonce={} producer={} pid={} uid={} tasks={} phase={} reason={} native_cwd={} native_maps={} {} error_hex={} error_truncated={}",
                 self.nonce, super::PRODUCER, failure.pid, DiagnosticCount(failure.uid.map(|uid| uid as usize)),
                 DiagnosticCount(failure.tasks), failure.phase, failure.reason, failure.cwd.text(), failure.maps.text(),
-                DiagnosticHex(&failure.error), failure.error_truncated);
+                DiagnosticGeneration(failure.metadata.as_ref()), DiagnosticHex(&failure.error), failure.error_truncated);
         }
         let discovered = DiagnosticCount(self.discovered);
         let unvisited = DiagnosticCount(self.discovered.map(|count| count.saturating_sub(self.visited.len())));
@@ -231,14 +237,24 @@ fn pending_processes(witnesses: &[ProcessWitness], failed: &std::collections::BT
     Ok(pending)
 }
 
-/// Diagnostic-only metadata, read through one pinned proc generation. A failed
-/// read/seal (including exit) never supplies comm or negative evidence.
+/// Diagnostic metadata sealed against the retained first-sighting pidfd.
+/// A failed read/seal supplies no name and never supplies negative authority.
 struct ArrivalMetadata { start: u64, dev: u64, ino: u64, mount: u64, comm: Vec<u8> }
-fn arrival_metadata(pid: u32, deadline: Instant) -> io::Result<ArrivalMetadata> {
+struct DiagnosticGeneration<'a>(Option<&'a ArrivalMetadata>);
+impl std::fmt::Display for DiagnosticGeneration<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(metadata) => write!(out,
+                "identity=sealed start={} proc_dev={} proc_ino={} proc_mount={} comm_hex={}",
+                metadata.start, metadata.dev, metadata.ino, metadata.mount, DiagnosticHex(&metadata.comm)),
+            None => out.write_str("identity=unknown start=unknown comm_hex=unknown"),
+        }
+    }
+}
+fn arrival_metadata(witness: &ProcessWitness, deadline: Instant) -> io::Result<ArrivalMetadata> {
     use std::io::Read;
     deadline_check(deadline)?;
-    let witness = ProcessWitness::capture(pid, deadline)?
-        .ok_or_else(|| io::Error::other("arrival departed"))?;
+    let pid = witness.pid;
     let scope = objects::pin_magic(format!("/proc/{pid}"))?;
     let identity = objects::identity(&scope)?;
     let mount = objects::mount_id(&scope)?;
@@ -261,10 +277,13 @@ fn arrival_metadata(pid: u32, deadline: Instant) -> io::Result<ArrivalMetadata> 
 }
 
 #[derive(Clone, Copy, Default)]
-struct SelectionArrivals { count: usize, logged: usize, complete: bool }
+struct SelectionArrivals {
+    count: usize, logged: usize, departed: usize, unproven: usize, complete: bool,
+}
 fn selection_arrivals(witnesses: &[ProcessWitness], pids: impl IntoIterator<Item = u32>,
     survey: &mut ProcessSurvey<'_>, deadline: Instant) -> io::Result<SelectionArrivals> {
     let mut arrivals = SelectionArrivals::default();
+    let mut pending = Vec::new();
     let scanned = (|| {
         for (index, pid) in pids.into_iter().enumerate() {
             deadline_check(deadline)?;
@@ -275,30 +294,43 @@ fn selection_arrivals(witnesses: &[ProcessWitness], pids: impl IntoIterator<Item
             }
             if covered { continue; }
             arrivals.count += 1;
-            if arrivals.logged >= FAILURE_LOG_LIMIT { continue; }
-            arrivals.logged += 1;
-            match arrival_metadata(pid, deadline) {
-                Ok(metadata) => eprintln!("worktree-holder-evidence: census-late-arrival nonce={} producer={} pid={} identity=sealed start={} proc_dev={} proc_ino={} proc_mount={} comm_hex={}",
-                    survey.nonce, super::PRODUCER, pid, metadata.start, metadata.dev, metadata.ino,
-                    metadata.mount, DiagnosticHex(&metadata.comm)),
-                Err(_) => eprintln!("worktree-holder-evidence: census-late-arrival nonce={} producer={} pid={} identity=unknown start=unknown comm_hex=unknown",
-                    survey.nonce, super::PRODUCER, pid),
+            // A missing/failed pidfd acquisition is UNKNOWN, never absence.
+            // Retain successful first-sighting witnesses through the final seal.
+            let witness = match ProcessWitness::capture(pid, deadline) {
+                Ok(witness) => witness,
+                Err(error) if error.kind() == io::ErrorKind::TimedOut => return Err(error),
+                Err(_) => None,
+            };
+            if arrivals.logged < FAILURE_LOG_LIMIT {
+                arrivals.logged += 1;
+                let metadata = witness.as_ref().and_then(|witness| arrival_metadata(witness, deadline).ok());
+                eprintln!("worktree-holder-evidence: census-late-arrival nonce={} producer={} pid={} {}",
+                    survey.nonce, super::PRODUCER, pid, DiagnosticGeneration(metadata.as_ref()));
+            }
+            pending.push(witness);
+        }
+        for witness in pending.iter().flatten() {
+            deadline_check(deadline)?;
+            if witness.departed_without_replacement(deadline)? {
+                arrivals.departed += 1;
+                eprintln!("worktree-holder-evidence: census-late-departure nonce={} producer={} pid={} proof=retained-process-pidfd",
+                    survey.nonce, super::PRODUCER, witness.pid);
             }
         }
+        arrivals.unproven = arrivals.count - arrivals.departed;
+        deadline_check(deadline)?;
         arrivals.complete = true;
         Ok(())
     })();
-    eprintln!("worktree-holder-evidence: census-late-arrivals nonce={} producer={} count={} logged={} truncated={} complete={}",
-        survey.nonce, super::PRODUCER, arrivals.count, arrivals.logged,
-        arrivals.count > arrivals.logged, arrivals.complete);
+    eprintln!("worktree-holder-evidence: census-late-arrivals nonce={} producer={} count={} logged={} departed={} unproven={} truncated={} complete={}",
+        survey.nonce, super::PRODUCER, arrivals.count, arrivals.logged, arrivals.departed,
+        arrivals.unproven, arrivals.count > arrivals.logged, arrivals.complete);
     #[cfg(test)]
     { survey.late_arrivals = Some(arrivals); }
-    if arrivals.count != 0 {
-        // Diagnostics cannot admit/discharge a generation, even if it exited
-        // while its comm was read. Preserve the exact global selection veto.
+    scanned?;
+    if arrivals.unproven != 0 {
         return Err(io::Error::other("new live process not captured"));
     }
-    scanned?;
     Ok(arrivals)
 }
 
@@ -1161,16 +1193,25 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             if pending.is_empty() { return Ok(false); }
             for pid in pending {
                 self.seen.insert(pid);
+                self.survey.borrow_mut().metadata.remove(&pid);
                 self.survey.borrow_mut().discovered = Some(self.seen.len());
                 let witness = match ProcessWitness::capture(pid, deadline) {
                     Ok(Some(witness)) => witness,
-                    Ok(None) => { self.survey.borrow_mut().prove(pid); continue; }
+                    Ok(None) => {
+                        self.survey.borrow_mut().fail(pid, None, "witness",
+                            &io::Error::other("process exited before native pidfd witness"),
+                            NativeStatus::Unknown, NativeStatus::Unknown);
+                        continue;
+                    }
                     Err(error) => {
                         self.survey.borrow_mut().fail(pid, None, "witness", &error,
                             NativeStatus::Unknown, NativeStatus::Unknown);
                         continue;
                     }
                 };
+                if let Ok(metadata) = arrival_metadata(&witness, deadline) {
+                    self.survey.borrow_mut().metadata.insert(pid, metadata);
+                }
                 let captured = witness.discover(deadline);
                 let exited = witness.terminated()?;
                 self.witnesses.push(witness);
@@ -1216,6 +1257,9 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             }
             Ok(true)
         })?;
+        // Departures during the last admitted batch must receive the same
+        // retained-pidfd/retained-capability seal as earlier batches.
+        self.reconcile_departed(candidates, deadline)?;
         self.observation.process_count = u32::try_from(self.processes.len())
             .map_err(|_| io::Error::other("process count overflow"))?;
         self.observation.task_count = u32::try_from(self.total_tasks)
@@ -1438,7 +1482,10 @@ mod tests {
         assert_eq!(error.to_string(), "new live process not captured");
         let metrics = survey.late_arrivals.unwrap();
         assert_eq!((metrics.count, metrics.logged, metrics.complete), (65, FAILURE_LOG_LIMIT, true));
-        assert!(arrival_metadata(u32::MAX, deadline).is_err(), "missing comm stays unknown, not absence");
+        assert_eq!(metrics.unproven, 65, "no first-sighting pidfd means UNKNOWN");
+        assert_eq!(metrics.departed, 0);
+        assert_eq!(DiagnosticGeneration(None).to_string(),
+            "identity=unknown start=unknown comm_hex=unknown");
         assert!(selection_arrivals(&[], [], &mut survey, deadline).is_ok());
         assert_eq!(survey.late_arrivals.unwrap().count, 0);
         assert!(selection_arrivals(&[], [u32::MAX], &mut survey, Instant::now()).is_err());
@@ -1466,10 +1513,45 @@ mod tests {
         let metrics = survey.late_arrivals.unwrap();
         assert_eq!((metrics.count, metrics.logged, metrics.complete), (3, 3, true));
         let arrival_pid = workers[0].0.id();
-        let metadata = arrival_metadata(arrival_pid, deadline).unwrap();
+        let arrival_witness = ProcessWitness::capture(arrival_pid, deadline).unwrap().unwrap();
+        let metadata = arrival_metadata(&arrival_witness, deadline).unwrap();
         assert_eq!(metadata.start, client::process(arrival_pid).unwrap().start);
         assert!(!metadata.comm.is_empty() && metadata.comm.len() <= 256);
         assert!(selection_arrivals(&witnesses, [own_pid], &mut survey, deadline).is_ok());
+    }
+
+    #[test]
+    #[ignore = "isolated Linux with native process pidfds; owned child; serial"]
+    fn actual_late_arrival_departure_requires_first_sighting_pidfd() {
+        use std::process::{Child, Command, Stdio};
+        struct Owned(Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let mut worker = Owned(Command::new("sleep").arg("60").stdin(Stdio::null())
+            .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let pid = worker.0.id();
+        let mut yielded = false;
+        let pids = std::iter::from_fn(|| {
+            if !yielded { yielded = true; Some(pid) }
+            else {
+                // Iterator completion occurs after first-sighting capture, not
+                // before it. No timer or fake lifecycle observation is used.
+                worker.0.kill().unwrap();
+                worker.0.wait().unwrap();
+                None
+            }
+        });
+        let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+        let metrics = selection_arrivals(&[], pids, &mut survey, deadline).unwrap();
+        assert_eq!((metrics.count, metrics.departed, metrics.unproven), (1, 1, 0));
+        assert!(metrics.complete);
+        let error = selection_arrivals(&[], [pid], &mut survey, deadline).err().unwrap();
+        assert_eq!(error.to_string(), "new live process not captured",
+            "an already reaped generation had no first-sighting pidfd and stays UNKNOWN");
+        let metrics = survey.late_arrivals.unwrap();
+        assert_eq!((metrics.count, metrics.departed, metrics.unproven), (1, 0, 1));
     }
 
     #[test]
@@ -2117,8 +2199,14 @@ mod tests {
         let second_witness = ProcessWitness::capture(second.0.id(), deadline).unwrap().unwrap();
         let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
         survey.discovered = Some(3); // One independent failure and one unvisited process survive.
+        let first_metadata = arrival_metadata(&first_witness, deadline).unwrap();
+        let first_start = first_metadata.start;
+        survey.metadata.insert(first.0.id(), first_metadata);
         let missing = io::Error::from_raw_os_error(2);
         survey.fail(first.0.id(), None, "discover", &missing, NativeStatus::Unknown, NativeStatus::Unknown);
+        let recorded = survey.failures[0].metadata.as_ref().unwrap();
+        assert_eq!(recorded.start, first_start);
+        assert!(!recorded.comm.is_empty());
         survey.fail(second.0.id(), None, "resources", &io::Error::from_raw_os_error(13),
             NativeStatus::Unknown, NativeStatus::Unknown);
         let mut exit = DeferredExit::new(first.0.id(), 0, None, &missing).unwrap();
@@ -2127,6 +2215,8 @@ mod tests {
         assert_eq!(survey.failed.len(), 2);
         first.0.kill().unwrap();
         first.0.wait().unwrap();
+        assert_eq!(survey.failures[0].metadata.as_ref().unwrap().start, first_start,
+            "failure keeps the observed generation's name after native departure");
         assert!(exit.prove(&first_witness, || Ok(()), &mut survey, deadline).unwrap());
         assert!(survey.proven.contains(&first.0.id()));
         assert_eq!(survey.failed.len(), 1);

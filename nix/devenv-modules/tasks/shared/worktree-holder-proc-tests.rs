@@ -958,6 +958,8 @@ fn missing_fd_case(case: MissingFdCase) {
                 std::thread::yield_now();
             }
             assert!(!witness.terminated().unwrap(), "a dead leader is not a dead thread group");
+            assert!(!witness.departed_without_replacement(deadline).unwrap(),
+                "leader-only death cannot discharge a live thread group");
             assert!(!process.terminated().unwrap());
             // PIDFD_THREAD permits opening a non-leader TID, but pidfd_poll
             // deliberately delays a zombie group leader until its last sibling
@@ -984,18 +986,21 @@ fn missing_fd_case(case: MissingFdCase) {
         worker.borrow_mut().child.kill().unwrap();
         worker.borrow_mut().child.wait().unwrap();
         assert!(witness.terminated().unwrap(), "kernel pidfd death must survive process reap");
+        assert!(witness.departed_without_replacement(deadline).unwrap());
         assert!(witness.discover(deadline).is_err(), "an exited generation cannot become a live snapshot");
         assert!(process.terminated().unwrap());
         assert!(process.task_departed(index, deadline).unwrap());
         assert!(!witness.covers_current(deadline).unwrap());
         assert!(scopes::ProcessWitness::capture(pid, deadline).unwrap().is_none(),
-            "unpinned disappearance requires actual pidfd ESRCH plus native proc absence");
+            "no retained pidfd: ESRCH/proc absence cannot discharge an unseen generation");
         prior.qualify_retained(deadline).unwrap();
         // Route an old retained capability at a different real live PID. Its
         // proc inode, not the numeric field, must refuse the rebinding.
         witness.pid = std::process::id();
         assert!(!witness.covers_current(deadline).unwrap());
         assert!(witness.terminated().unwrap());
+        assert!(!witness.departed_without_replacement(deadline).unwrap(),
+            "a dead witness rebound to a different live generation must not discharge it");
         return;
     }
     let races = Rc::new(std::cell::Cell::new(0));

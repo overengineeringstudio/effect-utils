@@ -514,6 +514,14 @@ Each retained process failure also emits `error_hex` (at most 512 original
 error bytes) and `error_truncated`. The first failure's static classification
 and detailed text remain paired; later status merges cannot replace it. These
 diagnostics share the existing 64-process record cap and do not affect UNKNOWN.
+Failure records include first-observed `comm_hex`, start and proc identity only
+when sealed against the retained first-sighting pidfd. Failure-time exit does not
+substitute a later numeric PID's name. Descriptor and mapping-closing context
+retain their typed native causes: ENOENT/ESRCH may enroll native departure
+reconciliation, but outer errors stay non-retryable and retained capabilities
+still require qualification. Permission, unsupported and opaque failures remain
+UNKNOWN; no budget is refunded. Departures are reconciled after the final
+admission batch as well as before it.
 Closing captures retain their lifetime limit of three: successful retained
 passes count, and changing resource phases does not reset the budget.
 Exhaustion remains typed `process-closing-budget` UNKNOWN and now reports the
@@ -526,16 +534,21 @@ error through the bounded failure detail above. Native controls
 The exact observed ARM closing-exhaustion cause remains unknown until the next
 authenticated census exposes these fields; no cap increase or reset is implied.
 The closing selection scan emits `census-late-arrivals` with `count`, `logged`,
-`truncated` and `complete`, and bounded `census-late-arrival` detail records, all
-with the validated nonce and compiled producer. It counts every uncaptured
-generation enumerated within the original deadline and task bound rather than
-stopping at the first. Detail uses the existing 64-record production log bound;
-counts continue beyond it. `complete=false` means the count is only a lower bound.
+`departed`, `unproven`, `truncated` and `complete`, and bounded
+`census-late-arrival` detail records, all with the validated nonce and compiled
+producer. It counts every uncaptured generation enumerated within the original
+deadline and task bound rather than stopping at the first. Detail uses the
+existing 64-record production log bound; counts and native witness acquisition
+continue beyond it. `complete=false` means the count is only a lower bound.
 Detail contains bounded hex `comm`, start time and pinned proc dev/inode/mount
-identity only after native generation/exit seals; any read, exit or seal failure
-leaves identity/comm unknown. Neither comm nor these metrics admit, discharge or
-infer ancestry for a process: any arrival retains the exact global
-`new live process not captured` veto and UNKNOWN/HOLD.
+identity only after native generation/exit seals; a failed metadata read leaves
+identity/comm unknown, not absent. A late generation is discharged only by its
+retained first-sighting pidfd becoming exit-ready before the selection seal,
+with no live numeric-PID replacement; `census-late-departure` reports that native
+proof. If no pidfd was acquired before departure, the process remains UNKNOWN.
+Every live or otherwise unproven uncaptured generation preserves the exact
+`new live process not captured` veto. Neither comm nor metrics infer ancestry
+or grant authority. The global fail-closed check and 90s/120s bounds are unchanged.
 
 The candidate collection-view slot is an optimization owned by its selected
 task, not a cross-task proof. An interrupted/departed predecessor retires only

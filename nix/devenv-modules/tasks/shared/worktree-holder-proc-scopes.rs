@@ -221,6 +221,7 @@ pub struct ProcessWitness {
     scope: File,
 }
 impl ProcessWitness {
+    /// None means no generation was witnessed; it never proves departure.
     pub fn capture(pid: u32, deadline: Instant) -> io::Result<Option<Self>> {
         deadline_check(deadline)?;
         let scope = match objects::pin_magic(format!("/proc/{pid}")) {
@@ -247,6 +248,17 @@ impl ProcessWitness {
         Ok(Some(witness))
     }
     pub fn terminated(&self) -> io::Result<bool> { linux::pidfd_terminated(&self.pidfd) }
+    /// Exit of the pinned generation, with no live numeric-PID replacement.
+    /// Missing proc alone is never evidence: pidfd readiness is mandatory.
+    pub fn departed_without_replacement(&self, deadline: Instant) -> io::Result<bool> {
+        deadline_check(deadline)?;
+        if !self.terminated()? { return Ok(false); }
+        match objects::pin_magic(format!("/proc/{}", self.pid)) {
+            Ok(current) => Ok(objects::identity(&current)? == objects::identity(&self.scope)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
     pub fn covers_current(&self, deadline: Instant) -> io::Result<bool> {
         deadline_check(deadline)?;
         match objects::pin_magic(format!("/proc/{}", self.pid)) {
@@ -290,11 +302,38 @@ impl std::fmt::Display for ProcessGenerationChanged {
     }
 }
 impl std::error::Error for ProcessGenerationChanged {}
+#[derive(Debug)]
+enum ResourceProofFailure {
+    Descriptor(io::Error),
+    MappingClosing { passes: usize, cause: io::Error },
+}
+impl ResourceProofFailure {
+    fn cause(&self) -> &io::Error {
+        match self {
+            Self::Descriptor(cause) | Self::MappingClosing { cause, .. } => cause,
+        }
+    }
+}
+impl std::fmt::Display for ResourceProofFailure {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Descriptor(cause) => write!(out, "unqualified descriptor snapshot: {cause}"),
+            Self::MappingClosing { passes, cause } => write!(out,
+                "process mapping closing passes exhausted (passes={passes}, last-failure={cause})"),
+        }
+    }
+}
+impl std::error::Error for ResourceProofFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> { Some(self.cause()) }
+}
 /// Only native absence/ESRCH or a typed generation boundary may be discharged
-/// by a retained whole-group pidfd. Opaque/unsupported errors remain sticky.
+/// by a retained whole-group pidfd. Context preserves the native cause without
+/// allowing the request-level retry to discard unqualified object capabilities.
 pub fn process_lifecycle_error(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(3)
         || error.get_ref().is_some_and(|cause| cause.is::<ProcessGenerationChanged>())
+        || error.get_ref().and_then(|cause| cause.downcast_ref::<ResourceProofFailure>())
+            .is_some_and(|failure| process_lifecycle_error(failure.cause()))
 }
 
 pub struct ProcessScope {
@@ -2175,7 +2214,7 @@ impl References {
                 self.memory.incomplete.set(true);
                 if repair.is_some() { self.prove_mapping_snapshot(&snapshot, task, repair)?; }
             }
-            match checked {
+            let retry_error = match checked {
                 Ok(()) => {
                     self.memory.recheck(deadline)?;
                     self.prove_mapping_repairs(task, repair)?;
@@ -2183,14 +2222,16 @@ impl References {
                     return Ok(());
                 }
                 Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Interrupted)
-                    && repair.is_some() => (),
+                    && repair.is_some() => error,
                 Err(error) => return Err(error),
-            }
+            };
             // Every old/replacement pin survives and must be native negative.
             self.prove_mapping_snapshot(&self.mappings, task, repair)?;
             self.prove_mapping_repairs(task, repair)?;
             if self.memory.passes.get() >= PROCESS_CLOSING_PASSES {
-                return Err(io::Error::other("process mapping closing passes exhausted"));
+                return Err(io::Error::other(ResourceProofFailure::MappingClosing {
+                    passes: self.memory.passes.get(), cause: retry_error,
+                }));
             }
             self.memory.passes.set(self.memory.passes.get() + 1);
             self.memory.recheck(deadline)?;
@@ -2256,7 +2297,7 @@ impl References {
 fn descriptor_proof_error(error: io::Error) -> io::Error {
     if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Interrupted) {
         // The request-level ENOENT retry must not forget an unclassified FD.
-        io::Error::other(format!("unqualified descriptor snapshot: {error}"))
+        io::Error::other(ResourceProofFailure::Descriptor(error))
     } else { error }
 }
 
@@ -2268,11 +2309,30 @@ mod descriptor_failure_tests {
             let error = super::descriptor_proof_error(std::io::Error::from_raw_os_error(errno));
             assert_eq!(error.kind(), std::io::ErrorKind::Other);
             assert_eq!(error.raw_os_error(), None);
+            assert_eq!(super::process_lifecycle_error(&error), errno == 2);
         }
         for errno in [1, 13, 95] {
             let error = super::descriptor_proof_error(std::io::Error::from_raw_os_error(errno));
             assert_eq!(error.raw_os_error(), Some(errno));
         }
+    }
+
+    #[test]
+    fn mapping_closing_budget_preserves_only_native_lifecycle_causes() {
+        for errno in [2, 3, 4, 13, 95] {
+            let error = std::io::Error::other(super::ResourceProofFailure::MappingClosing {
+                passes: super::PROCESS_CLOSING_PASSES,
+                cause: std::io::Error::from_raw_os_error(errno),
+            });
+            assert_eq!(error.kind(), std::io::ErrorKind::Other);
+            assert_eq!(super::process_lifecycle_error(&error), matches!(errno, 2 | 3));
+            assert!(error.to_string().contains("passes=3, last-failure="));
+        }
+        let error = std::io::Error::other(super::ResourceProofFailure::MappingClosing {
+            passes: super::PROCESS_CLOSING_PASSES,
+            cause: std::io::Error::other("unqualified mapping"),
+        });
+        assert!(!super::process_lifecycle_error(&error));
     }
 
     #[test]
