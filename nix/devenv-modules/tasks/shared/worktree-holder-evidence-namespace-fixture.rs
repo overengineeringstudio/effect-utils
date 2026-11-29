@@ -435,9 +435,15 @@ fn native_unlinked_root_overmount_identity_and_unique_mount_mismatch_hold() {
         || {
             let mut fixture = UnlinkedFixture::new(true);
             let source = fixture.path().join("source");
-            let target = fixture.path().join("target");
-            let retained_source = fixture.path().join("same-root");
-            std::fs::create_dir(&retained_source).unwrap();
+            let parent_a = fixture.path().join("a");
+            let parent_b = fixture.path().join("b");
+            let swap = fixture.path().join("swap");
+            for parent in [&parent_a, &parent_b] {
+                std::fs::create_dir(parent).unwrap();
+                std::fs::create_dir(parent.join("target")).unwrap();
+            }
+            let target = parent_a.join("target");
+            let retained_source = parent_b.join("target");
             fixture.bind(&source, &target);
             fixture.bind(&source, &retained_source);
             std::fs::remove_dir(&source).unwrap();
@@ -448,19 +454,22 @@ fn native_unlinked_root_overmount_identity_and_unique_mount_mismatch_hold() {
             let old_record = view.mount(objects::mount_id(&old_point).unwrap()).unwrap();
             view.pin_unlinked_directory_root(old_record, native_deadline()).unwrap()
                 .recheck(native_deadline()).unwrap();
-            // Reveal the live target and move the already-existing second bind.
-            // A fresh bind from this unlinked source returned ENOENT on dev4;
-            // that setup failure is not evidence of a stale-record proof veto.
+            // Moving a live ancestor changes the mountpoint coordinate without
+            // attaching or cloning either already-unlinked mount root.
             drop(old_point);
-            checked_command("umount", &[target.as_os_str()]);
-            let index = fixture.mounted.iter().rposition(|point| point == &target).unwrap();
-            fixture.mounted.remove(index);
-            checked_command("mount", &[std::ffi::OsStr::new("--move"),
-                retained_source.as_os_str(), target.as_os_str()]);
-            let index = fixture.mounted.iter().rposition(|point| point == &retained_source).unwrap();
-            fixture.mounted[index] = target.clone();
+            for (from, to) in [(&parent_a, &swap), (&parent_b, &parent_a), (&swap, &parent_b)] {
+                std::fs::rename(from, to).unwrap();
+                for point in &mut fixture.mounted {
+                    if let Ok(relative) = point.strip_prefix(from) {
+                        *point = to.join(relative);
+                    }
+                }
+            }
             let same_inode = File::open(&target).unwrap();
             assert_eq!(objects::identity(&same_inode).unwrap(), old_identity);
+            assert_eq!(same_inode.metadata().unwrap().nlink(), 0);
+            assert_ne!(objects::unique_mount_identity(&same_inode).unwrap().0,
+                old_record.unique_id);
             assert_ne!(objects::mount_id(&same_inode).unwrap(), old_record.id);
             assert!(view.pin_unlinked_directory_root(old_record, native_deadline()).is_err(),
                 "the same unlinked inode on a different unique mount must HOLD");
