@@ -538,11 +538,14 @@ or freeze invalidates cached outcomes, and a full memo performs the ordinary
 fresh proof rather than admitting absence. Departed-process discharge is not
 replaced by a new requirement to reopen its historical cached objects.
 After exact store positives, backing classification and native-view enrollment,
-a linked fixed regular FD/map/executable or FIFO on a device outside the complete
-scope ledger needs no leaf pathname location only after retaining its exact,
-listed, visible native mount root. That backing is indexed once per view/mount
-and freshly closed with the other independent native proofs. Missing origins
-and covered mounts keep their existing HOLD/proxy requirements. Unlinked objects
+a linked fixed regular FD/map/executable or FIFO needs no leaf pathname location
+when its device excludes actual candidate and descendant-mount devices. A device
+present only as a covering ancestor may use the existing nontraversing proof;
+the complete dircap ledger is not weakened. The exact, listed, visible native
+mount root is retained once per view/mount and freshly closed with the
+appropriate ledger or ancestor-only proof. A candidate subtree bind-mounted
+onto an ancestor still has the candidate device and remains protective. Missing
+origins and covered mounts keep their existing HOLD/proxy requirements. Unlinked objects
 and proxy/opaque filesystems retain their existing proofs; new graph contributions
 and final frozen-ledger closure remain mandatory.
 

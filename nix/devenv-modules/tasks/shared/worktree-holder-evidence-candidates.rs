@@ -815,11 +815,12 @@ impl CandidateSet {
         // Native fixed inodes cannot traverse into another filesystem or carry
         // SCM_RIGHTS. Preparation already retained exact store positives and
         // refused proxy/opaque backing classes; the task view is registered
-        // before consulting this complete, append-only device ledger.
+        // before consulting either the complete ledger or fixed-inode hazards.
         if matches!(kind, ReferenceKind::Fd | ReferenceKind::Map | ReferenceKind::Exe)
             && (metadata.is_file() || (kind == ReferenceKind::Fd && metadata.file_type().is_fifo()))
             && metadata.nlink() > 0
-            && !self.scope_ledger.borrow().contains(identity.dev)
+            && (!self.scope_ledger.borrow().contains(identity.dev)
+                || self.nontraversing_device_disjoint(identity.dev, deadline)?)
         {
             let key = (Rc::as_ptr(view) as usize, identity.mount_id);
             if self.fixed_native_mounts.borrow().contains(&key) {
@@ -834,9 +835,12 @@ impl CandidateSet {
                     if location.device != identity.dev || location.filesystem != filesystem {
                         return Err(io::Error::other("fixed native backing changed"));
                     }
+                    let scope = if self.scope_ledger.borrow().contains(identity.dev) {
+                        NativeExclusionScope::AncestorOnly
+                    } else { NativeExclusionScope::DisjointLedger };
                     self.independent_native.borrow_mut().push(IndependentNative {
                         view: Rc::clone(view), mount_id: identity.mount_id, location,
-                        scope: NativeExclusionScope::DisjointLedger });
+                        scope });
                     self.fixed_native_mounts.borrow_mut().insert(key);
                     return Ok(MatchOutcome::Native(NativeMatches::Empty));
                 }
@@ -1318,6 +1322,74 @@ assert status == 0
         set.recheck_matches(&file, &task, ReferenceKind::Fd, Some(&coverage), deadline())
             .unwrap().require_native_negative().unwrap();
         assert!(set.object_proofs.borrow().is_empty());
+        coverage.recheck(&set, deadline()).unwrap();
+        set.recheck(deadline()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires isolated root Linux with CAP_SYS_ADMIN and mount tooling"]
+    fn actual_linked_covering_ancestor_prefilter_keeps_candidate_bind_and_unlinked_proofs() {
+        use std::process::Command;
+        struct Mounted(PathBuf);
+        impl Drop for Mounted {
+            fn drop(&mut self) { let _ = Command::new("umount").arg("-l").arg(&self.0).status(); }
+        }
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        let outside = fixture.0.join("outside");
+        std::fs::create_dir(&candidate).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        assert!(Command::new("mount").args(["-t", "tmpfs", "-o", "size=4m", "tmpfs"])
+            .arg(&candidate).status().unwrap().success());
+        let _candidate = Mounted(candidate.clone());
+        let subtree = candidate.join("subtree");
+        std::fs::create_dir(&subtree).unwrap();
+        std::fs::write(subtree.join("positive"), b"candidate bytes").unwrap();
+        let alias = outside.join("candidate-alias");
+        std::fs::create_dir(&alias).unwrap();
+        assert!(Command::new("mount").arg("--bind").arg(&subtree).arg(&alias)
+            .status().unwrap().success());
+        let _alias = Mounted(alias.clone());
+        let files = (0..64).map(|index| {
+            let path = outside.join(format!("backing-{index}"));
+            std::fs::write(&path, b"covering-only backing").unwrap();
+            File::open(path).unwrap()
+        }).collect::<Vec<_>>();
+        let positive = File::open(alias.join("positive")).unwrap();
+        let directory = File::open(&outside).unwrap();
+        let task = objects::pin_magic("/proc/self").unwrap();
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        let device = files[0].metadata().unwrap().dev();
+        assert!(set.scope_ledger.borrow().contains(device), "covering device remains in dircap ledger");
+        assert!(set.nontraversing_device_disjoint(device, deadline()).unwrap());
+        assert!(!set.fixed_descriptor_disjoint(&directory, deadline()).unwrap());
+        for file in &files {
+            for kind in [ReferenceKind::Fd, ReferenceKind::Map, ReferenceKind::Exe] {
+                set.matches(file, &task, kind, deadline()).unwrap().require_native_negative().unwrap();
+            }
+        }
+        assert!(set.object_proofs.borrow().is_empty(),
+            "distinct linked fixed files need no per-leaf pathname resolution on a covering-only device");
+        std::fs::remove_file(outside.join("backing-0")).unwrap();
+        assert_eq!(files[0].metadata().unwrap().nlink(), 0);
+        set.matches(&files[0], &task, ReferenceKind::Map, deadline()).unwrap()
+            .require_native_negative().unwrap();
+        assert!(set.devices.contains(&positive.metadata().unwrap().dev()));
+        let MatchOutcome::Native(matches) = set.matches(&positive, &task,
+            ReferenceKind::Map, deadline()).unwrap() else { panic!("candidate bind requested proxy") };
+        assert_eq!(matches.len(), 1, "a candidate subtree bound onto the ancestor still protects its inode");
+        let coverage = set.capture_mounts(&task, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        set.begin_mapping_proof_phase();
+        for file in &files {
+            set.recheck_matches(file, &task, ReferenceKind::Map, Some(&coverage), deadline())
+                .unwrap().require_native_negative().unwrap();
+        }
+        assert!(set.object_proofs.borrow().is_empty());
+        let MatchOutcome::Native(matches) = set.recheck_matches(&positive, &task,
+            ReferenceKind::Map, Some(&coverage), deadline()).unwrap()
+            else { panic!("closing candidate bind requested proxy") };
+        assert_eq!(matches.len(), 1);
         coverage.recheck(&set, deadline()).unwrap();
         set.recheck(deadline()).unwrap();
     }
