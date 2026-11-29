@@ -1460,38 +1460,49 @@ assert status == 0
         let file = File::open(outside.join("payload")).unwrap();
         let device = file.metadata().unwrap().dev();
         let task = objects::pin_magic("/proc/self").unwrap();
-        let set = fixture_set(std::slice::from_ref(&candidate));
-        assert!(!set.scope_ledger.borrow().contains(device));
-        set.matches(&file, &task, ReferenceKind::Map, deadline()).unwrap()
-            .require_native_negative().unwrap();
-        let coverage = set.capture_mounts(&task, deadline()).unwrap();
-        let script = r#"
+        let descendant = candidate.join("late-foreign");
+        std::fs::create_dir(&descendant).unwrap();
+        for (target, is_descendant) in [(&fixture.0, false), (&descendant, true)] {
+            let set = fixture_set(std::slice::from_ref(&candidate));
+            assert!(!set.scope_ledger.borrow().contains(device));
+            set.matches(&file, &task, ReferenceKind::Map, deadline()).unwrap()
+                .require_native_negative().unwrap();
+            let coverage = set.capture_mounts(&task, deadline()).unwrap();
+            let script = r#"
 set -eu
 mount --bind "$1" "$2"
 printf 'READY\n'
 read -r _ || :
 "#;
-        let child = Command::new("unshare").args(["--mount", "--propagation", "private", "sh", "-c", script, "--"])
-            .args([&outside, &fixture.0]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
-        let mut child = NamespaceChild(child);
-        let mut ready = String::new();
-        BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut ready).unwrap();
-        assert_eq!(ready, "READY\n");
-        let foreign_task = objects::pin_magic(format!("/proc/{}", child.0.id())).unwrap();
-        let foreign = set.pin_task_view(&foreign_task, deadline()).unwrap();
-        let covering = foreign.view.mounts().find(|mount| mount.point == fixture.0).unwrap();
-        assert_eq!((covering.device_major, covering.device_minor), mounts::device_pair(device));
-        assert!(set.scope_ledger.borrow().contains(device),
-            "a covering-only native mount contributes to the conservative directory ledger");
-        assert!(set.nontraversing_device_disjoint(device, deadline()).unwrap(),
-            "covering-only growth does not place this fixed inode below a candidate");
-        let origins = set.scope_device_origins(deadline()).unwrap();
-        assert!(origins[&device].contains(&(foreign.view.namespace_id(), covering.id)),
-            "the receipt must name the actual namespace and selected covering mount");
-        set.freeze_scope_devices(deadline()).unwrap();
-        set.recheck_matches(&file, &task, ReferenceKind::Map, Some(&coverage), deadline())
-            .unwrap().require_native_negative().unwrap();
-        set.recheck(deadline()).unwrap();
+            let child = Command::new("unshare").args(["--mount", "--propagation", "private", "sh", "-c", script, "--"])
+                .args([&outside, target]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut child = NamespaceChild(child);
+            let mut ready = String::new();
+            BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+            assert_eq!(ready, "READY\n");
+            let foreign_task = objects::pin_magic(format!("/proc/{}", child.0.id())).unwrap();
+            let foreign = set.pin_task_view(&foreign_task, deadline()).unwrap();
+            let mount = foreign.view.mounts().find(|mount| mount.point.as_path() == target.as_path()).unwrap();
+            assert_eq!((mount.device_major, mount.device_minor), mounts::device_pair(device));
+            assert_eq!(mount.point.starts_with(&candidate), is_descendant);
+            assert!(set.scope_ledger.borrow().contains(device),
+                "both real foreign mounts must grow the previously disjoint ledger");
+            assert_eq!(set.nontraversing_device_disjoint(device, deadline()).unwrap(), !is_descendant);
+            let origins = set.scope_device_origins(deadline()).unwrap();
+            assert!(origins[&device].contains(&(foreign.view.namespace_id(), mount.id)),
+                "the receipt must name the actual namespace and selected mount");
+            eprintln!("ledger-growth-control descendant={is_descendant} candidate={candidate:?} point={:?} device={device} namespace={} mount={}",
+                mount.point, foreign.view.namespace_id(), mount.id);
+            set.freeze_scope_devices(deadline()).unwrap();
+            if is_descendant {
+                assert!(set.recheck(deadline()).is_err(),
+                    "a real newly contributed descendant device must HOLD");
+            } else {
+                set.recheck_matches(&file, &task, ReferenceKind::Map, Some(&coverage), deadline())
+                    .unwrap().require_native_negative().unwrap();
+                set.recheck(deadline()).unwrap();
+            }
+        }
     }
 
     #[test]
