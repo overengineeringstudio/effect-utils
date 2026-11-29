@@ -448,14 +448,17 @@ fn native_unlinked_root_overmount_identity_and_unique_mount_mismatch_hold() {
             let old_record = view.mount(objects::mount_id(&old_point).unwrap()).unwrap();
             view.pin_unlinked_directory_root(old_record, native_deadline()).unwrap()
                 .recheck(native_deadline()).unwrap();
-            // Release the old target completely, revealing its live directory
-            // before grafting another mount. Grafting onto the S_DEAD mounted
-            // root itself is forbidden by the kernel, not a mismatch control.
+            // Reveal the live target and move the already-existing second bind.
+            // A fresh bind from this unlinked source returned ENOENT on dev4;
+            // that setup failure is not evidence of a stale-record proof veto.
             drop(old_point);
             checked_command("umount", &[target.as_os_str()]);
             let index = fixture.mounted.iter().rposition(|point| point == &target).unwrap();
             fixture.mounted.remove(index);
-            fixture.bind(&retained_source, &target);
+            checked_command("mount", &[std::ffi::OsStr::new("--move"),
+                retained_source.as_os_str(), target.as_os_str()]);
+            let index = fixture.mounted.iter().rposition(|point| point == &retained_source).unwrap();
+            fixture.mounted[index] = target.clone();
             let same_inode = File::open(&target).unwrap();
             assert_eq!(objects::identity(&same_inode).unwrap(), old_identity);
             assert_ne!(objects::mount_id(&same_inode).unwrap(), old_record.id);
