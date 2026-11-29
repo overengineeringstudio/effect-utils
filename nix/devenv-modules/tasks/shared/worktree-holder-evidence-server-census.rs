@@ -40,6 +40,13 @@ impl std::fmt::Display for DiagnosticCount {
         match self.0 { Some(value) => std::fmt::Display::fmt(&value, out), None => out.write_str("unknown") }
     }
 }
+struct DiagnosticHex<'a>(&'a [u8]);
+impl std::fmt::Display for DiagnosticHex<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for byte in self.0 { write!(out, "{byte:02x}")?; }
+        Ok(())
+    }
+}
 impl<'a> ProcessSurvey<'a> {
     pub fn new(nonce: &'a str) -> Self {
         Self { nonce, discovered: None, visited: Default::default(), proven: Default::default(),
@@ -1172,19 +1179,34 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 }
             }
         }
+        let mut closing_seal = "runtime";
         let closing: io::Result<()> = (|| {
             if let Some(runtime) = &self.runtime { runtime.recheck(deadline)?; }
+            closing_seal = "process-reconciliation";
             self.reconcile_global(candidates, store_client, deadline)?;
+            closing_seal = "process-selection";
             self.recheck_selection(candidates, store_client, deadline)?;
+            closing_seal = "candidate-roots";
             candidates.recheck(deadline)?;
+            closing_seal = "self-role";
             self.self_role.recheck(deadline)?;
+            closing_seal = "store";
             if let (Some(store), Some(client)) = (&self.request.store, store_client) { client.recheck(store)?; }
+            closing_seal = "files-classes";
             self.aliases.recheck(deadline)?;
+            closing_seal = "memory-classes";
             self.memory_classes.recheck(deadline)?;
+            closing_seal = "deadline";
             deadline_check(deadline)
         })();
-        if closing.is_err() {
+        if let Err(error) = closing {
             let mut survey = self.survey.borrow_mut();
+            let detail = error.to_string();
+            let bytes = detail.as_bytes();
+            eprintln!("worktree-holder-evidence: census-global-failure nonce={} producer={} phase=global-closing seal={} errno={} kind={:?} error_hex={} error_truncated={}",
+                survey.nonce, super::PRODUCER, closing_seal,
+                DiagnosticCount(error.raw_os_error().map(|errno| errno as usize)), error.kind(),
+                DiagnosticHex(&bytes[..bytes.len().min(512)]), bytes.len() > 512);
             survey.global_failure = true; survey.phase = "global-closing";
         }
         if self.survey.borrow().incomplete() {

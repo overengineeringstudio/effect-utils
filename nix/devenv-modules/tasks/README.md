@@ -472,6 +472,9 @@ journal lines use `worktree-holder-evidence: census-process` with validated
 `nonce`, compiled `producer`, TGID (`pid`), `uid`, `tasks`, `phase`, static `reason`,
 `native_cwd` and `native_maps`. Diagnostic negatives require actual native proof
 and closing seals for every corresponding task context, never a daemon/UID rule.
+A separate `census-global-failure` record names the failed global seal and retains
+its error kind, syscall errno and bounded error bytes. It is not an aggregate of
+the per-process failures; either kind of failure independently keeps UNKNOWN.
 The terminal `census-summary` reports unique-TGID `discovered`, `visited`, `proven`,
 `failed`, `unvisited`, `truncated`, `global_failure` and `outcome`. `visited` means
 a final local proof or a recorded failure, not provisional capture; deadline-left
