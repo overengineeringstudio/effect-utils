@@ -392,6 +392,18 @@ replacing generation checks. Physical mapping qualification is retained once
 per charged snapshot, including departed aliases; actual repaired-map/split-FS
 controls count the native proof work and preserve a cached-positive veto.
 
+FD membership vectors use this same qualified `MappingContext` boundary for
+initial logical collection, raw descriptor repairs and final logical recheck.
+The exact retained physical FD snapshot owns its files-class collection
+generation and prevents pointer/inode ABA. Reuse additionally keeps the
+conservative MM/snapshot requirement, all credentials/namespaces/root/cwd/exe,
+native `KCMP_FS`, current ledger revision and collection/closing phase.
+Only immutable kernel object qualification is retained across phases; candidate
+membership is proved afresh at closure. Per-task slot/OFD exemptions, positive
+alias proofs, reference identities and closing witnesses are never shared.
+A real shared-FILES fixture with one thread in a different mount namespace
+requires separate verdicts; retained candidate positives still veto raw repair.
+
 The ignored real
 `candidates::tests::actual_fd_snapshot_repair_preserves_positive_unknown_and_final_seals`
 uses an owned exec'd FD mutator and frozen native candidate coverage. It exercises

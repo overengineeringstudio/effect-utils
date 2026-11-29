@@ -21,7 +21,7 @@ mod scope_devices;
 mod shmem;
 use scope_devices::{CandidateView, ScopeLedger};
 use shmem::ShmemWitness;
-use worktree_holder_proc::scopes::{MappingContext, MappingSnapshot, References as NativeReferences, TaskScope};
+use worktree_holder_proc::scopes::{DescriptorSnapshot, MappingContext, MappingSnapshot, References as NativeReferences, TaskScope};
 
 #[cfg(test)]
 #[path = "worktree-holder-evidence-namespace-fixture.rs"]
@@ -173,7 +173,9 @@ pub struct CandidateSet {
     // never permission to exclude a device from the candidate scope ledger.
     inherited_origins: RefCell<Vec<RetainedMountOrigin>>,
     mapping_proofs: RefCell<BTreeMap<usize, Vec<MappingProof>>>,
-    mapping_proof_contexts: Cell<usize>,
+    descriptor_proofs: RefCell<BTreeMap<usize, Vec<DescriptorProof>>>,
+    proof_contexts: Cell<usize>,
+    empty_outcomes: Rc<Vec<MatchOutcome>>,
     object_proofs: RefCell<BTreeMap<NativeObjectKey, NativeObjectProof>>,
     fixed_native_mounts: RefCell<BTreeSet<(usize, u64)>>,
 }
@@ -231,9 +233,22 @@ struct MappingProof {
     outcomes: Rc<Vec<MatchOutcome>>,
 }
 
+struct DescriptorProof {
+    // Own the physical FileClass collection generation: its pointer cannot
+    // be recycled while a verdict remains eligible for reuse.
+    _snapshot: Rc<DescriptorSnapshot>,
+    context: MappingContext,
+    view: Rc<CandidateView>,
+    revision: (usize, bool),
+    closing: bool,
+    outcomes: Rc<Vec<MatchOutcome>>,
+}
+
 #[cfg(any(test, holder_owned_kernel_tests))]
 thread_local! {
     static MAPPING_PROOF_WORK: std::cell::Cell<(usize, usize)> =
+        const { std::cell::Cell::new((0, 0)) };
+    static DESCRIPTOR_PROOF_WORK: std::cell::Cell<(usize, usize)> =
         const { std::cell::Cell::new((0, 0)) };
 }
 
@@ -355,7 +370,8 @@ impl CandidateSet {
             descendant_devices: RefCell::new(NativeDescendants::default()),
             object_proofs: RefCell::new(BTreeMap::new()),
             fixed_native_mounts: RefCell::new(BTreeSet::new()),
-            mapping_proof_contexts: Cell::new(0) })
+            descriptor_proofs: RefCell::new(BTreeMap::new()),
+            proof_contexts: Cell::new(0), empty_outcomes: Rc::new(Vec::new()) })
     }
 
     /// End an interrupted task's cache ownership; its graph stays retained.
@@ -526,7 +542,8 @@ impl CandidateSet {
     /// vectors; clearing here only retires eligibility for further reuse.
     pub fn begin_mapping_proof_phase(&self) {
         self.mapping_proofs.borrow_mut().clear();
-        self.mapping_proof_contexts.set(0);
+        self.descriptor_proofs.borrow_mut().clear();
+        self.proof_contexts.set(0);
         self.object_proofs.borrow_mut().clear();
     }
 
@@ -536,7 +553,7 @@ impl CandidateSet {
         bound(deadline)?;
         snapshot.qualify()?;
         if closing { self.scope_ledger.borrow().require_frozen()?; }
-        if snapshot.is_empty() { return Ok(Rc::new(Vec::new())); }
+        if snapshot.is_empty() { return Ok(Rc::clone(&self.empty_outcomes)); }
         // Enroll the selected task's native view BEFORE examining the ledger
         // revision: a newly contributed backing must invalidate old negatives.
         let view = if let Some(coverage) = coverage {
@@ -584,12 +601,74 @@ impl CandidateSet {
         view.recheck(deadline)?;
         let outcomes = Rc::new(outcomes);
         if revision == self.scope_ledger.borrow().mapping_proof_revision() {
-            if self.mapping_proof_contexts.get() >= 262144 {
+            if self.proof_contexts.get() >= 262144 {
                 return Err(io::Error::other("mapping proof context capacity"));
             }
-            self.mapping_proof_contexts.set(self.mapping_proof_contexts.get() + 1);
+            self.proof_contexts.set(self.proof_contexts.get() + 1);
             self.mapping_proofs.borrow_mut().entry(key).or_default().push(MappingProof {
                 context, view, revision, closing, outcomes: Rc::clone(&outcomes) });
+        }
+        Ok(outcomes)
+    }
+
+    /// Reuse native FD classification only within the physical collection
+    /// generation and the existing, stronger MM/filesystem/task-view witness.
+    /// Every logical task still keeps its own slots, references and closure.
+    pub fn descriptor_matches(&self, resources: &NativeReferences, snapshot: &Rc<DescriptorSnapshot>,
+        task: &TaskScope, coverage: Option<&MountCoverage>, closing: bool, deadline: Instant)
+        -> io::Result<Rc<Vec<MatchOutcome>>> {
+        bound(deadline)?;
+        snapshot.qualify(deadline)?;
+        if closing { self.scope_ledger.borrow().require_frozen()?; }
+        if snapshot.is_empty() { return Ok(Rc::clone(&self.empty_outcomes)); }
+        let view = if let Some(coverage) = coverage {
+            Rc::clone(&coverage.view)
+        } else if closing {
+            return Err(io::Error::other("missing descriptor proof coverage"));
+        } else {
+            let mut current = self.native_view.borrow_mut();
+            if current.is_none() { *current = Some(self.pin_task_view(&task.scope, deadline)?); }
+            Rc::clone(current.as_ref().unwrap())
+        };
+        if !view.view.is_task(&task.scope)? {
+            return Err(io::Error::other("descriptor proof coverage task changed"));
+        }
+        view.recheck(deadline)?;
+        // A newly enrolled view can add candidate backing; old negatives
+        // cannot survive that ledger revision or a collection/closing phase.
+        let revision = self.scope_ledger.borrow().mapping_proof_revision();
+        let key = Rc::as_ptr(snapshot) as usize;
+        for entry in self.descriptor_proofs.borrow().get(&key).into_iter().flatten() {
+            if entry.closing != closing || entry.revision != revision { continue; }
+            if !entry.context.covers(task, resources, deadline)? { continue; }
+            entry.view.recheck(deadline)?;
+            view.recheck(deadline)?;
+            return Ok(Rc::clone(&entry.outcomes));
+        }
+        let context = resources.mapping_context(task, deadline)?;
+        let mut outcomes = Vec::with_capacity(snapshot.len());
+        #[cfg(any(test, holder_owned_kernel_tests))]
+        DESCRIPTOR_PROOF_WORK.with(|work| { let (vectors, pins) = work.get(); work.set((vectors + 1, pins)); });
+        for (_, held) in snapshot.iter() {
+            #[cfg(any(test, holder_owned_kernel_tests))]
+            DESCRIPTOR_PROOF_WORK.with(|work| { let (vectors, pins) = work.get(); work.set((vectors, pins + 1)); });
+            outcomes.push(if closing {
+                self.recheck_matches(&held.file, &task.scope, ReferenceKind::Fd, coverage, deadline)?
+            } else if coverage.is_some() {
+                self.matches_with_coverage(&held.file, &task.scope, ReferenceKind::Fd, coverage, deadline)?
+            } else { self.matches(&held.file, &task.scope, ReferenceKind::Fd, deadline)? });
+        }
+        let outcomes = Rc::new(outcomes);
+        if !context.covers(task, resources, deadline)? { return Ok(outcomes); }
+        view.recheck(deadline)?;
+        if revision == self.scope_ledger.borrow().mapping_proof_revision() {
+            if self.proof_contexts.get() >= 262144 {
+                return Err(io::Error::other("resource proof context capacity"));
+            }
+            self.proof_contexts.set(self.proof_contexts.get() + 1);
+            self.descriptor_proofs.borrow_mut().entry(key).or_default().push(DescriptorProof {
+                _snapshot: Rc::clone(snapshot), context, view, revision, closing,
+                outcomes: Rc::clone(&outcomes) });
         }
         Ok(outcomes)
     }
@@ -1010,6 +1089,10 @@ pub mod owned_kernel_test_support {
         MAPPING_PROOF_WORK.with(|work| if reset { work.replace((0, 0)) } else { work.get() })
     }
 
+    pub fn descriptor_proof_work(reset: bool) -> (usize, usize) {
+        DESCRIPTOR_PROOF_WORK.with(|work| if reset { work.replace((0, 0)) } else { work.get() })
+    }
+
     // Requires a native temporary filesystem, not overlay/FUSE. This is the
     // existing real fixture construction, not a production enrollment override.
     pub fn fixture_set(paths: &[PathBuf]) -> CandidateSet {
@@ -1039,7 +1122,8 @@ pub mod owned_kernel_test_support {
             descendant_devices: RefCell::new(NativeDescendants::default()),
             object_proofs: RefCell::new(BTreeMap::new()),
             fixed_native_mounts: RefCell::new(BTreeSet::new()),
-            mapping_proof_contexts: Cell::new(0) }
+            descriptor_proofs: RefCell::new(BTreeMap::new()),
+            proof_contexts: Cell::new(0), empty_outcomes: Rc::new(Vec::new()) }
     }
 }
 

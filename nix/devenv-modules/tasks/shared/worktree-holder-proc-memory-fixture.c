@@ -27,6 +27,7 @@ static const size_t stack_size = 65536;
 static void *candidate_mapping;
 static int thread_ready[2];
 static int split_filesystem;
+static int split_mount_namespace;
 static int owned_negative_fd = -1;
 enum { MANY_MEMBERS = 32 };
 static int member_controls[MANY_MEMBERS][2];
@@ -88,7 +89,8 @@ static int child_ready(void *unused) {
 
 static int thread_wait(void *split) {
     char ready = 'R';
-    if (split != NULL && syscall(SYS_unshare, CLONE_FS) != 0) ready = 'E';
+    if (split != NULL && syscall(SYS_unshare,
+        split_mount_namespace ? CLONE_NEWNS : CLONE_FS) != 0) ready = 'E';
     if (syscall(SYS_write, thread_ready[1], &ready, 1) != 1)
         syscall(SYS_exit_group, 11);
     for (;;) syscall(SYS_ppoll, NULL, 0, NULL, NULL, 8);
@@ -336,11 +338,22 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "many-clone")) return many_members();
     if (!strcmp(argv[1], "member-exit")) return member_exit_fixture();
     if (!strcmp(argv[1], "reparent")) return reparent_fixture();
-    split_filesystem = !strcmp(argv[1], "split-fs-threads");
-    if (!strcmp(argv[1], "threads") || !strcmp(argv[1], "large-threads") || split_filesystem) {
+    split_mount_namespace = !strcmp(argv[1], "split-mount-fd-threads")
+        || !strcmp(argv[1], "split-mount-single-fd-threads");
+    int descriptor_threads = !strcmp(argv[1], "fd-threads") || split_mount_namespace;
+    split_filesystem = !strcmp(argv[1], "split-fs-threads") || split_mount_namespace;
+    if (descriptor_threads) {
+        /* Real retained regular FDs in one shared files_struct. */
+        int descriptors = !strcmp(argv[1], "split-mount-single-fd-threads") ? 1 : 64;
+        for (int index = 0; index < descriptors; ++index) {
+            if (open(argv[2], O_RDONLY | O_CLOEXEC) < 0) fail("open shared descriptor");
+        }
+    }
+    if (!strcmp(argv[1], "threads") || !strcmp(argv[1], "large-threads")
+        || split_filesystem || descriptor_threads) {
         if (pipe2(thread_ready, O_CLOEXEC)) fail("thread ready pipe");
         pid_t last = 0;
-        int count = !strcmp(argv[1], "large-threads") ? 128 : 8;
+        int count = !strcmp(argv[1], "large-threads") || !strcmp(argv[1], "fd-threads") ? 128 : 8;
         for (int index = 0; index < count; ++index) {
             void *stack = mmap(NULL, stack_size, PROT_READ | PROT_WRITE,
                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);

@@ -54,6 +54,17 @@ pub trait NativeProof {
     /// membership observations still close; unsupported proof keeps full seals.
     fn fixed_descriptor_disjoint(&mut self, _held: &Held) -> io::Result<bool> { Ok(false) }
 
+    /// Sharing is opt-in: ordinary callbacks keep per-pin qualification and
+    /// proof. A batch override must bind its verdict to the actual task view.
+    fn descriptors(&mut self, task: &TaskScope, _references: &References,
+        snapshot: &Rc<DescriptorSnapshot>, fresh: bool) -> io::Result<()> {
+        for (_, held) in snapshot.iter() {
+            qualify_object(held)?;
+            self.object(task, held, ResourceKind::Fd, fresh).map_err(descriptor_proof_error)?;
+        }
+        Ok(())
+    }
+
     /// A physical snapshot is cumulatively reserved before retention and
     /// physically qualified once before classification. The default still
     /// requires per-pin native proof; overrides may share that proof vector.
@@ -407,6 +418,7 @@ fn recheck_mapping_context_resources(task: &TaskScope, resources: &[Option<Held>
 pub struct DescriptorSnapshot {
     pins: Vec<(u32, Held)>,
     charged: Cell<bool>,
+    qualified: Cell<bool>,
 }
 impl Deref for DescriptorSnapshot {
     type Target = Vec<(u32, Held)>;
@@ -414,18 +426,25 @@ impl Deref for DescriptorSnapshot {
 }
 impl DescriptorSnapshot {
     fn new(pins: Vec<(u32, Held)>) -> Rc<Self> {
-        Rc::new(Self { pins, charged: Cell::new(false) })
+        Rc::new(Self { pins, charged: Cell::new(false), qualified: Cell::new(false) })
     }
     fn claim_charge(&self) -> bool { !self.charged.replace(true) }
-    fn prove(&self, task: &TaskScope, repair: &mut Option<&mut NativeNegativeProof<'_>>,
-        fresh: bool) -> io::Result<()> {
+    /// Kernel object type/filesystem are immutable for these retained pins.
+    /// Candidate membership and every task/slot seal remain phase-specific.
+    pub fn qualify(&self, deadline: Instant) -> io::Result<()> {
+        if self.qualified.get() { return Ok(()); }
+        for (_, held) in self.iter() {
+            deadline_check(deadline)?;
+            qualify_object(held)?;
+        }
+        self.qualified.set(true);
+        Ok(())
+    }
+    fn prove(self: &Rc<Self>, task: &TaskScope, references: &References,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>, fresh: bool) -> io::Result<()> {
         let proof = repair.as_mut().ok_or_else(|| io::Error::other("missing native descriptor proof"))?;
         let charge = fresh && self.claim_charge();
-        for (_, held) in self.iter() {
-            qualify_object(held)?;
-            proof.object(task, held, ResourceKind::Fd, charge).map_err(descriptor_proof_error)?;
-        }
-        Ok(())
+        proof.descriptors(task, references, self, charge).map_err(descriptor_proof_error)
     }
 }
 struct DescriptorTable {
@@ -1818,10 +1837,10 @@ impl DescriptorTable {
     fn latest(&self) -> Rc<DescriptorSnapshot> {
         self.repairs.borrow().last().unwrap_or(&self.initial).clone()
     }
-    fn prove(&self, task: &TaskScope, repair: &mut Option<&mut NativeNegativeProof<'_>>,
-        fresh: bool) -> io::Result<()> {
+    fn prove(&self, task: &TaskScope, references: &References,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>, fresh: bool) -> io::Result<()> {
         for snapshot in std::iter::once(&self.initial).chain(self.repairs.borrow().iter()) {
-            snapshot.prove(task, repair, fresh)?;
+            snapshot.prove(task, references, repair, fresh)?;
         }
         Ok(())
     }
@@ -1886,7 +1905,7 @@ impl References {
         })();
         if let Err(error) = &checked {
             if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Interrupted) {
-                if repair.is_some() { self.table.prove(task, repair, false)?; }
+                if repair.is_some() { self.table.prove(task, self, repair, false)?; }
             }
         }
         checked
@@ -1940,7 +1959,7 @@ impl References {
         }
         self.prove_mapping_snapshot(&self.mappings, task, repair)?;
         self.prove_mapping_repairs(task, repair)?;
-        self.table.prove(task, repair, fresh)?;
+        self.table.prove(task, self, repair, fresh)?;
         Ok(())
     }
 
@@ -1953,7 +1972,7 @@ impl References {
 
     fn prove_repaired_descriptors(&self, task: &TaskScope,
         repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
-        if !self.table.repairs.borrow().is_empty() { self.table.prove(task, repair, false)?; }
+        if !self.table.repairs.borrow().is_empty() { self.table.prove(task, self, repair, false)?; }
         Ok(())
     }
 
@@ -2123,11 +2142,11 @@ impl References {
                 let snapshot = DescriptorSnapshot::new(pins);
                 self.table.repairs.borrow_mut().push(Rc::clone(&snapshot));
                 self.table.missing.set(missing);
-                snapshot.prove(task, repair, true)?;
-                self.table.prove(task, repair, false)?;
+                snapshot.prove(task, self, repair, true)?;
+                self.table.prove(task, self, repair, false)?;
                 if missing { return Err(io::Error::other("missing descriptor requires process closing proof")); }
             } else {
-                self.table.prove(task, repair, false)?;
+                self.table.prove(task, self, repair, false)?;
             }
             match check_descriptors(&self.table.latest(), task, deadline, repair) {
                 Ok(()) => {

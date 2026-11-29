@@ -291,6 +291,7 @@ struct References {
     pins: Pins,
     foreign: bool,
     memberships: Vec<MatchOutcome>,
+    descriptor_memberships: std::rc::Rc<Vec<MatchOutcome>>,
     mapping_memberships: std::rc::Rc<Vec<MatchOutcome>>,
     mounted: Option<MountCoverage>,
     closing_mounts: Vec<MountCoverage>,
@@ -557,6 +558,29 @@ impl NativeProof for CandidateNegativeProof<'_> {
         outcome.require_native_negative()
     }
 
+    fn descriptors(&mut self, task: &TaskScope, references: &NativeReferences,
+        snapshot: &std::rc::Rc<worktree_holder_proc::scopes::DescriptorSnapshot>,
+        fresh: bool) -> io::Result<()> {
+        if fresh { charge_objects(self.object_count, snapshot.len())?; }
+        snapshot.qualify(self.deadline)?;
+        let index = self.process.task_index(task.identity.pid)?;
+        let departed = self.process.terminated()? || !self.process.task_present(index, self.deadline)?;
+        if departed {
+            // Retained departure witnesses keep the original per-pin proof;
+            // they cannot borrow a live task's shared-view verdict.
+            for (_, held) in snapshot.iter() { self.object(task, held, ResourceKind::Fd, false)?; }
+            if !self.process.task_departed(index, self.deadline)? {
+                return Err(io::Error::other("descriptor witness departure did not remain qualified"));
+            }
+            return Ok(());
+        }
+        let (candidates, collecting, deadline) = (self.candidates, self.collecting, self.deadline);
+        let coverage = self.coverage(task)?;
+        let outcomes = candidates.descriptor_matches(references, snapshot, task, coverage, !collecting, deadline)?;
+        for outcome in outcomes.iter() { outcome.require_native_negative()?; }
+        Ok(())
+    }
+
     fn mappings(&mut self, task: &TaskScope, references: &NativeReferences,
         snapshot: &std::rc::Rc<MappingSnapshot>) -> io::Result<()> {
         #[cfg(test)]
@@ -630,35 +654,50 @@ impl References {
             (pins.root(), pins.cwd(), pins.exe(), pins.descriptors(), pins.mappings());
         let mut foreign = false;
         let mut memberships = Vec::new();
-        for (kind, fd, held) in root.iter().map(|held| (ReferenceKind::Root, None, held))
-            .chain(cwd.iter().map(|held| (ReferenceKind::Cwd, None, held)))
-            .chain(exe.iter().map(|held| (ReferenceKind::Exe, None, held)))
-            .chain(descriptors.iter().map(|(number, held)| (ReferenceKind::Fd, Some(*number), held)))
+        for (kind, held) in root.iter().map(|held| (ReferenceKind::Root, held))
+            .chain(cwd.iter().map(|held| (ReferenceKind::Cwd, held)))
+            .chain(exe.iter().map(|held| (ReferenceKind::Exe, held)))
         {
             deadline_check(deadline)?;
             qualify_object(held)?;
-            let exempt = match fd {
-                Some(number) => exempt_descriptor(store_client, request, pid.pid, task, number, held)?,
-                None => false,
-            };
-            // Canonical store positives are resolved by CandidateSet before
-            // any proxy policy. Management slots alone may omit those matches.
             let outcome = candidates.matches(&held.file, &task.scope, kind, deadline)?;
             match &outcome {
-                MatchOutcome::Native(matches) => {
-                    if !exempt {
-                        // Unsupported, denied or churn: retain the ordinary ref.
-                        let proof = if *reference_count < TOTAL_REFERENCE_LIMIT && matches.iter().any(|matched|
-                            observation.roots[matched.root_index].references.len() < ROOT_REFERENCE_LIMIT) {
-                            fd.and_then(|number| LeaderFdAlias::capture(pid, task, number, held, deadline).ok())
-                        } else { None };
-                        append_matches(observation, matches, pid, task, kind, fd, proof.is_some(), reference_count);
-                        if let Some(proof) = proof { aliases.proofs.push(proof); }
-                    }
-                }
+                MatchOutcome::Native(matches) => append_matches(observation, matches, pid, task,
+                    kind, None, false, reference_count),
                 MatchOutcome::NeedsProxy => foreign = true,
             }
             memberships.push(outcome);
+        }
+        let descriptor_memberships = match &pins {
+            Pins::Ordinary(resources) => candidates.descriptor_matches(resources,
+                &resources.descriptors, task, None, false, deadline)?,
+            Pins::Management(_) => {
+                let mut outcomes = Vec::with_capacity(descriptors.len());
+                for (_, held) in descriptors {
+                    qualify_object(held)?;
+                    outcomes.push(candidates.matches(&held.file, &task.scope, ReferenceKind::Fd, deadline)?);
+                }
+                std::rc::Rc::new(outcomes)
+            }
+        };
+        for ((number, held), outcome) in descriptors.iter().zip(descriptor_memberships.iter()) {
+            deadline_check(deadline)?;
+            let exempt = exempt_descriptor(store_client, request, pid.pid, task, *number, held)?;
+            match outcome {
+                MatchOutcome::Native(matches) if !exempt => {
+                    // Physical classification is shared; positive slot/OFD
+                    // authority and each task's logical reference are not.
+                    let proof = if *reference_count < TOTAL_REFERENCE_LIMIT && matches.iter().any(|matched|
+                        observation.roots[matched.root_index].references.len() < ROOT_REFERENCE_LIMIT) {
+                        LeaderFdAlias::capture(pid, task, *number, held, deadline).ok()
+                    } else { None };
+                    append_matches(observation, matches, pid, task, ReferenceKind::Fd, Some(*number),
+                        proof.is_some(), reference_count);
+                    if let Some(proof) = proof { aliases.proofs.push(proof); }
+                }
+                MatchOutcome::NeedsProxy => foreign = true,
+                MatchOutcome::Native(_) => (),
+            }
         }
         let mapping_memberships = match &pins {
             Pins::Ordinary(resources) => candidates.mapping_matches(resources, &resources.mappings, task, None, false, deadline)?,
@@ -702,7 +741,7 @@ impl References {
             Some(coverage)
         } else { None };
         for coverage in closing_mounts.values() { coverage.recheck(candidates, deadline)?; }
-        Ok(Some(Self { pins, foreign, memberships, mapping_memberships, mounted,
+        Ok(Some(Self { pins, foreign, memberships, descriptor_memberships, mapping_memberships, mounted,
             closing_mounts: closing_mounts.into_values().collect() }))
     }
 
@@ -742,8 +781,7 @@ impl References {
         }
         for (index, (kind, held)) in self.pins.root().iter().map(|held| (ReferenceKind::Root, held))
             .chain(self.pins.cwd().iter().map(|held| (ReferenceKind::Cwd, held)))
-            .chain(self.pins.exe().iter().map(|held| (ReferenceKind::Exe, held)))
-            .chain(self.pins.descriptors().iter().map(|(_, held)| (ReferenceKind::Fd, held))).enumerate()
+            .chain(self.pins.exe().iter().map(|held| (ReferenceKind::Exe, held))).enumerate()
         {
             qualify_object(held)?;
             // Repeat native namespace/backing proofs, not only inode equality.
@@ -753,6 +791,31 @@ impl References {
             }
             if self.foreign && held.directory {
                 let root = self.pins.root().as_ref().ok_or_else(|| io::Error::other("proxy task lacks root"))?;
+                if !objects::contained_directory(&held.file, &root.file, deadline)? {
+                    return Err(io::Error::other("proxy directory containment changed"));
+                }
+            }
+        }
+        let descriptors = match &self.pins {
+            Pins::Ordinary(resources) => candidates.descriptor_matches(resources, &resources.descriptors,
+                task, self.mounted.as_ref(), true, deadline)?,
+            Pins::Management(pins) => {
+                let mut outcomes = Vec::with_capacity(pins.descriptors.len());
+                for (_, held) in &pins.descriptors {
+                    qualify_object(held)?;
+                    outcomes.push(candidates.recheck_matches(&held.file, &task.scope, ReferenceKind::Fd,
+                        self.mounted.as_ref(), deadline)?);
+                }
+                std::rc::Rc::new(outcomes)
+            }
+        };
+        if descriptors.len() != self.descriptor_memberships.len()
+            || !descriptors.iter().zip(self.descriptor_memberships.iter()).all(|(a, b)| same_matches(a, b)) {
+            return Err(io::Error::other("task descriptor membership or provenance changed"));
+        }
+        if self.foreign {
+            let root = self.pins.root().as_ref().ok_or_else(|| io::Error::other("proxy task lacks root"))?;
+            for (_, held) in self.pins.descriptors().iter().filter(|(_, held)| held.directory) {
                 if !objects::contained_directory(&held.file, &root.file, deadline)? {
                     return Err(io::Error::other("proxy directory containment changed"));
                 }
@@ -1262,6 +1325,135 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "isolated root Linux, native temp filesystem, KCMP_FILES/VM/FS and mount namespaces; HOLDER_MEMORY_FIXTURE; serial"]
+    fn actual_shared_descriptor_batches_keep_mount_views_and_positive_veto() {
+        use std::io::BufRead;
+        use std::os::unix::fs::MetadataExt;
+        use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+        use std::rc::Rc;
+        use super::super::candidates::owned_kernel_test_support::{descriptor_proof_work, fixture_set};
+        struct Owned {
+            child: Child, input: Option<ChildStdin>,
+            output: std::io::BufReader<ChildStdout>, root: std::path::PathBuf,
+        }
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                self.input.take();
+                let _ = self.child.wait();
+                let _ = std::fs::remove_dir_all(&self.root);
+            }
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let executable = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .or_else(|| option_env!("HOLDER_MEMORY_FIXTURE").map(std::ffi::OsString::from))
+            .expect("provide the packaged native memory fixture in HOLDER_MEMORY_FIXTURE");
+        for (mode, tasks, contexts, regular_fds, positive) in [
+            ("fd-threads", 129usize, 1usize, 64usize, false),
+            ("split-mount-fd-threads", 9, 2, 64, false),
+            ("split-mount-single-fd-threads", 9, 2, 1, true),
+        ] {
+            let root = std::env::temp_dir().join(format!("holder-descriptor-batch-{}-{}",
+                std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            std::fs::create_dir(&root).unwrap();
+            let candidate = root.join("candidate");
+            std::fs::create_dir(&candidate).unwrap();
+            let payload = if positive { candidate.join("payload") } else { root.join("outside") };
+            std::fs::write(&payload, [0u8; 4096]).unwrap();
+            let payload_metadata = std::fs::metadata(&payload).unwrap();
+            let payload_identity = (payload_metadata.dev(), payload_metadata.ino());
+            let mut child = Command::new(&executable).arg(mode).arg(&payload)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let input = child.stdin.take();
+            let output = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut owner = Owned { child, input, output, root };
+            let mut ready = String::new();
+            assert_ne!(owner.output.read_line(&mut ready).unwrap(), 0);
+            let ready = ready.split_whitespace().collect::<Vec<_>>();
+            assert_eq!(ready.len(), 3);
+            assert_eq!(ready[0], "READY");
+            assert_eq!(ready[1].parse::<u32>().unwrap(), owner.child.id());
+            let last_tid = ready[2].parse::<u32>().unwrap();
+            assert!(linux::same_task_descriptor_table(owner.child.id(), last_tid).unwrap());
+            let leader_mount = std::fs::metadata(format!("/proc/{}/ns/mnt", owner.child.id())).unwrap().ino();
+            let thread_mount = std::fs::metadata(format!("/proc/{last_tid}/ns/mnt")).unwrap().ino();
+            assert_eq!(leader_mount == thread_mount, contexts == 1,
+                "the split case must really unshare CLONE_NEWNS, not only a Rust view label");
+            let deadline = Instant::now() + std::time::Duration::from_secs(30);
+            let count = Rc::new(Cell::new(0));
+            let mut scope = ProcessScope::discover(owner.child.id(), deadline).unwrap();
+            scope.use_memory_classes(MemoryClasses::with_budget(Rc::clone(&count), OBJECT_LIMIT)).unwrap();
+            assert_eq!(scope.tasks.len(), tasks);
+            let candidates = fixture_set(std::slice::from_ref(&candidate));
+            let request = protocol::Request { version: 2, nonce: "00000000000000000000000000000000".into(),
+                kind: protocol::Kind::Worktree, paths: vec![candidate.clone()], store: None };
+            let mut observation = protocol::Observation { complete: true, process_count: 1,
+                task_count: u32::try_from(tasks).unwrap(), receipt: Vec::new(),
+                roots: vec![RootEvidence { path: candidate, identity: Some(candidates.get(0).identity.clone()),
+                    complete: true, status: Status::NoCurrentReference, references_complete: true,
+                    references: Vec::new(), unknown_reasons: Vec::new() }] };
+            let mut observed = ObservedProcess { scope, references: Vec::new(), witness_index: 0 };
+            let (mut runtime, mut total_references, mut aliases, mut total_tasks) =
+                (None, 0, AliasSeal::default(), tasks);
+            observed.capture_pending(&request, &candidates, None, false, &mut runtime,
+                &mut observation, &mut total_references, &mut aliases, &count, &mut total_tasks,
+                false, deadline).unwrap();
+            assert!(runtime.is_none());
+            let initial = observed.references.iter().flatten().next().unwrap();
+            let Pins::Ordinary(initial) = &initial.pins else { unreachable!() };
+            let fd_count = initial.descriptors.len();
+            assert_eq!(initial.descriptors.iter().filter(|(_, held)|
+                held.identity == payload_identity).count(), regular_fds);
+            for references in observed.references.iter().flatten() {
+                let Pins::Ordinary(pins) = &references.pins else { unreachable!() };
+                assert!(Rc::ptr_eq(&initial.descriptors, &pins.descriptors),
+                    "all threads must retain the same real KCMP_FILES snapshot");
+            }
+            if positive {
+                let tids = observation.roots[0].references.iter()
+                    .filter(|reference| reference.reference == ReferenceKind::Fd)
+                    .map(|reference| reference.tid).collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(tids.len(), tasks, "sharing must not collapse logical positive task effects");
+                // The last (split-namespace) task contributed the latest
+                // ledger revision. Its initial positive must remain a veto
+                // even when the raw repair callback hits that exact cache.
+                let index = observed.scope.task_index(last_tid).unwrap();
+                let references = observed.references[index].as_ref().unwrap();
+                let Pins::Ordinary(pins) = &references.pins else { unreachable!() };
+                descriptor_proof_work(true);
+                let mut proof = CandidateNegativeProof { candidates: &candidates, object_count: &count,
+                    process: &observed.scope,
+                    coverage: ProofCoverage::Retained { references: &observed.references },
+                    collecting: true, deadline };
+                let error = proof.descriptors(&observed.scope.tasks[index], pins, &pins.descriptors, false).unwrap_err();
+                assert!(error.to_string().contains("lacks native negative proof"));
+                assert_eq!(descriptor_proof_work(false), (0, 0), "the retained positive must veto on a real cache hit");
+            } else {
+                candidates.begin_mapping_proof_phase();
+                descriptor_proof_work(true);
+                let mut proof = CandidateNegativeProof { candidates: &candidates, object_count: &count,
+                    process: &observed.scope,
+                    coverage: ProofCoverage::Retained { references: &observed.references },
+                    collecting: true, deadline };
+                for (index, references) in observed.references.iter().enumerate() {
+                    let references = references.as_ref().unwrap();
+                    let Pins::Ordinary(pins) = &references.pins else { unreachable!() };
+                    proof.descriptors(&observed.scope.tasks[index], pins, &pins.descriptors, false).unwrap();
+                }
+                assert_eq!(descriptor_proof_work(false), (contexts, contexts * fd_count),
+                    "native FD work must scale with qualified views, not task aliases");
+                candidates.freeze_scope_devices(deadline).unwrap();
+                candidates.begin_mapping_proof_phase();
+                descriptor_proof_work(true);
+                observed.recheck(&candidates, None, &request, None, &count, deadline).unwrap();
+                assert_eq!(descriptor_proof_work(false), (contexts, contexts * fd_count),
+                    "logical final closure must use fresh phase-qualified vectors with the same view split");
+                assert!(observation.roots[0].references.is_empty());
+            }
+            assert!(count.get() <= OBJECT_LIMIT);
+        }
+    }
 
     #[test]
     #[ignore = "isolated root Linux, native temp filesystem, KCMP_VM/FS; HOLDER_MEMORY_FIXTURE; serial"]
