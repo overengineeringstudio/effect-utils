@@ -1908,7 +1908,8 @@ impl ProcessScope {
                     })();
                     match checked {
                         Ok(()) => (),
-                        Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
+                        Err(error) if descriptor_instability(&error).is_some()
+                            || matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
                             sealed = false;
                             let mut counts = self.closing_counts.get();
                             counts.class_seal += 1;
