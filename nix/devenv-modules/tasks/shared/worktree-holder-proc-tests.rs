@@ -65,6 +65,11 @@ fn actual_descriptor_replacement_requires_whole_snapshot_recapture() {
     assert_eq!(unsafe { dup2(replacement.as_raw_fd(), first.as_raw_fd()) }, first.as_raw_fd());
     let error = held.recheck(&path, deadline).unwrap_err();
     assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+    let diagnostic = error.to_string();
+    assert!(diagnostic.contains(&format!("resource=fd slot=Some({})", first.as_raw_fd())));
+    assert!(diagnostic.contains("old_type=Some(") && diagnostic.contains("new_type=Some("));
+    assert!(diagnostic.contains("old_fs=Some(") && diagnostic.contains("new_fs=Some("));
+    assert!(!diagnostic.contains("/proc/") && !diagnostic.contains("/dev/"));
     // The retained old object must not silently become the replacement. Only
     // a fresh complete snapshot may admit the new reference.
     assert_ne!(held.identity, scopes::Held::pin(&path, deadline).unwrap().identity);

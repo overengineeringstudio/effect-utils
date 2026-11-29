@@ -128,10 +128,16 @@ impl<'a> ProcessSurvey<'a> {
 impl Drop for ProcessSurvey<'_> {
     fn drop(&mut self) {
         for failure in &self.failures {
-            eprintln!("worktree-holder-evidence: census-process nonce={} producer={} pid={} uid={} tasks={} phase={} reason={} native_cwd={} native_maps={} {} error_hex={} error_truncated={}",
+            let parent = failure.metadata.as_ref().map(|metadata| metadata.parent);
+            let parent_proven = parent.is_some_and(|parent| self.proven.contains(&parent));
+            let parent_metadata = parent.filter(|_| parent_proven)
+                .and_then(|parent| self.metadata.get(&parent));
+            eprintln!("worktree-holder-evidence: census-process nonce={} producer={} pid={} uid={} tasks={} phase={} reason={} native_cwd={} native_maps={} {} parent_proven={} parent_proven_start={} error_hex={} error_truncated={}",
                 self.nonce, super::PRODUCER, failure.pid, DiagnosticCount(failure.uid.map(|uid| uid as usize)),
                 DiagnosticCount(failure.tasks), failure.phase, failure.reason, failure.cwd.text(), failure.maps.text(),
-                DiagnosticGeneration(failure.metadata.as_ref()), DiagnosticHex(&failure.error), failure.error_truncated);
+                DiagnosticGeneration(failure.metadata.as_ref()), parent_proven,
+                DiagnosticCount(parent_metadata.map(|metadata| metadata.start as usize)),
+                DiagnosticHex(&failure.error), failure.error_truncated);
         }
         let discovered = DiagnosticCount(self.discovered);
         let unvisited = DiagnosticCount(self.discovered.map(|count| count.saturating_sub(self.visited.len())));
@@ -286,15 +292,15 @@ fn pin_process_batch(pids: impl IntoIterator<Item = u32>,
 
 /// Diagnostic metadata sealed against the retained first-sighting pidfd.
 /// A failed read/seal supplies no name and never supplies negative authority.
-struct ArrivalMetadata { start: u64, dev: u64, ino: u64, mount: u64, comm: Vec<u8> }
+struct ArrivalMetadata { start: u64, parent: u32, dev: u64, ino: u64, mount: u64, comm: Vec<u8> }
 struct DiagnosticGeneration<'a>(Option<&'a ArrivalMetadata>);
 impl std::fmt::Display for DiagnosticGeneration<'_> {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.0 {
             Some(metadata) => write!(out,
-                "identity=sealed start={} proc_dev={} proc_ino={} proc_mount={} comm_hex={}",
-                metadata.start, metadata.dev, metadata.ino, metadata.mount, DiagnosticHex(&metadata.comm)),
-            None => out.write_str("identity=unknown start=unknown comm_hex=unknown"),
+                "identity=sealed start={} ppid_at_first_read={} proc_dev={} proc_ino={} proc_mount={} comm_hex={}",
+                metadata.start, metadata.parent, metadata.dev, metadata.ino, metadata.mount, DiagnosticHex(&metadata.comm)),
+            None => out.write_str("identity=unknown start=unknown ppid_at_first_read=unknown comm_hex=unknown"),
         }
     }
 }
@@ -320,7 +326,8 @@ fn arrival_metadata(witness: &ProcessWitness, deadline: Instant) -> io::Result<A
     if !before.same_identity(&read_identity()?) || identity != objects::identity(&current)?
         || mount != objects::mount_id(&current)? || !witness.covers_current(deadline)? || witness.terminated()?
     { return Err(io::Error::other("arrival identity changed")); }
-    Ok(ArrivalMetadata { start: before.start, dev: identity.0, ino: identity.1, mount, comm })
+    Ok(ArrivalMetadata { start: before.start, parent: before.parent,
+        dev: identity.0, ino: identity.1, mount, comm })
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1771,7 +1778,7 @@ mod tests {
         assert_eq!(metrics.unproven, 65, "non-ESRCH acquisition errors remain UNKNOWN");
         assert_eq!(metrics.departed, 0);
         assert_eq!(DiagnosticGeneration(None).to_string(),
-            "identity=unknown start=unknown comm_hex=unknown");
+            "identity=unknown start=unknown ppid_at_first_read=unknown comm_hex=unknown");
         assert!(PendingSelection::capture(&[], [], &mut survey, deadline)
             .and_then(|selection| selection.seal(&mut survey, &mut Vec::new(), deadline)).is_ok());
         assert_eq!(survey.late_arrivals.unwrap().count, 0);
@@ -1804,6 +1811,7 @@ mod tests {
         let arrival_witness = ProcessWitness::capture(arrival_pid, deadline).unwrap().unwrap();
         let metadata = arrival_metadata(&arrival_witness, deadline).unwrap();
         assert_eq!(metadata.start, client::process(arrival_pid).unwrap().start);
+        assert_eq!(metadata.parent, own_pid, "parent is taken from the first sealed stat read");
         assert!(!metadata.comm.is_empty() && metadata.comm.len() <= 256);
         assert!(PendingSelection::capture(&witnesses, [own_pid], &mut survey, deadline)
             .and_then(|selection| selection.seal(&mut survey, &mut Vec::new(), deadline)).is_ok());

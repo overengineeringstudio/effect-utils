@@ -1023,13 +1023,35 @@ impl Held {
     }
 
     pub fn recheck(&self, path: impl AsRef<Path>, deadline: Instant) -> io::Result<()> {
+        let path = path.as_ref();
         let actual = Self::pin(path, deadline)?;
         if actual.identity != self.identity || actual.mount != self.mount
             || actual.directory != self.directory
             || objects::identity(&self.file)? != self.identity
             || objects::mount_id(&self.file)? != self.mount
         {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "process reference changed"));
+            // Diagnostics only: do not log foreign paths or turn an optional
+            // metadata read failure into a proof or a different veto kind.
+            let resource = match path.file_name().and_then(|name| name.to_str()) {
+                Some("root") => "root", Some("cwd") => "cwd", Some("exe") => "exe",
+                _ if path.parent().and_then(Path::file_name).is_some_and(|name| name == "fd") => "fd",
+                _ => "other",
+            };
+            let slot = if resource == "fd" { path.file_name().and_then(|name| name.to_str())
+                .and_then(|name| name.parse::<u32>().ok()) } else { None };
+            let describe = |held: &Self| {
+                let mode = held.file.metadata().ok().map(|metadata| metadata.mode() & 0o170000);
+                let filesystem = linux::filesystem_type(&held.file).ok();
+                let anonymous = if filesystem == Some(0x09041934) {
+                    fs::read_link(scope_path(&held.file)).ok().map(|name| anonymous_kernel_object(&name))
+                } else { None };
+                (mode, filesystem, anonymous)
+            };
+            let (old_type, old_fs, old_anon) = describe(self);
+            let (new_type, new_fs, new_anon) = describe(&actual);
+            return Err(io::Error::new(io::ErrorKind::Interrupted, format!(
+                "process reference changed resource={resource} slot={slot:?} old={:?}:{} new={:?}:{} old_type={old_type:?} new_type={new_type:?} old_fs={old_fs:?} new_fs={new_fs:?} old_anon={old_anon:?} new_anon={new_anon:?}",
+                self.identity, self.mount, actual.identity, actual.mount)));
         }
         Ok(())
     }

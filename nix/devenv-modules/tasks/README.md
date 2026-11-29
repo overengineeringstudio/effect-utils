@@ -553,6 +553,13 @@ churn may enroll retained-pidfd departure reconciliation. Mapping membership,
 object, incomplete-capture and closing changes remain UNKNOWN while the owner
 lives; exhaustion still preserves every old/replacement pin and the same budget.
 Arbitrary interruptions or matching error text are not native lifecycle evidence.
+Changed-reference diagnostics distinguish fd slots from root/cwd/exe seals and
+record old/new device, inode, mount ID, file-type bits, filesystem magic and a
+closed anonymous-kernel-object enum, never foreign paths or pseudo-file contents.
+Failed optional diagnostic reads supply no proof and leave the Interrupted veto
+unchanged. Sealed arrival metadata includes `ppid_at_first_read`; failure logs
+also report whether that numeric parent was proven in this census and its known
+captured start time. These parent fields are diagnostic, not ancestry authority.
 Outer errors stay non-retryable and retained capabilities require qualification.
 Permission, unsupported and opaque failures remain
 UNKNOWN; no budget is refunded. Departures are reconciled after the final
