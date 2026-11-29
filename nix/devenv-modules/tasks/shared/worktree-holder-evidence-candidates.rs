@@ -2039,8 +2039,8 @@ read -r _ || :
         set.recheck(deadline()).unwrap();
         assert!(set.scope_ledger.borrow_mut().register(&same_candidate.enrolled_view).is_err(),
             "closure cannot enlarge the frozen physical scope");
-        // During collection, a later actual scope contribution is retained and
-        // invalidates the earlier negative instead of being dropped.
+        // A native graph selected using another enrollment can conservatively
+        // enlarge the ledger; it cannot change this set's actual candidates.
         let expanding = fixture_set(std::slice::from_ref(&candidate));
         expanding.matches(&file, &task, ReferenceKind::Fd, deadline()).unwrap()
             .require_native_negative().unwrap();
@@ -2049,7 +2049,11 @@ read -r _ || :
         expanding.scope_ledger.borrow_mut().register(&added).unwrap();
         expanding.retained_views.borrow_mut().push(added);
         expanding.scope_ledger.borrow_mut().retain().unwrap();
-        assert!(expanding.recheck(deadline()).is_err());
+        let device = file.metadata().unwrap().dev();
+        assert!(expanding.scope_ledger.borrow().contains(device));
+        assert!(expanding.nontraversing_device_disjoint(device, deadline()).unwrap(),
+            "ledger growth alone is not a candidate-descendant inode hazard");
+        expanding.recheck(deadline()).unwrap();
     }
 
     #[test]
