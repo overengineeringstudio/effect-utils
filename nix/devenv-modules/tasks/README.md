@@ -182,6 +182,20 @@ known PID, preserving the original error kind/errno and at most 512 message
 bytes encoded as hex. Final-coverage failures name the uncovered PID; native
 backing errors retain their existing namespace/mount details. No check, veto
 or freshness bound is relaxed by these diagnostics.
+When that response-closing coverage scan finds a new live generation, the same
+retained `Census` pins and fully captures it through the ordinary admission path:
+cwd/root/FDs/maps, io_uring/fanotify/opaque-object vetoes and native mount coverage
+are not waived. The original task/object/reference counters, positive references,
+uncertainty and memory/descriptor classes survive. A successful admission causes
+the response to be rebuilt, re-digested, re-validated, serialized and closed again
+under the ORIGINAL 90s deadline and 120s expiry origin. It is not a whole-census
+restart, a credential-based discharge, or an inference from quarantine mode.
+`census-response-reconcile` records the pending count and cumulative counters.
+Any capture, seal, capacity or convergence failure still HOLDs; only a fixed
+point with all existing seals intact can emit a response. Native owned-cohort
+controls cover a genuinely late clean process, a late mapped holder and bounded
+endless arrivals. They do not substitute for the root service's all-host window.
+
 
 An internal-shmem exclusion applies only to a regular, unlinked tmpfs FD or
 mapping whose device and mount ID equal the transaction's freshly retained
@@ -575,9 +589,12 @@ including unreaped zombies; an interrupted closing emits an incomplete summary.
 Admission acquires every pending batch member's pidfd before metadata, discovery
 or resource capture, so earlier capture work cannot erase a later member's native
 first-sighting generation.
-Every live or otherwise unproven uncaptured generation preserves the exact
-`new live process not captured` veto. Neither comm nor metrics infer ancestry
-or grant authority. The global fail-closed check and 90s/120s bounds are unchanged.
+Every otherwise unproven uncaptured generation preserves the exact
+`new live process not captured` selection veto. Response-closing coverage can
+instead admit a new generation through the full ordinary capture and repeat the
+fixed point; it cannot declare that generation absent. Neither comm, credentials,
+quarantine mode nor metrics grant authority. All global fail-closed seals and
+90s/120s bounds are unchanged.
 This is equivalent to existing witnessed-departure discharge within
 `managed-cooperative-v1`, not proof that every kernel reference has vanished.
 Queued/in-flight SCM_RIGHTS, kernel-retained references after process exit and
@@ -741,9 +758,10 @@ positive, untyped resource-instability and deadline failures stay sticky. Positi
 references and all retained pins remain intact; no missing-PID or dead-leader
 shortcut grants absence.
 
-The final response seal owns the complete retained process/resource/witness
-and runtime graph through emission, then recloses generation, resources,
-namespace/classes, mounts, candidates and global membership after serialization.
+The live `Census` owns the complete process/resource/witness and runtime graph
+through emission. Its final response seal recloses generation, resources,
+namespace/classes, mounts, candidates and global membership after EACH
+serialization, including any fixed-point response rebuilt after full admission.
 Owned-kernel regressions cover exit during discovery, retained witnesses after
 reap, a dead leader with a surviving sibling, and newly born private holders.
 The hidden-overlay-lower regression also requires HOLD after a lower bind is

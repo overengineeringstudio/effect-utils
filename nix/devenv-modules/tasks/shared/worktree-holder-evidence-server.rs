@@ -67,7 +67,7 @@ fn unknown(request: &Request, error: &io::Error) -> Observation {
 }
 fn collect<'a, 'nonce>(request: &'a Request, peer: &client::Peer, role: &'a client::SelfRole,
     survey: &'a std::cell::RefCell<census::ProcessSurvey<'nonce>>, deadline: Instant)
-    -> io::Result<(Observation,candidates::CandidateSet,Option<client::Client>,client::PeerRoots,census::AliasSeal)> {
+    -> io::Result<(census::Census<'a, 'nonce>,candidates::CandidateSet,Option<client::Client>,client::PeerRoots)> {
     // Lifecycle reconciliation retains one graph and its original budgets.
     // Restarting an arbitrary ENOENT would discard prior positives/uncertainty.
     let result = (|| {
@@ -80,7 +80,7 @@ fn collect<'a, 'nonce>(request: &'a Request, peer: &client::Peer, role: &'a clie
 }
 fn collect_once<'a, 'nonce>(request: &'a Request, peer: &client::Peer, role: &'a client::SelfRole,
     survey: &'a std::cell::RefCell<census::ProcessSurvey<'nonce>>, deadline: Instant)
-    -> io::Result<(Observation,candidates::CandidateSet,Option<client::Client>,client::PeerRoots,census::AliasSeal)> {
+    -> io::Result<(census::Census<'a, 'nonce>,candidates::CandidateSet,Option<client::Client>,client::PeerRoots)> {
     let candidates=candidates::CandidateSet::pin(request,peer.uid,deadline)?;
     let peer_roots=client::PeerRoots::pin(peer,&candidates,deadline)?;
     // Store pinning opens roots only. Inventory starts ONLY after the original
@@ -90,17 +90,15 @@ fn collect_once<'a, 'nonce>(request: &'a Request, peer: &client::Peer, role: &'a
         None=>None,
     };
     let mut census=census::Census::collect(request,&candidates,store_client.as_ref(),peer,role,survey,deadline)?;
-    census.recheck(&candidates,store_client.as_ref(),deadline)?;
+    census.recheck(&candidates,store_client.as_ref(),role,deadline)?;
     candidates.recheck(deadline)?;
     peer_roots.recheck(peer,deadline)?;
     if let (Some(client),Some(store))=(&store_client,&request.store) { client.recheck(store)?; }
     peer.recheck(deadline)?;
     role.recheck(deadline)?;
     if Instant::now()>=deadline { return Err(io::Error::new(io::ErrorKind::TimedOut,"holder capture deadline")); }
-    let (mut observation,aliases)=census.into_observation();
-    peer_roots.bind(&mut observation)?;
-    aliases.recheck(deadline)?;
-    Ok((observation,candidates,store_client,peer_roots,aliases))
+    census.recheck_aliases(deadline)?;
+    Ok((census,candidates,store_client,peer_roots))
 }
 fn scope_receipt(response: &Response, receipt: &[u8]) -> Vec<u8> {
     let mut out=b"holder-evidence-scope-v2\0".to_vec();
@@ -109,6 +107,18 @@ fn scope_receipt(response: &Response, receipt: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(receipt); out
 }
+/// Every attempt retains the original graph, clock origin and cumulative
+/// budgets. Only an explicitly reconciled addition can request another attempt.
+fn response_fixed_point<T>(deadline: Instant,
+    mut attempt: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+    loop {
+        worktree_holder_proc::scopes::deadline_check(deadline)?;
+        let output = attempt()?;
+        worktree_holder_proc::scopes::deadline_check(deadline)?;
+        if let Some(output) = output { return Ok(output); }
+    }
+}
+
 fn serve_once(deadline: Instant) -> io::Result<()> {
     // Root and initial USER/PID/MNT/NET authority precede ALL candidate and
     // metadata pins. SelfRole authenticates immutable exe, '/' root/cwd and
@@ -130,44 +140,64 @@ fn serve_once(deadline: Instant) -> io::Result<()> {
     let (host_id,boot_id)=host_identity(deadline)?;
     let paths_digest=digest::digest(request.paths_receipt(),deadline)?;
     // Retain the entire process/resource graph and root/lease OFDs through emission.
-    let (observation,pins,aliases)=match collect(&request,&peer,&role,&survey,deadline) {
-        Ok((observation,candidates,store_client,peer_roots,aliases))=>(observation,Some((candidates,store_client,peer_roots)),Some(aliases)),
+    let (mut census,pins,mut incomplete)=match collect(&request,&peer,&role,&survey,deadline) {
+        Ok((census,candidates,store_client,peer_roots))=>(Some(census),Some((candidates,store_client,peer_roots)),None),
         Err(error)=>{
             // Never return an absence after partial coverage. Do not leak
             // foreign argv/env or pseudo-file contents in diagnostics.
             eprintln!("worktree-holder-evidence: incomplete census ({:?})",error.kind());
-            (unknown(&request,&error),None,None)
+            (None,None,Some(unknown(&request,&error)))
         },
     };
-    closing_seal = "pre-response-alias";
-    if let Some(aliases)=&aliases { aliases.recheck(deadline)?; }
-    let finished=linux::boot_time_ns()?;
     let expires=started.checked_add(protocol::TTL_NS).ok_or_else(||io::Error::other("boot clock overflow"))?;
-    let mut response=Response {nonce:request.nonce.clone(),kind:request.kind,producer_id:PRODUCER.into(),policy_id:POLICY.into(),host_id,boot_id,capture:Capture {started_boot_ns:started,finished_boot_ns:finished,expires_boot_ns:expires},scope:Scope {complete:observation.complete,process_count:observation.process_count,task_count:observation.task_count,namespaces,requested_paths_digest:paths_digest,digest:String::new()},roots:observation.roots};
-    closing_seal = "response-digest";
-    response.scope.digest=digest::digest(scope_receipt(&response,&observation.receipt),deadline)?;
-    // Validate our own structural invariants too: a census implementation may
-    // never accidentally serialize an incomplete negative or an extra root.
-    closing_seal = "response-validate";
-    response.validate(&request,PRODUCER,POLICY,&response.host_id,&response.boot_id,INITIAL_NAMESPACES,&response.scope.requested_paths_digest,linux::boot_time_ns()?)?;
-    closing_seal = "peer";
-    peer.recheck(deadline)?;
-    closing_seal = "self-role";
-    role.recheck(deadline)?;
-    closing_seal = "serialize";
-    let output=response.serialize()?;
-    // Final seal follows serialization too; unsupported/error/churn emits no proof.
-    if let (Some(aliases),Some((candidates,store_client,peer_roots)))=(&aliases,&pins) {
-        closing_seal = "retained-evidence";
-        aliases.recheck_evidence(candidates,&request,store_client.as_ref(),deadline)?;
-        closing_seal = "peer-roots";
-        peer_roots.recheck(&peer,deadline)?;
-        closing_seal = "store";
-        if let (Some(client),Some(store))=(store_client,&request.store) {
-            closing_store_pid = Some(client.process.pid);
-            client.recheck(store)?;
+    let mut response=Response {nonce:request.nonce.clone(),kind:request.kind,producer_id:PRODUCER.into(),policy_id:POLICY.into(),host_id,boot_id,capture:Capture {started_boot_ns:started,finished_boot_ns:started,expires_boot_ns:expires},scope:Scope {complete:false,process_count:0,task_count:0,namespaces,requested_paths_digest:paths_digest,digest:String::new()},roots:Vec::new()};
+    let output=response_fixed_point(deadline,|| {
+        closing_seal = "pre-response-alias";
+        if let Some(census)=&census { census.recheck_aliases(deadline)?; }
+        let observation=match &mut census {
+            Some(census)=>census.observation(&peer,deadline)?,
+            None=>incomplete.as_mut().ok_or_else(||io::Error::other("missing census observation"))?,
+        };
+        if let Some((_,_,peer_roots))=&pins { peer_roots.bind(observation)?; }
+        response.capture.finished_boot_ns=linux::boot_time_ns()?;
+        response.scope.complete=observation.complete;
+        response.scope.process_count=observation.process_count;
+        response.scope.task_count=observation.task_count;
+        // Move rather than clone references. Return the same roots to the
+        // live graph before any fallible closing seal or incremental admission.
+        response.roots=std::mem::take(&mut observation.roots);
+        let serialized=(|| {
+            closing_seal = "response-digest";
+            response.scope.digest=digest::digest(scope_receipt(&response,&observation.receipt),deadline)?;
+            // A partial/positive graph can never become an unchecked absence.
+            closing_seal = "response-validate";
+            response.validate(&request,PRODUCER,POLICY,&response.host_id,&response.boot_id,INITIAL_NAMESPACES,&response.scope.requested_paths_digest,linux::boot_time_ns()?)?;
+            closing_seal = "peer";
+            peer.recheck(deadline)?;
+            closing_seal = "self-role";
+            role.recheck(deadline)?;
+            closing_seal = "serialize";
+            response.serialize()
+        })();
+        observation.roots=std::mem::take(&mut response.roots);
+        let output=serialized?;
+        // Final seal follows serialization on EVERY iteration. A late PID
+        // receives the ordinary full capture, never a credential exemption.
+        if let (Some(census),Some((candidates,store_client,peer_roots)))=(&mut census,&pins) {
+            closing_seal = "retained-evidence";
+            if !census.close_response(candidates,&role,store_client.as_ref(),deadline)? {
+                return Ok(None);
+            }
+            closing_seal = "peer-roots";
+            peer_roots.recheck(&peer,deadline)?;
+            closing_seal = "store";
+            if let (Some(client),Some(store))=(store_client,&request.store) {
+                closing_store_pid = Some(client.process.pid);
+                client.recheck(store)?;
+            }
         }
-    }
+        Ok(Some(output))
+    })?;
     closing_seal = "transport";
     transport::write_response(&mut socket,&output,deadline)
     })();

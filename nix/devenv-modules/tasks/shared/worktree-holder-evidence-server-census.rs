@@ -457,7 +457,7 @@ pub struct Census<'a, 'nonce> {
     total_tasks: usize,
     reference_count: usize,
     scope_frozen: bool,
-    self_role: &'a SelfRole,
+    management_pid: u32,
     request: &'a protocol::Request,
     observation: protocol::Observation,
     aliases: AliasSeal,
@@ -527,12 +527,6 @@ struct References {
 #[derive(Default)]
 pub struct AliasSeal {
     proofs: Vec<LeaderFdAlias>,
-    // Own the complete evidence graph until the response has been written.
-    retained_processes: Vec<ObservedProcess>,
-    retained_witnesses: Vec<ProcessWitness>,
-    retained_runtime: Option<Runtime>,
-    retained_object_count: std::rc::Rc<Cell<usize>>,
-    retained_memory_classes: Option<std::rc::Rc<MemoryClasses>>,
 }
 struct LeaderFdAlias {
     leader: Process,
@@ -615,48 +609,6 @@ impl AliasSeal {
         deadline_check(deadline)
     }
 
-    pub fn recheck_evidence(&self, candidates: &CandidateSet, request: &protocol::Request,
-        store_client: Option<&Client>, deadline: Instant) -> io::Result<()> {
-        let mut seal = "process-resources";
-        let mut pid = None;
-        let result = (|| {
-        candidates.begin_mapping_proof_phase();
-        for process in &self.retained_processes {
-            seal = "process-resources";
-            pid = Some(process.scope.identity.pid);
-            let checked = process.recheck(candidates, self.retained_runtime.as_ref(), request,
-                store_client, &self.retained_object_count, deadline)
-                .and_then(|()| {
-                    seal = "process-mounts";
-                    process.recheck_mounts(candidates, deadline)
-                });
-            match checked {
-                Err(error) if process_lifecycle_error(&error) && process.scope.terminated()? => {
-                    seal = "departed-process-mounts";
-                    process.recheck_retained(candidates, deadline)?;
-                }
-                result => result?,
-            }
-        }
-        pid = None;
-        seal = "runtime";
-        if let Some(runtime) = &self.retained_runtime { runtime.recheck(deadline)?; }
-        seal = "candidate-roots";
-        candidates.recheck(deadline)?;
-        seal = "alias-proofs";
-        self.recheck(deadline)?;
-        seal = "final-process-coverage";
-        require_final_process_coverage(&self.retained_witnesses, deadline)?;
-        seal = "memory-classes";
-        if let Some(classes) = &self.retained_memory_classes { classes.recheck(deadline)?; }
-        seal = "deadline";
-        deadline_check(deadline)
-        })();
-        if let Err(error) = &result {
-            report_response_failure(&request.nonce, seal, pid, error);
-        }
-        result
-    }
 }
 fn whole_group_terminal(tasks: &[TaskScope]) -> bool {
     !tasks.is_empty() && tasks.iter().all(|task| matches!(task.identity.state, b'Z' | b'X'))
@@ -1281,13 +1233,11 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 references: Vec::new(), unknown_reasons: Vec::new() });
         }
         let object_count = std::rc::Rc::new(Cell::new(0));
-        let mut census = Self { runtime: None, processes: Vec::new(), self_role, request,
+        let mut census = Self { runtime: None, processes: Vec::new(), management_pid: self_role.pid(), request,
             witnesses: Vec::new(), deferred_exits: Vec::new(),
             memory_classes: MemoryClasses::with_budget(std::rc::Rc::clone(&object_count), OBJECT_LIMIT),
             seen: Default::default(), total_tasks: 0, reference_count: 0,
-            scope_frozen: false, aliases: AliasSeal {
-                retained_object_count: std::rc::Rc::clone(&object_count), ..AliasSeal::default()
-            }, object_count, survey,
+            scope_frozen: false, aliases: AliasSeal::default(), object_count, survey,
             observation: protocol::Observation { complete: true, process_count: 0, task_count: 0,
                 roots, receipt: Vec::new() } };
         candidates.begin_mapping_proof_phase();
@@ -1318,12 +1268,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         eprintln!("worktree-holder-evidence: census-scope-ledger nonce={} producer={} devices={} origins={origin_count} truncated=false",
             request.nonce, super::PRODUCER, origins.len());
         drop(origins);
-        census.recheck(candidates, store_client, deadline)?;
-        census.observation.receipt = format!(
-            "all-uid-all-task-root-scoped-census-v1 processes={} tasks={} self_role=immutable-server-bootstrap self_tgid={} self_start={} peer_tgid={} peer_start={}\n",
-            census.observation.process_count, census.observation.task_count,
-            self_role.pid(), client::process(self_role.pid())?.start, peer.process.pid, peer.process.start).into_bytes();
-        if let Some(runtime) = &census.runtime { census.observation.receipt.extend_from_slice(runtime.receipt()); }
+        census.recheck(candidates, store_client, self_role, deadline)?;
         Ok(census)
     }
 
@@ -1336,68 +1281,76 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             let pending = pending_processes(&self.witnesses, &self.survey.borrow().failed,
                 numbers("/proc", deadline)?, deadline)?;
             if pending.is_empty() { return Ok(false); }
-            let admitted = pin_process_batch(pending, &mut self.witnesses, &mut self.seen,
-                &mut self.survey.borrow_mut(), deadline);
-            for witness in &self.witnesses[admitted.clone()] {
-                if let Ok(metadata) = arrival_metadata(witness, deadline) {
-                    self.survey.borrow_mut().metadata.insert(witness.pid, metadata);
-                }
-            }
-            for witness_index in admitted {
-                let witness = &self.witnesses[witness_index];
-                let pid = witness.pid;
-                let captured = witness.discover(deadline);
-                let exited = witness.terminated()?;
-                let mut scope = match captured {
-                    Ok(scope) => scope,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound && exited => {
-                        self.survey.borrow_mut().prove(pid);
-                        continue;
-                    }
-                    Err(error) => {
-                        if let Some(exit) = DeferredExit::new(pid, witness_index, None, &error) {
-                            self.deferred_exits.push(exit);
-                        }
-                        self.survey.borrow_mut().fail(pid, None, "discover", &error,
-                            NativeStatus::Unknown, NativeStatus::Unknown);
-                        continue;
-                    }
-                };
-                scope.use_memory_classes(std::rc::Rc::clone(&self.memory_classes))?;
-                self.total_tasks = self.total_tasks.checked_add(scope.tasks.len())
-                    .ok_or_else(|| io::Error::other("task count overflow"))?;
-                let mut process = ObservedProcess { scope, references: Vec::new(), witness_index };
-                let captured = if self.total_tasks > TASK_LIMIT {
-                    Err(io::Error::other("task census capacity"))
-                } else {
-                    process.capture_pending(self.request, candidates, store_client, pid == self.self_role.pid(),
-                        &mut self.runtime, &mut self.observation, &mut self.reference_count,
-                        &mut self.aliases, &self.object_count, &mut self.total_tasks, self.scope_frozen, deadline)
-                };
-                match captured {
-                    Ok(()) => self.survey.borrow_mut().prove(pid),
-                    Err(error) => {
-                        if let Some(exit) = DeferredExit::new(pid, witness_index, Some(self.processes.len()), &error) {
-                            self.deferred_exits.push(exit);
-                        }
-                        if candidates.retain_failed_task_view().is_err() { self.survey.borrow_mut().global_failure = true; }
-                        let (cwd, maps) = diagnostic_cwd_maps(&process.scope, candidates, deadline, Some(&process.references));
-                        self.survey.borrow_mut().fail(pid, Some(&process.scope), "resources", &error, cwd, maps);
-                    }
-                }
-                self.processes.push(process);
-            }
+            self.capture_processes(pending, candidates, store_client, deadline)?;
             Ok(true)
         })?;
         // Departures during the last admitted batch must receive the same
         // retained-pidfd/retained-capability seal as earlier batches.
         self.reconcile_departed(candidates, deadline)?;
+        Ok(())
+    }
+    /// All admissions, including response-closing additions, use these same
+    /// retained witnesses, native capture, sticky failures and cumulative budgets.
+    fn capture_processes(&mut self, pids: Vec<u32>, candidates: &CandidateSet,
+        store_client: Option<&Client>, deadline: Instant) -> io::Result<()> {
+        let admitted = pin_process_batch(pids, &mut self.witnesses, &mut self.seen,
+            &mut self.survey.borrow_mut(), deadline);
+        for witness in &self.witnesses[admitted.clone()] {
+            if let Ok(metadata) = arrival_metadata(witness, deadline) {
+                self.survey.borrow_mut().metadata.insert(witness.pid, metadata);
+            }
+        }
+        for witness_index in admitted {
+            let witness = &self.witnesses[witness_index];
+            let pid = witness.pid;
+            let captured = witness.discover(deadline);
+            let exited = witness.terminated()?;
+            let mut scope = match captured {
+                Ok(scope) => scope,
+                Err(error) if error.kind() == io::ErrorKind::NotFound && exited => {
+                    self.survey.borrow_mut().prove(pid);
+                    continue;
+                }
+                Err(error) => {
+                    if let Some(exit) = DeferredExit::new(pid, witness_index, None, &error) {
+                        self.deferred_exits.push(exit);
+                    }
+                    self.survey.borrow_mut().fail(pid, None, "discover", &error,
+                        NativeStatus::Unknown, NativeStatus::Unknown);
+                    continue;
+                }
+            };
+            scope.use_memory_classes(std::rc::Rc::clone(&self.memory_classes))?;
+            self.total_tasks = self.total_tasks.checked_add(scope.tasks.len())
+                .ok_or_else(|| io::Error::other("task count overflow"))?;
+            let mut process = ObservedProcess { scope, references: Vec::new(), witness_index };
+            let captured = if self.total_tasks > TASK_LIMIT {
+                Err(io::Error::other("task census capacity"))
+            } else {
+                process.capture_pending(self.request, candidates, store_client, pid == self.management_pid,
+                    &mut self.runtime, &mut self.observation, &mut self.reference_count,
+                    &mut self.aliases, &self.object_count, &mut self.total_tasks, self.scope_frozen, deadline)
+            };
+            match captured {
+                Ok(()) => self.survey.borrow_mut().prove(pid),
+                Err(error) => {
+                    if let Some(exit) = DeferredExit::new(pid, witness_index, Some(self.processes.len()), &error) {
+                        self.deferred_exits.push(exit);
+                    }
+                    if candidates.retain_failed_task_view().is_err() { self.survey.borrow_mut().global_failure = true; }
+                    let (cwd, maps) = diagnostic_cwd_maps(&process.scope, candidates, deadline, Some(&process.references));
+                    self.survey.borrow_mut().fail(pid, Some(&process.scope), "resources", &error, cwd, maps);
+                }
+            }
+            self.processes.push(process);
+        }
         self.observation.process_count = u32::try_from(self.processes.len())
             .map_err(|_| io::Error::other("process count overflow"))?;
         self.observation.task_count = u32::try_from(self.total_tasks)
             .map_err(|_| io::Error::other("task count overflow"))?;
         Ok(())
     }
+
 
     fn reconcile_departed(&mut self, candidates: &CandidateSet, deadline: Instant) -> io::Result<()> {
         for exit in &mut self.deferred_exits {
@@ -1426,7 +1379,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             match process.scope.recheck(deadline) {
                 Err(error) if task_membership_changed(&error) => {
                     process.capture_pending(self.request, candidates, store_client,
-                        process.scope.identity.pid == self.self_role.pid(), &mut self.runtime,
+                        process.scope.identity.pid == self.management_pid, &mut self.runtime,
                         &mut self.observation, &mut self.reference_count, &mut self.aliases,
                         &self.object_count, &mut self.total_tasks, self.scope_frozen, deadline)?;
                 }
@@ -1439,7 +1392,8 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         Ok(selection)
     }
 
-    pub fn recheck(&mut self, candidates: &CandidateSet, store_client: Option<&Client>, deadline: Instant) -> io::Result<()> {
+    pub fn recheck(&mut self, candidates: &CandidateSet, store_client: Option<&Client>,
+        role: &SelfRole, deadline: Instant) -> io::Result<()> {
         candidates.begin_mapping_proof_phase();
         let opening: io::Result<()> = (|| {
             deadline_check(deadline)?;
@@ -1448,7 +1402,8 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 (None, None) => (),
                 _ => return Err(io::Error::other("store recheck authentication mismatch")),
             }
-            self.self_role.recheck(deadline)?;
+            if role.pid() != self.management_pid { return Err(io::Error::other("reader management identity changed")); }
+            role.recheck(deadline)?;
             candidates.recheck(deadline)?;
             self.reconcile_global(candidates, store_client, deadline)
         })();
@@ -1472,7 +1427,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                                 .ok_or_else(|| io::Error::other("task count overflow"))?;
                             if self.total_tasks > TASK_LIMIT { return Err(io::Error::other("task census capacity")); }
                             process.capture_pending(self.request, candidates, store_client,
-                                process.scope.identity.pid == self.self_role.pid(), &mut self.runtime,
+                                process.scope.identity.pid == self.management_pid, &mut self.runtime,
                                 &mut self.observation, &mut self.reference_count, &mut self.aliases,
                                 &self.object_count, &mut self.total_tasks, self.scope_frozen, deadline)
                         })();
@@ -1507,7 +1462,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             closing_seal = "candidate-roots";
             candidates.recheck(deadline)?;
             closing_seal = "self-role";
-            self.self_role.recheck(deadline)?;
+            role.recheck(deadline)?;
             closing_seal = "store";
             if let (Some(store), Some(client)) = (&self.request.store, store_client) { client.recheck(store)?; }
             closing_seal = "files-classes";
@@ -1544,7 +1499,72 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         Ok(())
     }
 
-    pub fn into_observation(mut self) -> (protocol::Observation, AliasSeal) {
+    pub fn recheck_aliases(&self, deadline: Instant) -> io::Result<()> {
+        self.aliases.recheck(deadline)
+    }
+
+    /// A response is emitted only at a fixed point. A newly observed PID is
+    /// pinned immediately and fully captured, never discharged by credentials
+    /// or quarantine mode. The caller must then rebuild and re-seal its response.
+    pub fn close_response(&mut self, candidates: &CandidateSet, role: &SelfRole,
+        store_client: Option<&Client>, deadline: Instant) -> io::Result<bool> {
+        let mut seal = "process-resources";
+        let mut pid = None;
+        let result = (|| {
+            candidates.begin_mapping_proof_phase();
+            for process in &self.processes {
+                seal = "process-resources";
+                pid = Some(process.scope.identity.pid);
+                let checked = process.recheck(candidates, self.runtime.as_ref(), self.request,
+                    store_client, &self.object_count, deadline).and_then(|()| {
+                        seal = "process-mounts";
+                        process.recheck_mounts(candidates, deadline)
+                    });
+                match checked {
+                    Err(error) if process_lifecycle_error(&error) && process.scope.terminated()? => {
+                        seal = "departed-process-mounts";
+                        process.recheck_retained(candidates, deadline)?;
+                    }
+                    result => result?,
+                }
+            }
+            pid = None;
+            seal = "runtime";
+            if let Some(runtime) = &self.runtime { runtime.recheck(deadline)?; }
+            seal = "candidate-roots";
+            candidates.recheck(deadline)?;
+            seal = "alias-proofs";
+            self.aliases.recheck(deadline)?;
+            seal = "final-process-coverage";
+            let pending = pending_processes(&self.witnesses, &self.survey.borrow().failed,
+                numbers("/proc", deadline)?, deadline)?;
+            if !pending.is_empty() {
+                seal = "response-reconciliation";
+                eprintln!("worktree-holder-evidence: census-response-reconcile nonce={} producer={} pending={} objects={} tasks={} references={}",
+                    self.request.nonce, super::PRODUCER, pending.len(),
+                    self.object_count.get(), self.total_tasks, self.reference_count);
+                self.capture_processes(pending, candidates, store_client, deadline)?;
+                self.recheck(candidates, store_client, role, deadline)?;
+                return Ok(false);
+            }
+            // Keep the final strict coverage predicate, including failures and
+            // generation replacement between the admission scan and this seal.
+            require_final_process_coverage(&self.witnesses, deadline)?;
+            seal = "memory-classes";
+            self.memory_classes.recheck(deadline)?;
+            seal = "deadline";
+            deadline_check(deadline)?;
+            Ok(true)
+        })();
+        if let Err(error) = &result {
+            report_response_failure(&self.request.nonce, seal, pid, error);
+        }
+        result
+    }
+
+    /// Refresh the receipt without consuming the graph. All pinned generations,
+    /// positives, failed capabilities and budget counters survive serialization.
+    pub fn observation(&mut self, peer: &Peer, deadline: Instant) -> io::Result<&mut protocol::Observation> {
         let mut slots = 0;
         let mut pins = 0;
         let mut objects = 0;
@@ -1565,23 +1585,149 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 }
             }
         }
-        self.observation.receipt.extend_from_slice(format!(
-            "reconciled_processes={} reconciled_tasks={}\n",
-            self.observation.process_count, self.observation.task_count).as_bytes());
-        self.observation.receipt.extend_from_slice(format!(
-            "retained_objects={} ordinary_sealed_descriptor_slots={} ordinary_retained_descriptor_pins={}\n",
-            objects, slots, pins).as_bytes());
-        self.aliases.retained_processes = self.processes;
-        self.aliases.retained_witnesses = self.witnesses;
-        self.aliases.retained_runtime = self.runtime;
-        self.aliases.retained_object_count = self.object_count;
-        self.aliases.retained_memory_classes = Some(self.memory_classes);
-        (self.observation, self.aliases)
+        deadline_check(deadline)?;
+        use std::io::Write as _;
+        self.observation.receipt.clear();
+        write!(&mut self.observation.receipt,
+            "all-uid-all-task-root-scoped-census-v1 processes={} tasks={} self_role=immutable-server-bootstrap self_tgid={} self_start={} peer_tgid={} peer_start={}\n",
+            self.observation.process_count, self.observation.task_count,
+            self.management_pid, client::process(self.management_pid)?.start,
+            peer.process.pid, peer.process.start)?;
+        if let Some(runtime) = &self.runtime { self.observation.receipt.extend_from_slice(runtime.receipt()); }
+        writeln!(&mut self.observation.receipt, "reconciled_processes={} reconciled_tasks={}",
+            self.observation.process_count, self.observation.task_count)?;
+        writeln!(&mut self.observation.receipt,
+            "retained_objects={} ordinary_sealed_descriptor_slots={} ordinary_retained_descriptor_pins={}",
+            objects, slots, pins)?;
+        Ok(&mut self.observation)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Real owned-process cohort, not a replacement for the host bootstrap or
+    /// all-host integration window. The exact production admission/capture and
+    /// fixed-point driver run here; no process state or resource is mocked.
+    fn native_response_fixed_point(positive: bool, churn: bool) {
+        use std::io::BufRead;
+        use std::process::{Child, ChildStdin, Command, Stdio};
+        use super::super::candidates::owned_kernel_test_support::fixture_set;
+        struct Owned { child: Child, input: Option<ChildStdin> }
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                self.input.take();
+                let _ = self.child.wait();
+            }
+        }
+        struct Directory(std::path::PathBuf);
+        impl Drop for Directory {
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let root = Directory(std::env::temp_dir().join(format!("holder-response-fixed-{}-{positive}-{churn}",
+            std::process::id())));
+        std::fs::create_dir(&root.0).unwrap();
+        let candidate = root.0.join("candidate");
+        std::fs::create_dir(&candidate).unwrap();
+        let payload = if positive { candidate.join("payload") } else { root.0.join("outside") };
+        std::fs::write(&payload, [0u8; 4096]).unwrap();
+        let candidates = fixture_set(std::slice::from_ref(&candidate));
+        let request = protocol::Request { version: 2, nonce: "00000000000000000000000000000000".into(),
+            kind: protocol::Kind::Worktree, paths: vec![candidate.clone()], store: None };
+        let survey = RefCell::new(ProcessSurvey::new(&request.nonce));
+        let object_count = std::rc::Rc::new(Cell::new(0));
+        let mut census = Census { runtime: None, processes: Vec::new(), witnesses: Vec::new(),
+            deferred_exits: Vec::new(),
+            memory_classes: MemoryClasses::with_budget(std::rc::Rc::clone(&object_count), OBJECT_LIMIT),
+            seen: Default::default(), total_tasks: 0, reference_count: 0,
+            scope_frozen: false, management_pid: 0, request: &request, aliases: AliasSeal::default(),
+            object_count: std::rc::Rc::clone(&object_count), survey: &survey,
+            observation: protocol::Observation { complete: true, process_count: 0, task_count: 0,
+                receipt: Vec::new(), roots: vec![RootEvidence { path: candidate,
+                    identity: Some(candidates.get(0).identity.clone()), complete: true,
+                    status: Status::NoCurrentReference, references_complete: true,
+                    references: Vec::new(), unknown_reasons: Vec::new() }] } };
+        let executable = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .or_else(|| option_env!("HOLDER_MEMORY_FIXTURE").map(std::ffi::OsString::from))
+            .expect("provide the packaged native memory fixture in HOLDER_MEMORY_FIXTURE");
+        let lifetime = if churn { std::time::Duration::from_millis(350) }
+            else { std::time::Duration::from_secs(15) };
+        let started = Instant::now();
+        let deadline = started + lifetime;
+        let mut owners = Vec::new();
+        let mut rounds = 0;
+        let mut prior_objects = 0;
+        let outcome = super::super::response_fixed_point(deadline, || {
+            if rounds == 0 || churn {
+                // This process is genuinely absent from the previous witness
+                // set. Exec has completed before its native admission starts.
+                let mut child = Command::new(&executable).arg("foreign-exec").arg(&payload)
+                    .current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+                let mut ready = String::new();
+                std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready)?;
+                assert_eq!(ready, "EXECUTED\n");
+                owners.push(Owned { input: child.stdin.take(), child });
+            }
+            let pending = pending_processes(&census.witnesses, &survey.borrow().failed,
+                owners.iter().map(|owner| owner.child.id()), deadline)?;
+            if !pending.is_empty() {
+                census.capture_processes(pending, &candidates, None, deadline)?;
+                deadline_check(deadline)?;
+                assert!(survey.borrow().failed.is_empty(), "native full capture failed");
+                if !census.scope_frozen {
+                    candidates.freeze_scope_devices(deadline)?;
+                    census.scope_frozen = true;
+                }
+                for process in &census.processes {
+                    process.recheck(&candidates, census.runtime.as_ref(), &request, None,
+                        &object_count, deadline)?;
+                    process.recheck_mounts(&candidates, deadline)?;
+                }
+                census.recheck_aliases(deadline)?;
+                census.memory_classes.recheck(deadline)?;
+                assert!(std::rc::Rc::ptr_eq(&object_count, &census.object_count));
+                assert!(object_count.get() >= prior_objects && object_count.get() > 0);
+                prior_objects = object_count.get();
+                rounds += 1;
+                return Ok(None);
+            }
+            assert_eq!(rounds, 1);
+            assert_eq!(census.processes.len(), owners.len());
+            assert_eq!(census.observation.process_count as usize, owners.len());
+            assert!(census.observation.complete && !survey.borrow().incomplete());
+            let held = census.observation.roots[0].references.iter()
+                .any(|reference| reference.effect == ReferenceEffect::InUse);
+            assert_eq!(held, positive, "late mapped holder must never become an absence");
+            assert_eq!(census.reference_count != 0, positive);
+            Ok(Some(!held))
+        });
+        if churn {
+            assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert!(rounds > 0 && !owners.is_empty());
+            assert!(started.elapsed() < std::time::Duration::from_secs(5),
+                "the original deadline must not restart on each arrival");
+        } else {
+            assert_eq!(outcome.unwrap(), !positive);
+        }
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux with native process scope visibility; owned cohort only"]
+    fn actual_response_fixed_point_captures_late_clean_process() {
+        native_response_fixed_point(false, false);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux with native process scope visibility; owned cohort only"]
+    fn actual_response_fixed_point_captures_late_holder() {
+        native_response_fixed_point(true, false);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux with native process scope visibility; bounded owned churn"]
+    fn actual_response_fixed_point_churn_keeps_original_budget() {
+        native_response_fixed_point(false, true);
+    }
 
     #[test]
     fn process_failure_error_details_are_bounded_and_keep_first_failure_and_cap() {
