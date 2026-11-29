@@ -749,9 +749,9 @@ impl CandidateSet {
         self.nontraversing_device_disjoint(metadata.dev(), deadline)
     }
 
-    /// Fixed native inodes cannot follow `..` or look up a child across a mount;
-    /// FIFOs cannot transport SCM_RIGHTS. Covering ancestors remain in the dircap
-    /// ledger, but candidate devices and any descendant mount remain hazards.
+    /// This inode-membership proof does not follow `..` or cross a child mount;
+    /// it does not discharge independent directory-capability qualification.
+    /// Candidate devices and every descendant mount remain hazards.
     /// Graphs are immutable and append-only. Native graph closure is unchanged;
     /// derive each graph's positive hazards once, including covered records.
     fn nontraversing_device_disjoint(&self, device: u64, deadline: Instant) -> io::Result<bool> {
@@ -933,19 +933,18 @@ impl CandidateSet {
                 return Ok(MatchOutcome::Native(NativeMatches::Empty));
             }
         }
-        // An unlinked native directory requires complete ledger disjointness:
-        // candidate aliases and their covering/descendant mounts (even covered
-        // records) must exclude its device. A candidate descendant bind thus
-        // vetoes this proof even when its own device differs from the directory.
-        // Only fixed inodes may use the weaker ancestor-only exclusion. This
-        // does not qualify directory traversal/`..` authority; dircap still does.
+        // Current unlinked inode membership, including a directory inode, is
+        // disjoint when neither a candidate nor any candidate-descendant mount
+        // uses its device. A covering-only ancestor cannot place that inode
+        // inside the candidate. Independent directory traversal/`..` proofs
+        // remain mandatory; this does not discharge directory capability.
         if matches!(kind, ReferenceKind::Fd | ReferenceKind::Map)
             && (metadata.is_file() || (kind == ReferenceKind::Fd
                 && (metadata.file_type().is_fifo() || metadata.is_dir())))
             && metadata.nlink() == 0
             && objects::native_filesystem_type(filesystem, identity.dev)
             && (!self.scope_ledger.borrow().contains(identity.dev)
-                || (!metadata.is_dir() && self.nontraversing_device_disjoint(identity.dev, deadline)?))
+                || self.nontraversing_device_disjoint(identity.dev, deadline)?)
         {
             if let Some(mount) = view.view.mounts().find(|mount| mount.id == identity.mount_id) {
                 let location = view.view.pin_mount_root(mount, deadline)?;
@@ -1696,6 +1695,11 @@ wait "$child"
         let deleted_dir = outside.join("directory");
         std::fs::create_dir(&deleted_dir).unwrap();
         let directory = File::open(&deleted_dir).unwrap();
+        let alias = outside.join("candidate-alias");
+        std::fs::create_dir(&alias).unwrap();
+        assert!(Command::new("mount").arg("--bind").arg(&candidate).arg(&alias).status().unwrap().success());
+        let _alias = Unmount(alias.clone());
+        let candidate_alias = File::open(&alias).unwrap();
         let task = objects::pin_magic("/proc/self").unwrap();
         let set = fixture_set(std::slice::from_ref(&candidate));
         let device = file.metadata().unwrap().dev();
@@ -1710,19 +1714,23 @@ wait "$child"
         let positive = File::open(&positive_path).unwrap();
         assert!(!set.fixed_descriptor_disjoint(&positive, deadline()).unwrap(),
             "an actual candidate device must retain the full descriptor seal");
+        let MatchOutcome::Native(alias_matches) = set.matches(&candidate_alias, &task,
+            ReferenceKind::Fd, deadline()).unwrap() else { panic!("candidate bind lost native authority") };
+        assert_eq!(alias_matches.len(), 1,
+            "binding a candidate onto the ancestor filesystem must remain a positive");
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(&fifo_path).unwrap();
         std::fs::remove_dir(&deleted_dir).unwrap();
-        for (object, kind) in [(&file, ReferenceKind::Fd), (&file, ReferenceKind::Map), (&fifo, ReferenceKind::Fd)] {
+        for (object, kind) in [(&file, ReferenceKind::Fd), (&file, ReferenceKind::Map),
+            (&fifo, ReferenceKind::Fd), (&directory, ReferenceKind::Fd)] {
             assert_eq!(object.metadata().unwrap().nlink(), 0);
             assert!(set.enrolled_view.view.location(object, deadline()).is_err());
             set.matches(object, &task, kind, deadline()).unwrap().require_native_negative().unwrap();
         }
-        assert!(set.matches(&directory, &task, ReferenceKind::Fd, deadline()).is_err(),
-            "an ancestor-ledger directory must not use the nontraversing object proof");
         let coverage = set.capture_mounts(&task, deadline()).unwrap();
         set.freeze_scope_devices(deadline()).unwrap();
-        for (object, kind) in [(&file, ReferenceKind::Map), (&fifo, ReferenceKind::Fd)] {
+        for (object, kind) in [(&file, ReferenceKind::Map), (&fifo, ReferenceKind::Fd),
+            (&directory, ReferenceKind::Fd)] {
             set.recheck_matches(object, &task, kind, Some(&coverage), deadline()).unwrap()
                 .require_native_negative().unwrap();
         }
@@ -1801,6 +1809,8 @@ read -r _ || :
         assert!(!descendant.fixed_descriptor_disjoint(&fifo, deadline()).unwrap());
         assert!(descendant.matches(&file, &task, ReferenceKind::Map, deadline()).is_err());
         assert!(descendant.matches(&fifo, &task, ReferenceKind::Fd, deadline()).is_err());
+        assert!(descendant.matches(&directory, &task, ReferenceKind::Fd, deadline()).is_err(),
+            "a descendant device bridge must veto an unlinked directory negative");
         assert!(set.recheck(deadline()).is_err(), "a later graph bridge must veto the earlier proof");
 
         // Cover, rather than remove, the actual ancestor-filesystem bridge.
@@ -1815,6 +1825,8 @@ read -r _ || :
         assert!(!covered.fixed_descriptor_disjoint(&fifo, deadline()).unwrap());
         assert!(covered.matches(&file, &task, ReferenceKind::Map, deadline()).is_err());
         assert!(covered.matches(&fifo, &task, ReferenceKind::Fd, deadline()).is_err());
+        assert!(covered.matches(&directory, &task, ReferenceKind::Fd, deadline()).is_err(),
+            "a covered descendant bridge must still veto the directory inode proof");
     }
 
     #[test]

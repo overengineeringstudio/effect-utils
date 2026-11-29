@@ -221,7 +221,9 @@ pub struct ProcessWitness {
     scope: File,
 }
 impl ProcessWitness {
-    /// None means no generation was witnessed; it never proves departure.
+    /// None means native pidfd_open ESRCH plus an absent /proc re-pin. It may
+    /// discharge departure only under the census's sealed global-selection
+    /// model; it is not a witness covering any later numeric-PID generation.
     pub fn capture(pid: u32, deadline: Instant) -> io::Result<Option<Self>> {
         deadline_check(deadline)?;
         let scope = match objects::pin_magic(format!("/proc/{pid}")) {

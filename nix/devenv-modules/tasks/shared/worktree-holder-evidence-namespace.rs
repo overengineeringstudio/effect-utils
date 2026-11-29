@@ -91,16 +91,63 @@ fn string_at(bytes: &[u8], offset: usize) -> io::Result<&[u8]> {
     Ok(&tail[..end])
 }
 fn decode(bytes: &[u8], unique_id: u64, namespace_id: u64) -> io::Result<NamespaceMount> {
-    if bytes.len() < 512 || u32_at(bytes, 0)? as usize != bytes.len()
-        || u64_at(bytes, 8)? & linux::REQUIRED_MOUNT_FIELDS != linux::REQUIRED_MOUNT_FIELDS
-        || u64_at(bytes, 40)? != unique_id || u64_at(bytes, 112)? != namespace_id
-    { return Err(incomplete()); }
+    // Keep malformed/missing fields fail-closed, but name the failed field:
+    // statmount can legally omit requested strings (for example an unreachable
+    // mount point). A generic decode error cannot distinguish that from ABI
+    // drift or a changed native mount. Bound lexical diagnostics to 16 bytes.
+    if bytes.len() < 512 {
+        return Err(namespace_incomplete(namespace_id, format_args!(
+            "decode-size-short actual={}", bytes.len())));
+    }
+    if u32_at(bytes, 0)? as usize != bytes.len() {
+        return Err(namespace_incomplete(namespace_id, format_args!(
+            "decode-size-mismatch actual={} declared={}", bytes.len(), u32_at(bytes, 0)?)));
+    }
+    let mask = u64_at(bytes, 8)?;
+    if mask & linux::REQUIRED_MOUNT_FIELDS != linux::REQUIRED_MOUNT_FIELDS {
+        return Err(namespace_incomplete(namespace_id, format_args!(
+            "decode-mask size={} actual={mask:#x} required={:#x} missing={:#x}",
+            bytes.len(), linux::REQUIRED_MOUNT_FIELDS, linux::REQUIRED_MOUNT_FIELDS & !mask)));
+    }
+    if u64_at(bytes, 40)? != unique_id {
+        return Err(namespace_incomplete(namespace_id, format_args!(
+            "decode-unique-id expected={unique_id} actual={}", u64_at(bytes, 40)?)));
+    }
+    if u64_at(bytes, 112)? != namespace_id {
+        return Err(namespace_incomplete(namespace_id, format_args!(
+            "decode-namespace-id actual={}", u64_at(bytes, 112)?)));
+    }
     let id = u64::from(u32_at(bytes, 56)?);
-    let point = PathBuf::from(std::ffi::OsString::from_vec(string_at(bytes, 108)?.to_vec()));
-    if id == 0 || !mounts::canonical(&point) { return Err(incomplete()); }
-    let kind = std::str::from_utf8(string_at(bytes, 36)?).map_err(|_| incomplete())?.to_owned();
-    if kind.is_empty() { return Err(incomplete()); }
-    let root = mount_root(string_at(bytes, 104)?, u64_at(bytes, 24)?, &kind)?;
+    if id == 0 { return Err(namespace_incomplete(namespace_id, "decode-legacy-id-zero")); }
+    let point_offset = u32_at(bytes, 108)?;
+    let kind_offset = u32_at(bytes, 36)?;
+    let root_offset = u32_at(bytes, 104)?;
+    let filesystem = u64_at(bytes, 24)?;
+    let point_bytes = string_at(bytes, 108)
+        .map_err(|_| namespace_incomplete(namespace_id, format_args!(
+            "decode-point-string size={} offset={point_offset}", bytes.len())))?;
+    let point = PathBuf::from(std::ffi::OsString::from_vec(point_bytes.to_vec()));
+    if !mounts::canonical(&point) {
+        return Err(namespace_incomplete(namespace_id, format_args!(
+            "decode-point-coordinate offset={point_offset} len={} prefix={:02x?}",
+            point_bytes.len(), &point_bytes[..point_bytes.len().min(16)])));
+    }
+    let kind_bytes = string_at(bytes, 36)
+        .map_err(|_| namespace_incomplete(namespace_id, format_args!(
+            "decode-kind-string size={} offset={kind_offset}", bytes.len())))?;
+    let kind = std::str::from_utf8(kind_bytes)
+        .map_err(|_| namespace_incomplete(namespace_id, format_args!(
+            "decode-kind-encoding offset={kind_offset} len={} prefix={:02x?}",
+            kind_bytes.len(), &kind_bytes[..kind_bytes.len().min(16)])))?.to_owned();
+    if kind.is_empty() { return Err(namespace_incomplete(namespace_id, "decode-kind-empty")); }
+    let root_bytes = string_at(bytes, 104)
+        .map_err(|_| namespace_incomplete(namespace_id, format_args!(
+            "decode-root-string size={} offset={root_offset}", bytes.len())))?;
+    let root = mount_root(root_bytes, filesystem, &kind)
+        .map_err(|_| namespace_incomplete(namespace_id, format_args!(
+            "decode-root-coordinate offset={root_offset} len={} filesystem={filesystem:#x} prefix={:02x?}",
+            root_bytes.len(),
+            &root_bytes[..root_bytes.len().min(16)])))?;
     Ok(NamespaceMount { unique_id, unique_parent: u64_at(bytes, 48)?, id,
         parent: u64::from(u32_at(bytes, 60)?), device_major: u32_at(bytes, 16)?,
         device_minor: u32_at(bytes, 20)?, filesystem: u64_at(bytes, 24)?,
@@ -455,6 +502,53 @@ mod tests {
         let mut unterminated = valid;
         unterminated[521] = b'x';
         assert!(decode(&unterminated, 0x1_0000_000b, 19).is_err());
+    }
+
+    #[test]
+    fn decoder_reports_missing_kernel_fields_without_accepting_partial_records() {
+        for bit in [0x01, 0x02, 0x08, 0x10, 0x20, 0x40] {
+            let mut bytes = record();
+            bytes[8..16].copy_from_slice(&(linux::REQUIRED_MOUNT_FIELDS & !bit).to_ne_bytes());
+            let error = decode(&bytes, 0x1_0000_000b, 19).unwrap_err().to_string();
+            assert!(error.contains("invariant=decode-mask size=522")
+                && error.contains("required=0x7b")
+                && error.contains(&format!("missing={bit:#x}")), "{error}");
+        }
+    }
+
+    #[test]
+    fn decoder_bounds_lexical_diagnostics_and_distinguishes_changed_mounts() {
+        for (offset, field) in [(104, "root"), (108, "point")] {
+            let mut bytes = record();
+            let start = 512 + u32_at(&bytes, offset).unwrap() as usize;
+            bytes[start] = b'x';
+            let error = decode(&bytes, 0x1_0000_000b, 19).unwrap_err().to_string();
+            assert!(error.contains(&format!("invariant=decode-{field}-coordinate")), "{error}");
+            assert!(!error.contains("x/"));
+        }
+        let mut malformed = record();
+        malformed[108..112].copy_from_slice(&10u32.to_ne_bytes());
+        malformed.extend_from_slice(&[b'x'; 4096]);
+        malformed.push(0);
+        let size = malformed.len() as u32;
+        malformed[..4].copy_from_slice(&size.to_ne_bytes());
+        let error = decode(&malformed, 0x1_0000_000b, 19).unwrap_err().to_string();
+        assert!(error.contains("offset=10 len=4096 prefix=[78, 78"));
+        assert_eq!(error.matches("78").count(), 16, "{error}");
+        let nested = namespace_incomplete(19, format_args!(
+            "closing-scan deadline_elapsed=false error={}",
+            namespace_incomplete(19, format_args!(
+                "decode-record unique_id={} error={error}", 0x1_0000_000bu64))));
+        assert!(nested.to_string().len() < 512);
+        let original = decode(&record(), 0x1_0000_000b, 19).unwrap();
+        let mut changed = record();
+        changed[108..112].copy_from_slice(&10u32.to_ne_bytes());
+        changed.extend_from_slice(b"/changed\0");
+        changed[..4].copy_from_slice(&531u32.to_ne_bytes());
+        // A genuine native mount change remains distinguishable by the full
+        // record comparison used by closing proof, never normalized away.
+        let decoded = decode(&changed, 0x1_0000_000b, 19).unwrap();
+        assert_ne!(original, decoded);
     }
 
     #[test]

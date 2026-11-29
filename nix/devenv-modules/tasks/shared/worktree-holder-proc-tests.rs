@@ -992,7 +992,7 @@ fn missing_fd_case(case: MissingFdCase) {
         assert!(process.task_departed(index, deadline).unwrap());
         assert!(!witness.covers_current(deadline).unwrap());
         assert!(scopes::ProcessWitness::capture(pid, deadline).unwrap().is_none(),
-            "no retained pidfd: ESRCH/proc absence cannot discharge an unseen generation");
+            "ESRCH plus absent proc supplies conditional departure, never coverage of a later generation");
         prior.qualify_retained(deadline).unwrap();
         // Route an old retained capability at a different real live PID. Its
         // proc inode, not the numeric field, must refuse the rebinding.

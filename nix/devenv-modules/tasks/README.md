@@ -542,10 +542,14 @@ existing 64-record production log bound; counts and native witness acquisition
 continue beyond it. `complete=false` means the count is only a lower bound.
 Detail contains bounded hex `comm`, start time and pinned proc dev/inode/mount
 identity only after native generation/exit seals; a failed metadata read leaves
-identity/comm unknown, not absent. A late generation is discharged only by its
-retained first-sighting pidfd becoming exit-ready before the selection seal,
-with no live numeric-PID replacement; `census-late-departure` reports that native
-proof. If no pidfd was acquired before departure, the process remains UNKNOWN.
+identity/comm unknown, not absent. A late generation is discharged by its retained
+first-sighting pidfd becoming exit-ready with no live numeric-PID replacement, or
+by native `pidfd_open(pid, 0)` returning ESRCH plus a mandatory absent `/proc/pid`
+re-pin. Every other acquisition error stays UNKNOWN. The latter proof is
+conditional on the unchanged final global selection and post-serialization
+`/proc` seals; it never supplies a witness covering a reused numeric PID and
+never erases an earlier generation's failure. `census-late-departure` reports
+the native proof.
 Discharged witnesses remain owned through the post-serialization `/proc` seal,
 including unreaped zombies; an interrupted closing emits an incomplete summary.
 Admission acquires every pending batch member's pidfd before metadata, discovery
@@ -554,6 +558,11 @@ first-sighting generation.
 Every live or otherwise unproven uncaptured generation preserves the exact
 `new live process not captured` veto. Neither comm nor metrics infer ancestry
 or grant authority. The global fail-closed check and 90s/120s bounds are unchanged.
+This is equivalent to existing witnessed-departure discharge within
+`managed-cooperative-v1`, not proof that every kernel reference has vanished.
+Queued/in-flight SCM_RIGHTS, kernel-retained references after process exit and
+fork-hopping across PID wraparound are residual risks under the same documented
+model bounds; the ESRCH path does not add or waive those exclusions.
 
 The candidate collection-view slot is an optimization owned by its selected
 task, not a cross-task proof. An interrupted/departed predecessor retires only

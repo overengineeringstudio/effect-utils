@@ -237,6 +237,17 @@ fn pending_processes(witnesses: &[ProcessWitness], failed: &std::collections::BT
     Ok(pending)
 }
 
+fn require_final_process_coverage(witnesses: &[ProcessWitness], deadline: Instant) -> io::Result<()> {
+    for pid in numbers("/proc", deadline)? {
+        let mut covered = false;
+        for witness in witnesses.iter().filter(|witness| witness.pid == pid) {
+            if witness.covers_current(deadline)? { covered = true; break; }
+        }
+        if !covered { return Err(io::Error::other("new process after final census seal")); }
+    }
+    Ok(())
+}
+
 // Acquire every first-sighting pidfd before any per-process capture can block
 // admission of a later short-lived member of the same enumerated batch.
 fn pin_process_batch(pids: impl IntoIterator<Item = u32>,
@@ -249,9 +260,14 @@ fn pin_process_batch(pids: impl IntoIterator<Item = u32>,
         survey.discovered = Some(seen.len());
         match ProcessWitness::capture(pid, deadline) {
             Ok(Some(witness)) => witnesses.push(witness),
-            Ok(None) => survey.fail(pid, None, "witness",
-                &io::Error::other("process exited before native pidfd witness"),
-                NativeStatus::Unknown, NativeStatus::Unknown),
+            Ok(None) => {
+                // Only ESRCH plus a mandatory absent /proc re-pin reaches None.
+                // Global selection/post-serialization closure still gates any
+                // negative response; never clear an older generation's failure.
+                survey.prove(pid);
+                eprintln!("worktree-holder-evidence: census-native-departure nonce={} producer={} pid={} proof=esrch-and-proc-absent conditional=final-global-selection",
+                    survey.nonce, super::PRODUCER, pid);
+            }
             Err(error) => survey.fail(pid, None, "witness", &error,
                 NativeStatus::Unknown, NativeStatus::Unknown),
         }
@@ -302,11 +318,21 @@ fn arrival_metadata(witness: &ProcessWitness, deadline: Instant) -> io::Result<A
 struct SelectionArrivals {
     count: usize, logged: usize, departed: usize, unproven: usize, complete: bool,
 }
+enum SelectionWitness {
+    Witnessed(ProcessWitness),
+    EsrchAbsent(u32),
+    Unknown,
+}
+impl SelectionWitness {
+    fn pinned(&self) -> Option<&ProcessWitness> {
+        match self { Self::Witnessed(witness) => Some(witness), _ => None }
+    }
+}
 struct PendingSelection<'nonce> {
     nonce: &'nonce str,
     reported: bool,
     arrivals: SelectionArrivals,
-    witnesses: Vec<Option<ProcessWitness>>,
+    witnesses: Vec<SelectionWitness>,
 }
 impl<'nonce> PendingSelection<'nonce> {
     fn capture(witnesses: &[ProcessWitness], pids: impl IntoIterator<Item = u32>,
@@ -323,15 +349,15 @@ impl<'nonce> PendingSelection<'nonce> {
                 }
                 if covered { continue; }
                 selection.arrivals.count += 1;
-                // No pidfd acquisition means UNKNOWN, never absence.
                 let witness = match ProcessWitness::capture(pid, deadline) {
-                    Ok(witness) => witness,
+                    Ok(Some(witness)) => SelectionWitness::Witnessed(witness),
+                    Ok(None) => SelectionWitness::EsrchAbsent(pid),
                     Err(error) if error.kind() == io::ErrorKind::TimedOut => return Err(error),
-                    Err(_) => None,
+                    Err(_) => SelectionWitness::Unknown,
                 };
                 if selection.arrivals.logged < FAILURE_LOG_LIMIT {
                     selection.arrivals.logged += 1;
-                    let metadata = witness.as_ref().and_then(|witness| arrival_metadata(witness, deadline).ok());
+                    let metadata = witness.pinned().and_then(|witness| arrival_metadata(witness, deadline).ok());
                     eprintln!("worktree-holder-evidence: census-late-arrival nonce={} producer={} pid={} {}",
                         survey.nonce, super::PRODUCER, pid, DiagnosticGeneration(metadata.as_ref()));
                 }
@@ -352,12 +378,31 @@ impl<'nonce> PendingSelection<'nonce> {
     fn seal(mut self, survey: &mut ProcessSurvey<'_>, retained: &mut Vec<ProcessWitness>,
         deadline: Instant) -> io::Result<SelectionArrivals> {
         let closed: io::Result<()> = (|| {
-            for witness in self.witnesses.iter().flatten() {
+            for acquisition in &mut self.witnesses {
                 deadline_check(deadline)?;
-                if witness.departed_without_replacement(deadline)? {
+                let departed = match acquisition {
+                    SelectionWitness::Witnessed(witness) => witness.departed_without_replacement(deadline)?
+                        .then_some((witness.pid, "retained-process-pidfd")),
+                    SelectionWitness::EsrchAbsent(pid) => {
+                        let pid = *pid;
+                        // A live/reappeared PID is not covered by a previous
+                        // generation's ESRCH. Re-prove absence at this boundary.
+                        match ProcessWitness::capture(pid, deadline) {
+                            Ok(None) => Some((pid, "esrch-and-proc-absent")),
+                            Ok(Some(witness)) => {
+                                *acquisition = SelectionWitness::Witnessed(witness);
+                                None
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::TimedOut => return Err(error),
+                            Err(_) => { *acquisition = SelectionWitness::Unknown; None }
+                        }
+                    }
+                    SelectionWitness::Unknown => None,
+                };
+                if let Some((pid, proof)) = departed {
                     self.arrivals.departed += 1;
-                    eprintln!("worktree-holder-evidence: census-late-departure nonce={} producer={} pid={} proof=retained-process-pidfd",
-                        survey.nonce, super::PRODUCER, witness.pid);
+                    eprintln!("worktree-holder-evidence: census-late-departure nonce={} producer={} pid={} proof={} conditional=final-global-selection",
+                        survey.nonce, super::PRODUCER, pid, proof);
                 }
             }
             deadline_check(deadline)?;
@@ -373,7 +418,10 @@ impl<'nonce> PendingSelection<'nonce> {
         }
         // Only successful native departures reach final post-serialization
         // coverage. In particular, an unreaped zombie still has a proc entry.
-        retained.extend(self.witnesses.drain(..).flatten());
+        retained.extend(self.witnesses.drain(..).filter_map(|acquisition| match acquisition {
+            SelectionWitness::Witnessed(witness) => Some(witness),
+            SelectionWitness::EsrchAbsent(_) | SelectionWitness::Unknown => None,
+        }));
         Ok(self.arrivals)
     }
 
@@ -575,13 +623,7 @@ impl AliasSeal {
         if let Some(runtime) = &self.retained_runtime { runtime.recheck(deadline)?; }
         candidates.recheck(deadline)?;
         self.recheck(deadline)?;
-        for pid in numbers("/proc", deadline)? {
-            let mut covered = false;
-            for witness in self.retained_witnesses.iter().filter(|witness| witness.pid == pid) {
-                if witness.covers_current(deadline)? { covered = true; break; }
-            }
-            if !covered { return Err(io::Error::other("new process after final census seal")); }
-        }
+        require_final_process_coverage(&self.retained_witnesses, deadline)?;
         if let Some(classes) = &self.retained_memory_classes { classes.recheck(deadline)?; }
         deadline_check(deadline)
     }
@@ -1527,7 +1569,7 @@ mod tests {
         assert_eq!(error.to_string(), "new live process not captured");
         let metrics = survey.late_arrivals.unwrap();
         assert_eq!((metrics.count, metrics.logged, metrics.complete), (65, FAILURE_LOG_LIMIT, true));
-        assert_eq!(metrics.unproven, 65, "no first-sighting pidfd means UNKNOWN");
+        assert_eq!(metrics.unproven, 65, "non-ESRCH acquisition errors remain UNKNOWN");
         assert_eq!(metrics.departed, 0);
         assert_eq!(DiagnosticGeneration(None).to_string(),
             "identity=unknown start=unknown comm_hex=unknown");
@@ -1597,7 +1639,7 @@ mod tests {
         let admitted = pin_process_batch(pids, &mut witnesses, &mut seen, &mut survey, deadline);
         assert_eq!(admitted, 0..2);
         assert_eq!(survey.discovered, Some(3));
-        assert!(survey.failed.contains(&u32::MAX), "no first-sighting pidfd stays UNKNOWN");
+        assert!(survey.failed.contains(&u32::MAX), "invalid acquisition is not an ESRCH absence proof");
         workers[1].0.kill().unwrap();
         workers[1].0.wait().unwrap();
         let first = witnesses[0].discover(deadline).unwrap();
@@ -1608,7 +1650,7 @@ mod tests {
 
     #[test]
     #[ignore = "isolated Linux with native process pidfds; owned child; serial"]
-    fn actual_late_arrival_departure_requires_first_sighting_pidfd() {
+    fn actual_late_arrival_departure_requires_native_evidence() {
         use std::process::{Child, Command, Stdio};
         struct Owned(Child);
         impl Drop for Owned {
@@ -1620,11 +1662,11 @@ mod tests {
         let pid = worker.0.id();
         let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
         let selection = PendingSelection::capture(&[], [pid], &mut survey, deadline).unwrap();
-        assert!(!selection.witnesses[0].as_ref().unwrap().terminated().unwrap());
+        assert!(!selection.witnesses[0].pinned().unwrap().terminated().unwrap());
         // Real exit occurs after first-sighting capture and before final seal.
         // No timer, fake lifecycle observation or cap extension is used.
         worker.0.kill().unwrap();
-        while !selection.witnesses[0].as_ref().unwrap().terminated().unwrap() {
+        while !selection.witnesses[0].pinned().unwrap().terminated().unwrap() {
             assert!(Instant::now() < deadline, "owned child never became exit-ready");
             std::thread::yield_now();
         }
@@ -1637,12 +1679,92 @@ mod tests {
         worker.0.wait().unwrap();
         assert_eq!((metrics.count, metrics.departed, metrics.unproven), (1, 1, 0));
         assert!(metrics.complete);
-        let error = PendingSelection::capture(&[], [pid], &mut survey, deadline)
-            .and_then(|selection| selection.seal(&mut survey, &mut Vec::new(), deadline)).err().unwrap();
-        assert_eq!(error.to_string(), "new live process not captured",
-            "an already reaped generation had no first-sighting pidfd and stays UNKNOWN");
+        let metrics = PendingSelection::capture(&[], [pid], &mut survey, deadline)
+            .and_then(|selection| selection.seal(&mut survey, &mut Vec::new(), deadline)).unwrap();
+        assert_eq!((metrics.count, metrics.departed, metrics.unproven), (1, 1, 0),
+            "native ESRCH plus absent proc is equivalent to witnessed departure under the same model");
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux with native pidfds; owned child; serial"]
+    fn actual_esrch_discharge_keeps_unknown_sticky_and_later_live_arrivals() {
+        use std::process::{Child, Command, Stdio};
+        struct Owned(Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let mut dead = Owned(Command::new("sleep").arg("60").stdin(Stdio::null())
+            .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let pid = dead.0.id();
+        dead.0.kill().unwrap(); dead.0.wait().unwrap();
+        assert!(ProcessWitness::capture(pid, deadline).unwrap().is_none());
+        let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+        survey.fail(pid, None, "resources", &io::Error::from_raw_os_error(13),
+            NativeStatus::Unknown, NativeStatus::Unknown);
+        let mut seen = std::collections::BTreeSet::new();
+        let mut retained = Vec::new();
+        assert_eq!(pin_process_batch([pid], &mut retained, &mut seen, &mut survey, deadline), 0..0);
+        assert!(survey.failed.contains(&pid) && !survey.proven.contains(&pid),
+            "a later ESRCH proof must not erase an earlier sticky generation failure");
+        assert_eq!(survey.failures.len(), 1);
+        let mut clean = ProcessSurvey::new("00000000000000000000000000000000");
+        let selected = PendingSelection::capture(&[], [pid, u32::MAX], &mut clean, deadline).unwrap();
+        assert!(matches!(selected.witnesses[0], SelectionWitness::EsrchAbsent(_)));
+        assert!(matches!(selected.witnesses[1], SelectionWitness::Unknown));
+        let error = selected.seal(&mut clean, &mut retained, deadline).err().unwrap();
+        assert_eq!(error.to_string(), "new live process not captured");
+        let metrics = clean.late_arrivals.unwrap();
+        assert_eq!((metrics.departed, metrics.unproven), (1, 1),
+            "EINVAL/other acquisition errors cannot inherit an ESRCH discharge");
+
+        // The absence proof supplies no retained generation. A later live PID
+        // must be rejected by both the selection and final emission boundary.
+        let live = Owned(Command::new("sleep").arg("60").stdin(Stdio::null())
+            .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let error = PendingSelection::capture(&retained, [live.0.id()], &mut clean, deadline)
+            .and_then(|selection| selection.seal(&mut clean, &mut retained, deadline)).err().unwrap();
+        assert_eq!(error.to_string(), "new live process not captured");
+        let error = require_final_process_coverage(&retained, deadline).err().unwrap();
+        assert_eq!(error.to_string(), "new process after final census seal");
+    }
+
+    #[test]
+    #[ignore = "owned private PID namespace with HOLDER_OWNED_PID_NAMESPACE=1; root; serial"]
+    fn actual_esrch_departure_cannot_cover_reused_live_pid() {
+        use std::process::{Child, Command, Stdio};
+        assert_eq!(std::env::var("HOLDER_OWNED_PID_NAMESPACE").as_deref(), Ok("1"));
+        let namespace = File::open("/proc/self/ns/pid").unwrap();
+        assert!(linux::pid_namespace_parent(&namespace).unwrap().is_some(),
+            "never modify the host's initial PID allocator");
+        struct Owned(Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let baseline = numbers("/proc", deadline).unwrap().into_iter()
+            .map(|pid| ProcessWitness::capture(pid, deadline).unwrap().unwrap()).collect::<Vec<_>>();
+        let mut old = Owned(Command::new("sleep").arg("60").stdin(Stdio::null())
+            .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let pid = old.0.id();
+        old.0.kill().unwrap(); old.0.wait().unwrap();
+        let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+        let selected = PendingSelection::capture(&baseline, [pid], &mut survey, deadline).unwrap();
+        assert!(matches!(selected.witnesses[0], SelectionWitness::EsrchAbsent(value) if value == pid));
+        // This sysctl is per PID namespace. The native parent check above and
+        // the isolated fixture marker are mandatory before touching it.
+        std::fs::write("/proc/sys/kernel/ns_last_pid", pid.checked_sub(1).unwrap().to_string()).unwrap();
+        let replacement = Owned(Command::new("sleep").arg("60").stdin(Stdio::null())
+            .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        assert_eq!(replacement.0.id(), pid, "fixture must exercise real kernel PID reuse");
+        let mut retained = Vec::new();
+        let error = selected.seal(&mut survey, &mut retained, deadline).err().unwrap();
+        assert_eq!(error.to_string(), "new live process not captured");
+        assert!(retained.is_empty(), "old absence cannot become replacement coverage");
         let metrics = survey.late_arrivals.unwrap();
-        assert_eq!((metrics.count, metrics.departed, metrics.unproven), (1, 0, 1));
+        assert_eq!((metrics.departed, metrics.unproven), (0, 1));
+        assert_eq!(require_final_process_coverage(&baseline, deadline).err().unwrap().to_string(),
+            "new process after final census seal");
     }
 
     #[test]
