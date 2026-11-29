@@ -433,6 +433,7 @@ fn native_unlinked_root_overmount_identity_and_unique_mount_mismatch_hold() {
     isolated_unlinked_test(
         "candidates::namespace_fixture::native_unlinked_root_overmount_identity_and_unique_mount_mismatch_hold",
         || {
+            use std::os::unix::fs::MetadataExt;
             let mut fixture = UnlinkedFixture::new(true);
             let source = fixture.path().join("source");
             let parent_a = fixture.path().join("a");
