@@ -174,6 +174,15 @@ The departure regression retains both a regular-file FD (`RetainedBytes`) and a
 directory FD (`InUse`) in the surviving task, and checks both typed effects before
 proving that a subsequent detached-mount change vetoes retained closure.
 
+Response emission still recloses retained processes/resources, mounts, runtime,
+candidate roots, aliases, final live-process coverage and memory classes after
+serialization. A completed census is not permission to skip those checks.
+Response-closing diagnostics identify the server/retained-evidence subseal and
+known PID, preserving the original error kind/errno and at most 512 message
+bytes encoded as hex. Final-coverage failures name the uncovered PID; native
+backing errors retain their existing namespace/mount details. No check, veto
+or freshness bound is relaxed by these diagnostics.
+
 An internal-shmem exclusion applies only to a regular, unlinked tmpfs FD or
 mapping whose device and mount ID equal the transaction's freshly retained
 memfd witness and are disjoint from the complete scope-device ledger. Actual

@@ -52,6 +52,15 @@ impl std::fmt::Display for DiagnosticHex<'_> {
         Ok(())
     }
 }
+
+pub(super) fn report_response_failure(nonce: &str, seal: &str, pid: Option<u32>, error: &io::Error) {
+    let detail = error.to_string();
+    let bytes = detail.as_bytes();
+    eprintln!("worktree-holder-evidence: census-response-failure nonce={nonce} producer={} phase=response-closing seal={seal} pid={} errno={} kind={:?} error_hex={} error_truncated={}",
+        super::PRODUCER, DiagnosticCount(pid.map(|pid| pid as usize)),
+        DiagnosticCount(error.raw_os_error().map(|errno| errno as usize)), error.kind(),
+        DiagnosticHex(&bytes[..bytes.len().min(512)]), bytes.len() > 512);
+}
 impl<'a> ProcessSurvey<'a> {
     pub fn new(nonce: &'a str) -> Self {
         Self { nonce, discovered: None, visited: Default::default(), proven: Default::default(),
@@ -243,7 +252,7 @@ fn require_final_process_coverage(witnesses: &[ProcessWitness], deadline: Instan
         for witness in witnesses.iter().filter(|witness| witness.pid == pid) {
             if witness.covers_current(deadline)? { covered = true; break; }
         }
-        if !covered { return Err(io::Error::other("new process after final census seal")); }
+        if !covered { return Err(io::Error::other(format!("new process after final census seal pid={pid}"))); }
     }
     Ok(())
 }
@@ -608,24 +617,45 @@ impl AliasSeal {
 
     pub fn recheck_evidence(&self, candidates: &CandidateSet, request: &protocol::Request,
         store_client: Option<&Client>, deadline: Instant) -> io::Result<()> {
+        let mut seal = "process-resources";
+        let mut pid = None;
+        let result = (|| {
         candidates.begin_mapping_proof_phase();
         for process in &self.retained_processes {
+            seal = "process-resources";
+            pid = Some(process.scope.identity.pid);
             let checked = process.recheck(candidates, self.retained_runtime.as_ref(), request,
                 store_client, &self.retained_object_count, deadline)
-                .and_then(|()| process.recheck_mounts(candidates, deadline));
+                .and_then(|()| {
+                    seal = "process-mounts";
+                    process.recheck_mounts(candidates, deadline)
+                });
             match checked {
                 Err(error) if process_lifecycle_error(&error) && process.scope.terminated()? => {
+                    seal = "departed-process-mounts";
                     process.recheck_retained(candidates, deadline)?;
                 }
                 result => result?,
             }
         }
+        pid = None;
+        seal = "runtime";
         if let Some(runtime) = &self.retained_runtime { runtime.recheck(deadline)?; }
+        seal = "candidate-roots";
         candidates.recheck(deadline)?;
+        seal = "alias-proofs";
         self.recheck(deadline)?;
+        seal = "final-process-coverage";
         require_final_process_coverage(&self.retained_witnesses, deadline)?;
+        seal = "memory-classes";
         if let Some(classes) = &self.retained_memory_classes { classes.recheck(deadline)?; }
+        seal = "deadline";
         deadline_check(deadline)
+        })();
+        if let Err(error) = &result {
+            report_response_failure(&request.nonce, seal, pid, error);
+        }
+        result
     }
 }
 fn whole_group_terminal(tasks: &[TaskScope]) -> bool {

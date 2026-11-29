@@ -122,6 +122,7 @@ fn serve_once(deadline: Instant) -> io::Result<()> {
     let input=transport::read_request(&mut socket,deadline)?;
     let request=Request::parse(&input,true)?;
     let survey = std::cell::RefCell::new(census::ProcessSurvey::new(&request.nonce));
+    let mut closing_seal = "setup";
     let result = (|| {
     let namespaces=role.namespace_ids();
     if namespaces!=INITIAL_NAMESPACES { return Err(io::Error::other("noninitial server namespaces")); }
@@ -137,25 +138,44 @@ fn serve_once(deadline: Instant) -> io::Result<()> {
             (unknown(&request,&error),None,None)
         },
     };
+    closing_seal = "pre-response-alias";
     if let Some(aliases)=&aliases { aliases.recheck(deadline)?; }
     let finished=linux::boot_time_ns()?;
     let expires=started.checked_add(protocol::TTL_NS).ok_or_else(||io::Error::other("boot clock overflow"))?;
     let mut response=Response {nonce:request.nonce.clone(),kind:request.kind,producer_id:PRODUCER.into(),policy_id:POLICY.into(),host_id,boot_id,capture:Capture {started_boot_ns:started,finished_boot_ns:finished,expires_boot_ns:expires},scope:Scope {complete:observation.complete,process_count:observation.process_count,task_count:observation.task_count,namespaces,requested_paths_digest:paths_digest,digest:String::new()},roots:observation.roots};
+    closing_seal = "response-digest";
     response.scope.digest=digest::digest(scope_receipt(&response,&observation.receipt),deadline)?;
     // Validate our own structural invariants too: a census implementation may
     // never accidentally serialize an incomplete negative or an extra root.
+    closing_seal = "response-validate";
     response.validate(&request,PRODUCER,POLICY,&response.host_id,&response.boot_id,INITIAL_NAMESPACES,&response.scope.requested_paths_digest,linux::boot_time_ns()?)?;
-    peer.recheck(deadline)?; role.recheck(deadline)?;
+    closing_seal = "peer";
+    peer.recheck(deadline)?;
+    closing_seal = "self-role";
+    role.recheck(deadline)?;
+    closing_seal = "serialize";
     let output=response.serialize()?;
     // Final seal follows serialization too; unsupported/error/churn emits no proof.
     if let (Some(aliases),Some((candidates,store_client,peer_roots)))=(&aliases,&pins) {
+        closing_seal = "retained-evidence";
         aliases.recheck_evidence(candidates,&request,store_client.as_ref(),deadline)?;
+        closing_seal = "peer-roots";
         peer_roots.recheck(&peer,deadline)?;
+        closing_seal = "store";
         if let (Some(client),Some(store))=(store_client,&request.store) { client.recheck(store)?; }
     }
+    closing_seal = "transport";
     transport::write_response(&mut socket,&output,deadline)
     })();
-    if result.is_err() { survey.borrow_mut().mark_global_failure("response-closing"); }
+    if let Err(error) = &result {
+        let pid = match closing_seal {
+            "peer" | "peer-roots" | "store" => Some(peer.process.pid),
+            "self-role" => Some(role.pid()),
+            _ => None,
+        };
+        census::report_response_failure(&request.nonce, closing_seal, pid, error);
+        survey.borrow_mut().mark_global_failure("response-closing");
+    }
     result
 }
 fn run() -> io::Result<()> {
