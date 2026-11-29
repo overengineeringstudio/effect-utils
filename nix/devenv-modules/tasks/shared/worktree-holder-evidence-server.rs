@@ -123,6 +123,7 @@ fn serve_once(deadline: Instant) -> io::Result<()> {
     let request=Request::parse(&input,true)?;
     let survey = std::cell::RefCell::new(census::ProcessSurvey::new(&request.nonce));
     let mut closing_seal = "setup";
+    let mut closing_store_pid = None;
     let result = (|| {
     let namespaces=role.namespace_ids();
     if namespaces!=INITIAL_NAMESPACES { return Err(io::Error::other("noninitial server namespaces")); }
@@ -162,14 +163,18 @@ fn serve_once(deadline: Instant) -> io::Result<()> {
         closing_seal = "peer-roots";
         peer_roots.recheck(&peer,deadline)?;
         closing_seal = "store";
-        if let (Some(client),Some(store))=(store_client,&request.store) { client.recheck(store)?; }
+        if let (Some(client),Some(store))=(store_client,&request.store) {
+            closing_store_pid = Some(client.process.pid);
+            client.recheck(store)?;
+        }
     }
     closing_seal = "transport";
     transport::write_response(&mut socket,&output,deadline)
     })();
     if let Err(error) = &result {
         let pid = match closing_seal {
-            "peer" | "peer-roots" | "store" => Some(peer.process.pid),
+            "peer" | "peer-roots" => Some(peer.process.pid),
+            "store" => closing_store_pid,
             "self-role" => Some(role.pid()),
             _ => None,
         };
