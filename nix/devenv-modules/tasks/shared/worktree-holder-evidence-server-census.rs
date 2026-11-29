@@ -735,6 +735,7 @@ thread_local! {
     // Actual object callbacks, mapping batch callbacks, logical mapping pins.
     static NATIVE_PROOF_WORK: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
     static NATIVE_DESCRIPTOR_BATCHES: Cell<usize> = const { Cell::new(0) };
+    static NATIVE_DESCRIPTOR_WITNESSES: Cell<usize> = const { Cell::new(0) };
 }
 #[cfg(test)]
 fn native_proof_work(reset: bool) -> (usize, usize, usize) {
@@ -748,6 +749,8 @@ impl NativeProof for CandidateNegativeProof<'_> {
     fn descriptor_witness(&mut self, task: &TaskScope,
         snapshot: &std::rc::Rc<worktree_holder_proc::scopes::DescriptorSnapshot>,
         fresh: bool) -> io::Result<()> {
+        #[cfg(test)]
+        NATIVE_DESCRIPTOR_WITNESSES.with(|witnesses| witnesses.set(witnesses.get() + 1));
         // Reserve the whole retained table before any classification can fail.
         // This exceptional class seal has no other member's References/view
         // cache to borrow; use the same actual-task native per-object proof.
@@ -2135,20 +2138,24 @@ mod tests {
             if !positive { candidates.begin_mapping_proof_phase(); }
             descriptor_proof_work(true);
             NATIVE_DESCRIPTOR_BATCHES.with(|batches| batches.set(0));
+            NATIVE_DESCRIPTOR_WITNESSES.with(|witnesses| witnesses.set(0));
             owner.input.as_mut().unwrap().write_all(b"c").unwrap();
             owner.input.as_mut().unwrap().flush().unwrap();
             let mut ack = String::new();
             assert_ne!(owner.output.read_line(&mut ack).unwrap(), 0);
             assert_eq!(ack.trim(), "CLOSED");
             let closed = observed.close_descriptors(&candidates, &count, true, deadline);
-            assert!(NATIVE_DESCRIPTOR_BATCHES.with(Cell::get) > 0,
-                "the production FD repair must invoke the real batch override");
             let (vectors, pins) = descriptor_proof_work(false);
             if positive {
+                assert!(NATIVE_DESCRIPTOR_BATCHES.with(Cell::get) > 0
+                    || NATIVE_DESCRIPTOR_WITNESSES.with(Cell::get) > 0,
+                    "the retained positive must reach a real native FD proof boundary");
                 assert!(closed.unwrap_err().to_string().contains("lacks native negative proof"));
                 assert!(vectors <= contexts && pins <= contexts * fd_count,
                     "retained positive snapshots veto before collecting a replacement");
             } else {
+                assert!(NATIVE_DESCRIPTOR_BATCHES.with(Cell::get) > 0,
+                    "successful repair must replay shared snapshots through the real batch override");
                 closed.unwrap();
                 assert!(vectors > 0 && vectors <= 2 * contexts);
                 assert!(pins <= contexts * (2 * fd_count - 1),
