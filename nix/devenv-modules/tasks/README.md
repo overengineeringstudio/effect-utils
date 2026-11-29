@@ -546,8 +546,10 @@ Native controls `departed_collection_owner_cannot_poison_next_selected_task`,
 `interrupted_capture_retains_inventory_before_full_capture_and_late_task_closure`
 and `actual_shared_descriptor_batches_keep_mount_views_and_positive_veto` cover
 departure, interruption and real split-mount positive vetoes.
-`actual_multiple_late_arrivals_seal_comm_and_keep_global_veto` covers multiple
-native arrivals; the focused metrics control also covers the production log cap.
+`actual_multiple_late_arrivals_seal_comm_and_preserve_selection_veto` covers
+multiple native arrivals, seals a real late worker's generation and comm, and
+preserves the selection veto; the focused metrics control also covers the
+production log cap.
 A fatal SIGALRM uses the default kernel disposition and does not unwind Rust
 guards, so it cannot promise a Drop-emitted terminal summary. The fixed hard alarm
 is armed before the cooperative deadline is constructed; cooperative checks also

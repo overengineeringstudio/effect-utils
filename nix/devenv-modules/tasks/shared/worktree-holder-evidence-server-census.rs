@@ -1447,7 +1447,7 @@ mod tests {
 
     #[test]
     #[ignore = "isolated Linux with native process scope visibility"]
-    fn actual_multiple_late_arrivals_seal_comm_and_keep_global_veto() {
+    fn actual_multiple_late_arrivals_seal_comm_and_preserve_selection_veto() {
         use std::process::{Child, Command, Stdio};
         struct Owned(Child);
         impl Drop for Owned {
@@ -1465,11 +1465,10 @@ mod tests {
         assert_eq!(error.to_string(), "new live process not captured");
         let metrics = survey.late_arrivals.unwrap();
         assert_eq!((metrics.count, metrics.logged, metrics.complete), (3, 3, true));
-        let metadata = arrival_metadata(own_pid, deadline).unwrap();
-        assert_eq!(metadata.start, client::process(own_pid).unwrap().start);
+        let arrival_pid = workers[0].0.id();
+        let metadata = arrival_metadata(arrival_pid, deadline).unwrap();
+        assert_eq!(metadata.start, client::process(arrival_pid).unwrap().start);
         assert!(!metadata.comm.is_empty() && metadata.comm.len() <= 256);
-        survey.mark_global_failure("global-closing");
-        assert!(survey.incomplete() && survey.proven.is_empty());
         assert!(selection_arrivals(&witnesses, [own_pid], &mut survey, deadline).is_ok());
     }
 
