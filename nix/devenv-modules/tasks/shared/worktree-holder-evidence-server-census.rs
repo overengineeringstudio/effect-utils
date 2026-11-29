@@ -1624,9 +1624,10 @@ mod tests {
         impl Drop for Directory {
             fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
         }
-        let root = Directory(std::env::temp_dir().join(format!("holder-response-fixed-{}-{positive}-{churn}",
-            std::process::id())));
-        std::fs::create_dir(&root.0).unwrap();
+        let root_path = std::env::temp_dir().join(format!("holder-response-fixed-{}-{positive}-{churn}",
+            std::process::id()));
+        std::fs::create_dir(&root_path).unwrap();
+        let root = Directory(root_path);
         let candidate = root.0.join("candidate");
         std::fs::create_dir(&candidate).unwrap();
         let payload = if positive { candidate.join("payload") } else { root.0.join("outside") };
