@@ -778,8 +778,10 @@ not a former path and not deletion authority: it also appears on live,
 nonempty unhashed dentries. Authority requires an actual pinned directory with
 link count zero, matching **unique** statx/statmount mount identity, and stable
 device/inode, type, filesystem and zero link count through closure. This rule
-admits only ext4 and tmpfs. Ext4 additionally requires a supported native statx
-encrypted-attribute field with its encrypted bit clear. Linux6.18 tmpfs has no
+admits only ext4 and tmpfs, requiring both superblock magic and the exact sealed
+mount kind; ext2/ext3/devtmpfs magic aliases do not qualify. Ext4 additionally
+requires a supported native statx encrypted-attribute field with its encrypted
+bit clear. Linux6.18 tmpfs has no
 fscrypt inode support. Xfs, ramfs, btrfs, ZFS, EROFS and all other filesystems
 remain HOLD for this rule; the filesystem/attribute matrix is policy coverage,
 not native evidence for those excluded filesystems.

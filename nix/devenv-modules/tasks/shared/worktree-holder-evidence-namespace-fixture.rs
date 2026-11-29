@@ -479,12 +479,18 @@ fn native_unlinked_root_overmount_identity_and_unique_mount_mismatch_hold() {
 
 #[test]
 fn unlinked_directory_filesystem_policy_is_pure_not_native_coverage() {
-    for filesystem in [0xef53, 0x0102_1994] {
-        assert!(mounts::unlinked_directory_filesystem(filesystem));
+    for (filesystem, kind) in [(0xef53, "ext4"), (0x0102_1994, "tmpfs")] {
+        assert!(mounts::unlinked_directory_filesystem(filesystem, kind));
+    }
+    for (filesystem, kind) in [(0xef53, "ext2"), (0xef53, "ext3"),
+        (0x0102_1994, "devtmpfs"), (0xef53, "tmpfs"), (0x0102_1994, "ext4")] {
+        assert!(!mounts::unlinked_directory_filesystem(filesystem, kind),
+            "shared magic or mismatched mount kind must HOLD: {filesystem:#x}/{kind}");
     }
     for filesystem in [0x5846_5342, 0x8584_58f6, 0x9123_683e, 0x2fc1_2fc1,
         0xe0f5_e1e2, 0x794c_7630, 0x6573_5546, 0, u64::MAX] {
-        assert!(!mounts::unlinked_directory_filesystem(filesystem),
+        assert!(!mounts::unlinked_directory_filesystem(filesystem, "ext4")
+            && !mounts::unlinked_directory_filesystem(filesystem, "tmpfs"),
             "unsupported filesystem must HOLD: {filesystem:#x}");
     }
 }

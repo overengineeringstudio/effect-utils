@@ -124,8 +124,8 @@ impl NativeLocation {
 }
 
 /// Narrow native policy, not an interpretation of the d_unlinked text marker.
-pub(super) fn unlinked_directory_filesystem(filesystem: u64) -> bool {
-    matches!(filesystem, 0xef53 | 0x01021994)
+pub(super) fn unlinked_directory_filesystem(filesystem: u64, kind: &str) -> bool {
+    matches!((filesystem, kind), (0xef53, "ext4") | (0x01021994, "tmpfs"))
 }
 
 pub(super) fn unlinked_directory_attributes(filesystem: u64, attributes: u64,
@@ -156,7 +156,6 @@ impl UnlinkedDirectoryRoot {
         let metadata = self.root.metadata()?;
         if !metadata.is_dir() || metadata.nlink() != 0
             || (metadata.dev(), metadata.ino()) != self.identity
-            || !unlinked_directory_filesystem(self.filesystem)
         {
             return Err(std::io::Error::other("unlinked directory mount root proof changed"));
         }
@@ -351,7 +350,7 @@ impl NativeView {
             return Err(io::Error::other("unqualified unlinked directory mount root type or links"));
         }
         let filesystem = super::linux::filesystem_type(&root)?;
-        if !unlinked_directory_filesystem(filesystem) {
+        if !unlinked_directory_filesystem(filesystem, &mount.kind) {
             return Err(io::Error::other("unqualified unlinked directory mount filesystem"));
         }
         let (unique_mount_id, attributes, mask) = super::objects::unique_mount_identity(&root)?;
