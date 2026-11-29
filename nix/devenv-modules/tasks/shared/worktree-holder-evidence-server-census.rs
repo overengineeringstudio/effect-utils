@@ -1663,7 +1663,8 @@ mod tests {
                 // This process is genuinely absent from the previous witness
                 // set. Exec has completed before its native admission starts.
                 let mut child = Command::new(&executable).arg("foreign-exec").arg(&payload)
-                    .current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+                    .current_dir(if positive { request.paths[0].as_path() } else { std::path::Path::new("/") })
+                    .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
                 let mut ready = String::new();
                 std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready)?;
                 assert_eq!(ready, "EXECUTED\n");
@@ -1698,7 +1699,10 @@ mod tests {
             assert!(census.observation.complete && !survey.borrow().incomplete());
             let held = census.observation.roots[0].references.iter()
                 .any(|reference| reference.effect == ReferenceEffect::InUse);
-            assert_eq!(held, positive, "late mapped holder must never become an absence");
+            assert_eq!(held, positive, "late traversable holder must never become an absence");
+            assert_eq!(census.observation.roots[0].references.iter()
+                .any(|reference| reference.effect == ReferenceEffect::RetainedBytes), positive,
+                "the mapped file must independently remain retained-byte evidence");
             assert_eq!(census.reference_count != 0, positive);
             Ok(Some(!held))
         });

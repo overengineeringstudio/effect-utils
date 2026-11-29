@@ -193,7 +193,8 @@ restart, a credential-based discharge, or an inference from quarantine mode.
 `census-response-reconcile` records the pending count and cumulative counters.
 Any capture, seal, capacity or convergence failure still HOLDs; only a fixed
 point with all existing seals intact can emit a response. Native owned-cohort
-controls cover a genuinely late clean process, a late mapped holder and bounded
+controls cover a genuinely late clean process, a late traversable cwd holder with
+independent mapped retained-byte evidence, and bounded
 endless arrivals. They do not substitute for the root service's all-host window.
 
 
