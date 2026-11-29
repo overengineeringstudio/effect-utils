@@ -28,11 +28,14 @@ pub struct ProcessSurvey<'a> {
     failures: Vec<ProcessFailure>,
     truncated: bool,
     global_failure: bool,
+    #[cfg(test)]
+    late_arrivals: Option<SelectionArrivals>,
     pub phase: &'static str,
 }
 struct ProcessFailure {
     pid: u32, uid: Option<u32>, tasks: Option<usize>, phase: &'static str, reason: &'static str,
     cwd: NativeStatus, maps: NativeStatus,
+    error: Vec<u8>, error_truncated: bool,
 }
 struct DiagnosticCount(Option<usize>);
 impl std::fmt::Display for DiagnosticCount {
@@ -50,7 +53,10 @@ impl std::fmt::Display for DiagnosticHex<'_> {
 impl<'a> ProcessSurvey<'a> {
     pub fn new(nonce: &'a str) -> Self {
         Self { nonce, discovered: None, visited: Default::default(), proven: Default::default(),
-            failed: Default::default(), failures: Vec::new(), truncated: false, global_failure: false, phase: "setup" }
+            failed: Default::default(), failures: Vec::new(), truncated: false, global_failure: false,
+            #[cfg(test)]
+            late_arrivals: None,
+            phase: "setup" }
     }
     pub fn mark_global_failure(&mut self, phase: &'static str) {
         self.global_failure = true;
@@ -84,7 +90,10 @@ impl<'a> ProcessSurvey<'a> {
                 io::ErrorKind::Unsupported => "unsupported", _ => "unqualified",
             },
         };
-        self.failures.push(ProcessFailure { pid, uid, tasks, phase, reason, cwd, maps });
+        let detail = error.to_string();
+        let bytes = detail.as_bytes();
+        self.failures.push(ProcessFailure { pid, uid, tasks, phase, reason, cwd, maps,
+            error: bytes[..bytes.len().min(512)].to_vec(), error_truncated: bytes.len() > 512 });
     }
     fn prove(&mut self, pid: u32) {
         self.visited.insert(pid);
@@ -104,9 +113,10 @@ impl<'a> ProcessSurvey<'a> {
 impl Drop for ProcessSurvey<'_> {
     fn drop(&mut self) {
         for failure in &self.failures {
-            eprintln!("worktree-holder-evidence: census-process nonce={} producer={} pid={} uid={} tasks={} phase={} reason={} native_cwd={} native_maps={}",
+            eprintln!("worktree-holder-evidence: census-process nonce={} producer={} pid={} uid={} tasks={} phase={} reason={} native_cwd={} native_maps={} error_hex={} error_truncated={}",
                 self.nonce, super::PRODUCER, failure.pid, DiagnosticCount(failure.uid.map(|uid| uid as usize)),
-                DiagnosticCount(failure.tasks), failure.phase, failure.reason, failure.cwd.text(), failure.maps.text());
+                DiagnosticCount(failure.tasks), failure.phase, failure.reason, failure.cwd.text(), failure.maps.text(),
+                DiagnosticHex(&failure.error), failure.error_truncated);
         }
         let discovered = DiagnosticCount(self.discovered);
         let unvisited = DiagnosticCount(self.discovered.map(|count| count.saturating_sub(self.visited.len())));
@@ -219,6 +229,77 @@ fn pending_processes(witnesses: &[ProcessWitness], failed: &std::collections::BT
         if !covered && !failed.contains(&pid) { pending.push(pid); }
     }
     Ok(pending)
+}
+
+/// Diagnostic-only metadata, read through one pinned proc generation. A failed
+/// read/seal (including exit) never supplies comm or negative evidence.
+struct ArrivalMetadata { start: u64, dev: u64, ino: u64, mount: u64, comm: Vec<u8> }
+fn arrival_metadata(pid: u32, deadline: Instant) -> io::Result<ArrivalMetadata> {
+    use std::io::Read;
+    deadline_check(deadline)?;
+    let witness = ProcessWitness::capture(pid, deadline)?
+        .ok_or_else(|| io::Error::other("arrival departed"))?;
+    let scope = objects::pin_magic(format!("/proc/{pid}"))?;
+    let identity = objects::identity(&scope)?;
+    let mount = objects::mount_id(&scope)?;
+    let base = scope_path(&scope);
+    let read_identity = || {
+        let text = objects::bounded_text(format!("{base}/stat"), 64 * 1024)?;
+        worktree_holder_proc::process::parse_process(pid, &text)
+    };
+    let before = read_identity()?;
+    let mut comm = Vec::new();
+    File::open(format!("{base}/comm"))?.take(257).read_to_end(&mut comm)?;
+    if comm.len() > 256 { return Err(io::Error::other("arrival comm capacity")); }
+    if comm.last() == Some(&b'\n') { comm.pop(); }
+    deadline_check(deadline)?;
+    let current = objects::pin_magic(format!("/proc/{pid}"))?;
+    if !before.same_identity(&read_identity()?) || identity != objects::identity(&current)?
+        || mount != objects::mount_id(&current)? || !witness.covers_current(deadline)? || witness.terminated()?
+    { return Err(io::Error::other("arrival identity changed")); }
+    Ok(ArrivalMetadata { start: before.start, dev: identity.0, ino: identity.1, mount, comm })
+}
+
+#[derive(Clone, Copy, Default)]
+struct SelectionArrivals { count: usize, logged: usize, complete: bool }
+fn selection_arrivals(witnesses: &[ProcessWitness], pids: impl IntoIterator<Item = u32>,
+    survey: &mut ProcessSurvey<'_>, deadline: Instant) -> io::Result<SelectionArrivals> {
+    let mut arrivals = SelectionArrivals::default();
+    let scanned = (|| {
+        for (index, pid) in pids.into_iter().enumerate() {
+            deadline_check(deadline)?;
+            if index >= TASK_LIMIT { return Err(io::Error::other("process selection capacity")); }
+            let mut covered = false;
+            for witness in witnesses.iter().filter(|witness| witness.pid == pid) {
+                if witness.covers_current(deadline)? { covered = true; break; }
+            }
+            if covered { continue; }
+            arrivals.count += 1;
+            if arrivals.logged >= FAILURE_LOG_LIMIT { continue; }
+            arrivals.logged += 1;
+            match arrival_metadata(pid, deadline) {
+                Ok(metadata) => eprintln!("worktree-holder-evidence: census-late-arrival nonce={} producer={} pid={} identity=sealed start={} proc_dev={} proc_ino={} proc_mount={} comm_hex={}",
+                    survey.nonce, super::PRODUCER, pid, metadata.start, metadata.dev, metadata.ino,
+                    metadata.mount, DiagnosticHex(&metadata.comm)),
+                Err(_) => eprintln!("worktree-holder-evidence: census-late-arrival nonce={} producer={} pid={} identity=unknown start=unknown comm_hex=unknown",
+                    survey.nonce, super::PRODUCER, pid),
+            }
+        }
+        arrivals.complete = true;
+        Ok(())
+    })();
+    eprintln!("worktree-holder-evidence: census-late-arrivals nonce={} producer={} count={} logged={} truncated={} complete={}",
+        survey.nonce, super::PRODUCER, arrivals.count, arrivals.logged,
+        arrivals.count > arrivals.logged, arrivals.complete);
+    #[cfg(test)]
+    { survey.late_arrivals = Some(arrivals); }
+    if arrivals.count != 0 {
+        // Diagnostics cannot admit/discharge a generation, even if it exited
+        // while its comm was read. Preserve the exact global selection veto.
+        return Err(io::Error::other("new live process not captured"));
+    }
+    scanned?;
+    Ok(arrivals)
 }
 
 pub struct Census<'a, 'nonce> {
@@ -1162,13 +1243,8 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
 
     fn recheck_selection(&mut self, candidates: &CandidateSet, store_client: Option<&Client>,
         deadline: Instant) -> io::Result<()> {
-        for pid in numbers("/proc", deadline)? {
-            let mut covered = false;
-            for witness in self.witnesses.iter().filter(|witness| witness.pid == pid) {
-                if witness.covers_current(deadline)? { covered = true; break; }
-            }
-            if !covered { return Err(io::Error::other("new live process not captured")); }
-        }
+        selection_arrivals(&self.witnesses, numbers("/proc", deadline)?,
+            &mut self.survey.borrow_mut(), deadline)?;
         for process in &mut self.processes {
             if self.survey.borrow().failed.contains(&process.scope.identity.pid) { continue; }
             match process.scope.recheck(deadline) {
@@ -1330,6 +1406,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn process_failure_error_details_are_bounded_and_keep_first_failure_and_cap() {
+        let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+        let error = io::Error::other("x".repeat(513));
+        survey.fail(1, None, "resources", &error, NativeStatus::Unknown, NativeStatus::Unknown);
+        assert_eq!(survey.failures[0].error, vec![b'x'; 512]);
+        assert!(survey.failures[0].error_truncated);
+        assert_eq!(survey.failures[0].reason, "unqualified");
+        survey.fail(1, None, "closure", &io::Error::other("replacement"),
+            NativeStatus::Positive, NativeStatus::Unknown);
+        assert_eq!(survey.failures[0].error, vec![b'x'; 512], "retain the first failure detail");
+        assert_eq!(survey.failures[0].cwd.text(), "positive");
+        for pid in 2..=65 {
+            survey.fail(pid, None, "resources", &io::Error::other("short"),
+                NativeStatus::Unknown, NativeStatus::Unknown);
+        }
+        assert_eq!(survey.failures.len(), FAILURE_LOG_LIMIT);
+        assert_eq!(survey.failed.len(), 65);
+        assert!(survey.truncated && survey.incomplete());
+        assert_eq!(survey.failures[1].error, b"short");
+        assert!(!survey.failures[1].error_truncated);
+        assert_eq!(DiagnosticHex(&[0, b'\n', 255]).to_string(), "000aff");
+    }
+
+    #[test]
+    fn selection_arrival_metrics_count_beyond_log_cap_and_preserve_veto() {
+        let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let error = selection_arrivals(&[], (0..65).map(|offset| u32::MAX - offset),
+            &mut survey, deadline).err().unwrap();
+        assert_eq!(error.to_string(), "new live process not captured");
+        let metrics = survey.late_arrivals.unwrap();
+        assert_eq!((metrics.count, metrics.logged, metrics.complete), (65, FAILURE_LOG_LIMIT, true));
+        assert!(arrival_metadata(u32::MAX, deadline).is_err(), "missing comm stays unknown, not absence");
+        assert!(selection_arrivals(&[], [], &mut survey, deadline).is_ok());
+        assert_eq!(survey.late_arrivals.unwrap().count, 0);
+        assert!(selection_arrivals(&[], [u32::MAX], &mut survey, Instant::now()).is_err());
+        assert!(!survey.late_arrivals.unwrap().complete);
+    }
+
+    #[test]
+    #[ignore = "isolated Linux with native process scope visibility"]
+    fn actual_multiple_late_arrivals_seal_comm_and_keep_global_veto() {
+        use std::process::{Child, Command, Stdio};
+        struct Owned(Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let workers = (0..3).map(|_| Owned(Command::new("sleep").arg("60")
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()))
+            .collect::<Vec<_>>();
+        let own_pid = std::process::id();
+        let witnesses = vec![ProcessWitness::capture(own_pid, deadline).unwrap().unwrap()];
+        let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
+        let pids = std::iter::once(own_pid).chain(workers.iter().map(|worker| worker.0.id()));
+        let error = selection_arrivals(&witnesses, pids, &mut survey, deadline).err().unwrap();
+        assert_eq!(error.to_string(), "new live process not captured");
+        let metrics = survey.late_arrivals.unwrap();
+        assert_eq!((metrics.count, metrics.logged, metrics.complete), (3, 3, true));
+        let metadata = arrival_metadata(own_pid, deadline).unwrap();
+        assert_eq!(metadata.start, client::process(own_pid).unwrap().start);
+        assert!(!metadata.comm.is_empty() && metadata.comm.len() <= 256);
+        survey.mark_global_failure("global-closing");
+        assert!(survey.incomplete() && survey.proven.is_empty());
+        assert!(selection_arrivals(&witnesses, [own_pid], &mut survey, deadline).is_ok());
+    }
+
+    #[test]
     #[ignore = "isolated root Linux, native temp filesystem, KCMP_FILES/VM/FS and mount namespaces; HOLDER_MEMORY_FIXTURE; serial"]
     fn actual_shared_descriptor_batches_keep_mount_views_and_positive_veto() {
         use std::io::{BufRead, Write};
@@ -1389,6 +1533,16 @@ mod tests {
             scope.use_memory_classes(MemoryClasses::with_budget(Rc::clone(&count), OBJECT_LIMIT)).unwrap();
             assert_eq!(scope.tasks.len(), tasks);
             let candidates = fixture_set(std::slice::from_ref(&candidate));
+            // Leave an interrupted leader-owned collection slot before selecting
+            // the real split fs/mount task. Its positive cannot borrow that view.
+            if contexts > 1 {
+                let leader = scope.tasks.iter().find(|task| task.identity.pid == owner.child.id()).unwrap();
+                let selected = scope.tasks.iter().find(|task| task.identity.pid == last_tid).unwrap();
+                let held = File::open(&payload).unwrap();
+                candidates.matches(&held, &leader.scope, ReferenceKind::Fd, deadline).unwrap();
+                let outcome = candidates.matches(&held, &selected.scope, ReferenceKind::Fd, deadline).unwrap();
+                assert_eq!(outcome.require_native_negative().is_err(), positive);
+            }
             let request = protocol::Request { version: 2, nonce: "00000000000000000000000000000000".into(),
                 kind: protocol::Kind::Worktree, paths: vec![candidate.clone()], store: None };
             let mut observation = protocol::Observation { complete: true, process_count: 1,

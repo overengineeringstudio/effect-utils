@@ -3,8 +3,9 @@
 //! Native KCMP_FILES/KCMP_VM classes share physical pins and closing seals,
 //! never task membership or task-specific namespace/reference authority.
 //! Five unpublished pair-repair passes belong to a process resource phase.
-//! Missing-before-pin or pair exhaustion invokes three bounded process-closing
-//! passes; every old pin remains qualified through final closure.
+//! Missing-before-pin or pair exhaustion invokes three lifetime process-closing
+//! passes; successful passes also consume this retained-work budget. Every old
+//! pin remains qualified through final closure; a new phase cannot refund it.
 //! map_files directory iteration is not a VMA snapshot. Repeated ranges,
 //! disappeared entries and changed native objects require a fresh pinned
 //! mapping set with a before/after membership and per-object identity seal.
@@ -307,6 +308,7 @@ pub struct ProcessScope {
     resource_epoch: Rc<Cell<u64>>,
     resource_phase_active: Rc<Cell<bool>>,
     closing_passes: Cell<usize>,
+    closing_counts: Cell<ClosingCounts>,
     fd_repair_passes: Cell<usize>,
     mapping_passes: Rc<Cell<usize>>,
     memory_classes: Rc<MemoryClasses>,
@@ -735,8 +737,46 @@ impl std::fmt::Display for DescriptorInstability {
     }
 }
 impl std::error::Error for DescriptorInstability {}
+
+/// Constant-space accounting on the retained process, never a fresh PID lookup.
+/// Counts are lifetime observations, not disjoint passes: a failed task seal
+/// can also fail multiple class seals in that pass. At most three passes and
+/// the retained task/class limits bound all increments. No count grants a
+/// capture or changes a negative-proof requirement.
+#[derive(Clone, Copy, Debug, Default)]
+struct ClosingCounts {
+    succeeded: usize,
+    incomplete: usize,
+    task_seal: usize,
+    class_seal: usize,
+}
+
+#[derive(Debug)]
+struct ClosingExhaustion {
+    instability: DescriptorInstability,
+    epoch: u64,
+    used_at_entry: usize,
+    attempted: usize,
+    counts: ClosingCounts,
+    pair_used_at_entry: usize,
+    missing_at_entry: bool,
+    last_failure: Option<io::Error>,
+}
+impl std::fmt::Display for ClosingExhaustion {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "{} (epoch={}, used-at-entry={}, attempted={}, succeeded={}, missing-capture={}, task-seal={}, class-seal={}, pair-used-at-entry={}, missing-at-entry={}",
+            self.instability, self.epoch, self.used_at_entry, self.attempted,
+            self.counts.succeeded, self.counts.incomplete, self.counts.task_seal,
+            self.counts.class_seal, self.pair_used_at_entry, self.missing_at_entry)?;
+        if let Some(error) = &self.last_failure { write!(out, ", last-failure={error}")?; }
+        out.write_str(")")
+    }
+}
+impl std::error::Error for ClosingExhaustion {}
 pub fn descriptor_instability(error: &io::Error) -> Option<&DescriptorInstability> {
-    error.get_ref()?.downcast_ref()
+    let cause = error.get_ref()?;
+    cause.downcast_ref().or_else(|| cause.downcast_ref::<ClosingExhaustion>()
+        .map(|failure| &failure.instability))
 }
 
 
@@ -1156,6 +1196,7 @@ impl ProcessScope {
             file_classes: Vec::new(), task_file_class: Vec::new(),
             resource_epoch: Rc::new(Cell::new(0)), resource_phase_active: Rc::new(Cell::new(false)),
             closing_passes: Cell::new(0), fd_repair_passes: Cell::new(0), membership_passes: 0,
+            closing_counts: Cell::new(ClosingCounts::default()),
             mapping_passes: Rc::new(Cell::new(0)), memory_classes: MemoryClasses::new(),
             task_memory_class: RefCell::new(Vec::new()), preferred_memory_class: RefCell::new(None) };
         captured.close_discovery_membership(deadline)?;
@@ -1419,6 +1460,13 @@ impl ProcessScope {
     }
 
     pub fn descriptor_class_count(&self) -> usize { self.file_classes.len() }
+    #[cfg(test)]
+    pub(crate) fn closing_pass_counts(&self) -> [usize; 5] {
+        let counts = self.closing_counts.get();
+        [self.closing_passes.get(), counts.succeeded, counts.incomplete,
+            counts.task_seal, counts.class_seal]
+    }
+
 
     /// An authenticated thread pidfd may prove non-leader departure while
     /// siblings live. Leader-only exit remains unproven until group termination.
@@ -1679,6 +1727,10 @@ impl ProcessScope {
                 }
             }
         }
+        let used_at_entry = self.closing_passes.get();
+        let pair_used_at_entry = self.fd_repair_passes.get();
+        let missing_at_entry = references.table.missing.get();
+        let mut last_failure = None;
         while self.closing_passes.get() < PROCESS_CLOSING_PASSES {
             self.closing_passes.set(self.closing_passes.get() + 1);
             self.recheck(deadline)?;
@@ -1705,7 +1757,13 @@ impl ProcessScope {
             // opaque capability can be forgotten by a subsequent negative.
             let start = references.closing_witness.borrow().len();
             references.closing_witness.borrow_mut().extend(pass);
-            if incomplete { continue; }
+            if incomplete {
+                let mut counts = self.closing_counts.get();
+                counts.incomplete += 1;
+                self.closing_counts.set(counts);
+                last_failure = None;
+                continue;
+            }
             let mut sealed = true;
             {
                 let witness = references.closing_witness.borrow();
@@ -1717,6 +1775,10 @@ impl ProcessScope {
                         Err(error) if snapshot.table.missing.get() || descriptor_instability(&error).is_some()
                             || matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
                             sealed = false;
+                            let mut counts = self.closing_counts.get();
+                            counts.task_seal += 1;
+                            self.closing_counts.set(counts);
+                            last_failure = Some(error);
                             break;
                         }
                         Err(error) => return Err(error),
@@ -1737,6 +1799,10 @@ impl ProcessScope {
                         Ok(()) => (),
                         Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
                             sealed = false;
+                            let mut counts = self.closing_counts.get();
+                            counts.class_seal += 1;
+                            self.closing_counts.set(counts);
+                            last_failure = Some(error);
                         }
                         Err(error) => return Err(error),
                     }
@@ -1759,9 +1825,21 @@ impl ProcessScope {
                 }
                 class.collected_epoch.set(self.resource_epoch.get());
             }
+            let mut counts = self.closing_counts.get();
+            counts.succeeded += 1;
+            self.closing_counts.set(counts);
             return Ok(());
         }
-        Err(io::Error::other(DescriptorInstability::ProcessClosing))
+        Err(io::Error::other(ClosingExhaustion {
+            instability: DescriptorInstability::ProcessClosing,
+            epoch: self.resource_epoch.get(),
+            used_at_entry,
+            attempted: self.closing_passes.get() - used_at_entry,
+            counts: self.closing_counts.get(),
+            last_failure,
+            pair_used_at_entry,
+            missing_at_entry,
+        }))
     }
 }
 
@@ -2195,6 +2273,28 @@ mod descriptor_failure_tests {
             let error = super::descriptor_proof_error(std::io::Error::from_raw_os_error(errno));
             assert_eq!(error.raw_os_error(), Some(errno));
         }
+    }
+
+    #[test]
+    fn closing_diagnostics_preserve_typed_fail_closed_classification() {
+        let error = std::io::Error::other(super::ClosingExhaustion {
+            instability: super::DescriptorInstability::ProcessClosing,
+            epoch: 7,
+            used_at_entry: 2,
+            attempted: 1,
+            pair_used_at_entry: 5,
+            missing_at_entry: false,
+            counts: super::ClosingCounts {
+                succeeded: 1, incomplete: 1, task_seal: 1, class_seal: 1,
+            },
+            last_failure: Some(std::io::Error::new(std::io::ErrorKind::Interrupted,
+                "descriptor slot changed")),
+        });
+        assert!(matches!(super::descriptor_instability(&error),
+            Some(super::DescriptorInstability::ProcessClosing)));
+        assert!(!super::process_lifecycle_error(&error));
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(error.to_string(), "process closing pass budget exhausted (epoch=7, used-at-entry=2, attempted=1, succeeded=1, missing-capture=1, task-seal=1, class-seal=1, pair-used-at-entry=5, missing-at-entry=false, last-failure=descriptor slot changed)");
     }
 }
 

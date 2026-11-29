@@ -510,6 +510,44 @@ processes remain unvisited. The guard emits only after response handling finishe
 with `terminal=true`. Setup failure has unknown discovery/unvisited counts, not
 an empty proven host; capped failure records set `truncated=true`. These logs
 contain no argv/environment/file contents and are diagnostic, never authority.
+Each retained process failure also emits `error_hex` (at most 512 original
+error bytes) and `error_truncated`. The first failure's static classification
+and detailed text remain paired; later status merges cannot replace it. These
+diagnostics share the existing 64-process record cap and do not affect UNKNOWN.
+Closing captures retain their lifetime limit of three: successful retained
+passes count, and changing resource phases does not reset the budget.
+Exhaustion remains typed `process-closing-budget` UNKNOWN and now reports the
+phase epoch, lifetime `used-at-entry`, current `attempted`, cumulative
+`succeeded`, `missing-capture`, `task-seal`, `class-seal`, and last native seal
+error through the bounded failure detail above. Native controls
+`actual_incomplete_closing_pass_then_stable_followup_retains_budget`,
+`actual_successful_closing_passes_remain_lifetime_bounded_across_phases`, and
+`actual_closing_slot_seal_churn_is_bounded_and_diagnosed` cover these boundaries.
+The exact observed ARM closing-exhaustion cause remains unknown until the next
+authenticated census exposes these fields; no cap increase or reset is implied.
+The closing selection scan emits `census-late-arrivals` with `count`, `logged`,
+`truncated` and `complete`, and bounded `census-late-arrival` detail records, all
+with the validated nonce and compiled producer. It counts every uncaptured
+generation enumerated within the original deadline and task bound rather than
+stopping at the first. Detail uses the existing 64-record production log bound;
+counts continue beyond it. `complete=false` means the count is only a lower bound.
+Detail contains bounded hex `comm`, start time and pinned proc dev/inode/mount
+identity only after native generation/exit seals; any read, exit or seal failure
+leaves identity/comm unknown. Neither comm nor these metrics admit, discharge or
+infer ancestry for a process: any arrival retains the exact global
+`new live process not captured` veto and UNKNOWN/HOLD.
+
+The candidate collection-view slot is an optimization owned by its selected
+task, not a cross-task proof. An interrupted/departed predecessor retires only
+slot eligibility: its registered graph and ledger contribution stay retained.
+A different selected task captures its own native fs/mount view before matching
+or mount coverage; explicit retained coverage still rejects task mismatch.
+Native controls `departed_collection_owner_cannot_poison_next_selected_task`,
+`interrupted_capture_retains_inventory_before_full_capture_and_late_task_closure`
+and `actual_shared_descriptor_batches_keep_mount_views_and_positive_veto` cover
+departure, interruption and real split-mount positive vetoes.
+`actual_multiple_late_arrivals_seal_comm_and_keep_global_veto` covers multiple
+native arrivals; the focused metrics control also covers the production log cap.
 A fatal SIGALRM uses the default kernel disposition and does not unwind Rust
 guards, so it cannot promise a Drop-emitted terminal summary. The fixed hard alarm
 is armed before the cooperative deadline is constructed; cooperative checks also

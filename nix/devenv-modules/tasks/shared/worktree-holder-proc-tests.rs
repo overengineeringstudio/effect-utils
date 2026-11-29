@@ -786,6 +786,7 @@ enum MissingFdCase {
     Closed, CurrentDuplicate, RetainedDuplicate, CandidateReuse, OpaqueReuse, Unstable,
     SharedClass, LinearSharedClass, PrivateClass, ClassMutation, StablePairFallback,
     NewTasks, DiscoveryBirth, ExitDuringDiscovery, ExitProcess, ExitLeader,
+    StableLaterPass, LifetimeBudget, SealUnstable,
 }
 
 fn missing_fd_case(case: MissingFdCase) {
@@ -1007,11 +1008,14 @@ fn missing_fd_case(case: MissingFdCase) {
     let hook_authenticated = Rc::clone(&authenticated);
     let hook_worker = Rc::clone(&worker);
     let hook_races = Rc::clone(&races);
+    let armed = Rc::new(std::cell::Cell::new(true));
+    let hook_armed = Rc::clone(&armed);
     scopes::descriptor_capture_hook(Some(Box::new(move |stage| {
         match stage {
             scopes::DescriptorCaptureStage::BeforeSeal(tid) if task_ids.contains(&tid) => {
                 hook_work.borrow_mut()[1] += 1;
-                if tid == pid && matches!(case, MissingFdCase::StablePairFallback) && hook_races.get() < 6 {
+                if tid == pid && (matches!(case, MissingFdCase::SealUnstable)
+                    || matches!(case, MissingFdCase::StablePairFallback) && hook_races.get() < 6) {
                     hook_worker.borrow_mut().command("replace");
                     hook_races.set(hook_races.get() + 1);
                 }
@@ -1029,9 +1033,13 @@ fn missing_fd_case(case: MissingFdCase) {
             scopes::DescriptorCaptureStage::BeforePin(tid, fd)
                 if tid == pid && fd == slot
                     && !matches!(case, MissingFdCase::SharedClass | MissingFdCase::LinearSharedClass
-                        | MissingFdCase::PrivateClass | MissingFdCase::ClassMutation | MissingFdCase::StablePairFallback)
-                    && (hook_races.get() == 0 || matches!(case, MissingFdCase::Unstable)) => {
+                        | MissingFdCase::PrivateClass | MissingFdCase::ClassMutation
+                        | MissingFdCase::StablePairFallback | MissingFdCase::SealUnstable)
+                    && (hook_races.get() == 0 || matches!(case, MissingFdCase::Unstable)
+                        || matches!(case, MissingFdCase::StableLaterPass) && hook_races.get() < 2
+                        || matches!(case, MissingFdCase::LifetimeBudget) && hook_armed.get()) => {
                 hook_worker.borrow_mut().command("close");
+                hook_armed.set(false);
                 hook_races.set(hook_races.get() + 1);
             }
             scopes::DescriptorCaptureStage::Missing(tid, fd) if tid == pid && fd == slot => {
@@ -1045,6 +1053,8 @@ fn missing_fd_case(case: MissingFdCase) {
                 hook_captures.set(hook_captures.get() + 1);
                 match case {
                     MissingFdCase::Unstable => hook_worker.borrow_mut().command("open-outside"),
+                    MissingFdCase::StableLaterPass if hook_captures.get() <= 2 =>
+                        hook_worker.borrow_mut().command("open-outside"),
                     MissingFdCase::RetainedDuplicate => hook_worker.borrow_mut().command("drop-duplicate"),
                     _ => (),
                 }
@@ -1057,17 +1067,57 @@ fn missing_fd_case(case: MissingFdCase) {
     })));
     let hook = Hook;
     let covered = RefCell::new(std::collections::BTreeSet::new());
+    let historical_veto = std::cell::Cell::new(None);
     // Real native inode membership for this one-file test candidate. Production
     // additionally proves path/backing provenance in each supplied task scope.
     let mut negative = |task: &scopes::TaskScope, held: &scopes::Held,
         _: scopes::ResourceKind, _: bool| {
         covered.borrow_mut().insert(task.identity.pid);
         scopes::qualify_object(held)?;
-        if held.identity == candidate {
+        if held.identity == candidate || historical_veto.get() == Some(held.identity) {
             return Err(std::io::Error::other("candidate pin veto"));
         }
         Ok(())
     };
+    if matches!(case, MissingFdCase::LifetimeBudget) {
+        let mut retained = Vec::new();
+        for used in 1..=3 {
+            if used != 1 { worker.borrow_mut().command("open-outside"); }
+            armed.set(true);
+            let references = process.collect_resources(index, deadline, Some(&mut negative)).unwrap().unwrap();
+            retained.push(references);
+            assert_eq!(process.closing_pass_counts(), [used, used, 0, 0, 0],
+                "each successful closing pass retains pins and consumes lifetime capacity");
+            for references in &retained {
+                references.qualify_retained(deadline).unwrap();
+                process.recheck_resources(index, references, deadline, Some(&mut negative)).unwrap();
+            }
+            assert_eq!(process.closing_pass_counts(), [used, used, 0, 0, 0],
+                "stable later phases must not require another closing capture");
+        }
+        let pins = retained.iter().map(scopes::References::descriptor_pin_count).sum::<usize>();
+        let captures_before = captures.get();
+        worker.borrow_mut().command("open-outside");
+        armed.set(true);
+        let error = process.collect_resources(index, deadline, Some(&mut negative)).err()
+            .expect("a fourth uncertainty cannot refund retained lifetime work");
+        assert!(matches!(scopes::descriptor_instability(&error),
+            Some(scopes::DescriptorInstability::ProcessClosing)));
+        assert!(error.to_string().contains("used-at-entry=3, attempted=0, succeeded=3"));
+        assert_eq!(captures.get(), captures_before + 1, "no fourth full-process capture");
+        assert_eq!(process.closing_pass_counts(), [3, 3, 0, 0, 0]);
+        assert_eq!(retained.iter().map(scopes::References::descriptor_pin_count).sum::<usize>(), pins);
+        for references in &retained {
+            references.qualify_retained(deadline).unwrap();
+            process.recheck_resources(index, references, deadline, Some(&mut negative)).unwrap();
+        }
+        historical_veto.set(Some(retained[0].root.as_ref().unwrap().identity));
+        let error = process.recheck_resources(index, &retained[0], deadline, Some(&mut negative))
+            .expect_err("a retained closing witness positive still vetoes after capacity exhaustion");
+        assert_eq!(error.to_string(), "candidate pin veto");
+        drop(hook);
+        return;
+    }
     if matches!(case, MissingFdCase::SharedClass | MissingFdCase::LinearSharedClass
         | MissingFdCase::PrivateClass | MissingFdCase::ClassMutation) {
         let phase = process.resource_phase(deadline).unwrap();
@@ -1136,13 +1186,20 @@ fn missing_fd_case(case: MissingFdCase) {
     drop(hook);
     assert!(races.get() > 0, "must exercise a real before-pin or before-seal FD race");
     match case {
-        MissingFdCase::Closed => {
+        MissingFdCase::Closed | MissingFdCase::StableLaterPass => {
             let references = result.unwrap().unwrap();
             assert!(!references.descriptors.iter().any(|(fd, _)| *fd == slot));
             assert!(process.tasks.iter().all(|task| covered.borrow().contains(&task.identity.pid)),
                 "closing proof must cover every task, not a selected representative");
             process.recheck_resources(index, &references, deadline, Some(&mut negative)).unwrap();
             process.recheck(deadline).unwrap();
+            if matches!(case, MissingFdCase::StableLaterPass) {
+                assert_eq!(races.get(), 2, "initial and first closing capture really lose the FD");
+                assert_eq!(process.closing_pass_counts(), [2, 1, 1, 0, 0],
+                    "one incomplete pass followed by an actual stable closing pass");
+                assert_eq!(captures.get(), 3, "stable follow-up reuses retained physical pins");
+                references.qualify_retained(deadline).unwrap();
+            }
         }
         MissingFdCase::CurrentDuplicate | MissingFdCase::RetainedDuplicate | MissingFdCase::CandidateReuse => {
             let error = result.err().expect("candidate must HOLD");
@@ -1154,8 +1211,22 @@ fn missing_fd_case(case: MissingFdCase) {
         }
         MissingFdCase::Unstable => {
             let error = result.err().expect("persistent uncertainty must HOLD");
-            assert_eq!(error.to_string(), "process closing pass budget exhausted");
+            assert!(matches!(scopes::descriptor_instability(&error),
+                Some(scopes::DescriptorInstability::ProcessClosing)));
+            assert!(error.to_string().starts_with("process closing pass budget exhausted ("));
+            assert!(error.to_string().contains("used-at-entry=0, attempted=3, succeeded=0, missing-capture=3, task-seal=0, class-seal=0"));
+            assert_eq!(process.closing_pass_counts(), [3, 0, 3, 0, 0]);
             assert_eq!(races.get(), 4, "initial capture plus three full-process follow-up passes");
+        }
+        MissingFdCase::SealUnstable => {
+            let error = result.err().expect("native slot replacement during every seal must HOLD");
+            assert!(matches!(scopes::descriptor_instability(&error),
+                Some(scopes::DescriptorInstability::ProcessClosing)));
+            assert_eq!(process.closing_pass_counts(), [3, 0, 0, 3, 3],
+                "distinguish task stable-pair exhaustion and final class-seal failures from missing pins");
+            assert!(error.to_string().contains("used-at-entry=0, attempted=3, succeeded=0, missing-capture=0, task-seal=3, class-seal=3"));
+            assert!(error.to_string().contains("last-failure="));
+            assert!(races.get() > 3, "each pass must exhaust real native slot-seal repairs");
         }
         MissingFdCase::StablePairFallback => {
             let references = result.unwrap().unwrap();
@@ -1165,7 +1236,8 @@ fn missing_fd_case(case: MissingFdCase) {
         }
         MissingFdCase::SharedClass | MissingFdCase::LinearSharedClass | MissingFdCase::PrivateClass
             | MissingFdCase::ClassMutation | MissingFdCase::NewTasks | MissingFdCase::DiscoveryBirth
-            | MissingFdCase::ExitDuringDiscovery | MissingFdCase::ExitProcess | MissingFdCase::ExitLeader => unreachable!(),
+            | MissingFdCase::ExitDuringDiscovery | MissingFdCase::ExitProcess | MissingFdCase::ExitLeader
+            | MissingFdCase::LifetimeBudget => unreachable!(),
     }
 }
 
@@ -1193,6 +1265,24 @@ fn actual_vanished_slot_reuse_to_candidate_or_opaque_holds() {
 #[ignore = "requires isolated Linux root with task-resource visibility"]
 fn actual_vanished_before_pin_process_instability_is_bounded() {
     missing_fd_case(MissingFdCase::Unstable);
+}
+
+#[test]
+#[ignore = "requires isolated Linux root with task-resource visibility"]
+fn actual_incomplete_closing_pass_then_stable_followup_retains_budget() {
+    missing_fd_case(MissingFdCase::StableLaterPass);
+}
+
+#[test]
+#[ignore = "requires isolated Linux root with task-resource visibility"]
+fn actual_successful_closing_passes_remain_lifetime_bounded_across_phases() {
+    missing_fd_case(MissingFdCase::LifetimeBudget);
+}
+
+#[test]
+#[ignore = "requires isolated Linux root with task-resource visibility"]
+fn actual_closing_slot_seal_churn_is_bounded_and_diagnosed() {
+    missing_fd_case(MissingFdCase::SealUnstable);
 }
 
 #[test]

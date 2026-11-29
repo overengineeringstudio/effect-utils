@@ -465,12 +465,11 @@ impl CandidateSet {
 
     pub fn capture_mounts(&self, task_scope: &File, deadline: Instant) -> io::Result<MountCoverage> {
         bound(deadline)?;
-        let cached = self.native_view.borrow_mut().take();
-        let view = match cached {
-            Some(view) if view.view.is_task(task_scope)? => { view.recheck(deadline)?; view }
-            Some(_) => return Err(io::Error::other("candidate scope cache task changed")),
-            None => self.pin_task_view(task_scope, deadline)?,
-        };
+        let view = self.collection_view(task_scope, deadline)?;
+        // Transfer only this task's slot; every prior graph remains in the
+        // ledger/retained_views even when its collection returned early.
+        self.native_view.borrow_mut().take();
+        view.recheck(deadline)?;
         let mut coverage = MountCoverage { view, locations: Vec::new(), references: Vec::new() };
         let captured = (|| {
         for mount in coverage.view.view.mounts() {
@@ -498,6 +497,16 @@ impl CandidateSet {
         Ok(coverage)
     }
 
+    fn collection_view(&self, task_scope: &File, deadline: Instant) -> io::Result<Rc<CandidateView>> {
+        let mut cached = self.native_view.borrow_mut();
+        if cached.as_ref().map(|view| view.view.is_task(task_scope)).transpose()? != Some(true) {
+            // A different task must capture its own selected fs/mount view.
+            // Replacement retires cache eligibility, never retained evidence.
+            *cached = Some(self.pin_task_view(task_scope, deadline)?);
+        }
+        Ok(Rc::clone(cached.as_ref().ok_or_else(|| io::Error::other("missing native view"))?))
+    }
+
     fn pin_task_view(&self, task_scope: &File, deadline: Instant) -> io::Result<Rc<CandidateView>> {
         let view = Rc::new(CandidateView::capture(task_scope, &self.scopes, &self.namespace_cache, deadline)?);
         self.scope_ledger.borrow_mut().register(&view)?;
@@ -518,16 +527,8 @@ impl CandidateSet {
             PreparedMatch::Complete(outcome) => return Ok(outcome),
             PreparedMatch::Native(native) => native,
         };
-        let mut cached = self.native_view.borrow_mut();
-        if let Some(view) = cached.as_ref() {
-            if !view.view.is_task(task_scope)? {
-                return Err(io::Error::other("candidate scope cache task changed"));
-            }
-        } else {
-            *cached = Some(self.pin_task_view(task_scope, deadline)?);
-        }
-        let view = cached.as_ref().ok_or_else(|| io::Error::other("missing native view"))?;
-        self.match_in_view(file, kind, native, view, deadline)
+        let view = self.collection_view(task_scope, deadline)?;
+        self.match_in_view(file, kind, native, &view, deadline)
     }
 
     pub fn recheck_matches(&self, file: &File, task_scope: &File, kind: ReferenceKind,
@@ -561,11 +562,7 @@ impl CandidateSet {
         } else if closing {
             return Err(io::Error::other("missing mapping proof coverage"));
         } else {
-            let mut current = self.native_view.borrow_mut();
-            if current.is_none() { *current = Some(self.pin_task_view(&task.scope, deadline)?); }
-            let view = current.as_ref().unwrap();
-            if !view.view.is_task(&task.scope)? { return Err(io::Error::other("mapping proof task view changed")); }
-            Rc::clone(view)
+            self.collection_view(&task.scope, deadline)?
         };
         if !view.view.is_task(&task.scope)? { return Err(io::Error::other("mapping proof coverage task changed")); }
         view.recheck(deadline)?;
@@ -626,9 +623,7 @@ impl CandidateSet {
         } else if closing {
             return Err(io::Error::other("missing descriptor proof coverage"));
         } else {
-            let mut current = self.native_view.borrow_mut();
-            if current.is_none() { *current = Some(self.pin_task_view(&task.scope, deadline)?); }
-            Rc::clone(current.as_ref().unwrap())
+            self.collection_view(&task.scope, deadline)?
         };
         if !view.view.is_task(&task.scope)? {
             return Err(io::Error::other("descriptor proof coverage task changed"));
@@ -2176,7 +2171,9 @@ read -r _ || :
             };
             let error = process.recheck_resources(index, &unstable, deadline(), Some(&mut proof)).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::Other);
-            assert_eq!(error.to_string(), "process closing pass budget exhausted");
+            assert!(matches!(worktree_holder_proc::scopes::descriptor_instability(&error),
+                Some(worktree_holder_proc::scopes::DescriptorInstability::ProcessClosing)));
+            assert!(error.to_string().starts_with("process closing pass budget exhausted (epoch="));
         }
         assert!(changes >= 4, "the original five-pass repair must run before process fallback");
         assert!(changes <= 4 + 3 * (process.descriptor_class_count() + 4),
@@ -2347,6 +2344,41 @@ read -r _ || :
     }
 
     #[test]
+    #[ignore = "requires isolated Linux root with native filesystem and process visibility"]
+    fn departed_collection_owner_cannot_poison_next_selected_task() {
+        use std::process::{Child, Command, Stdio};
+        struct Owned(Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let fixture = Fixture::new();
+        let set = fixture_set(std::slice::from_ref(&fixture.0));
+        let mut worker = Owned(Command::new("sleep").arg("60")
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+        let witness = worktree_holder_proc::scopes::ProcessWitness::capture(worker.0.id(), deadline())
+            .unwrap().unwrap();
+        let prior = objects::pin_magic(format!("/proc/{}", worker.0.id())).unwrap();
+        let old = set.collection_view(&prior, deadline()).unwrap();
+        worker.0.kill().unwrap();
+        worker.0.wait().unwrap();
+        assert!(witness.terminated().unwrap());
+        assert!(old.recheck(deadline()).is_err(), "the old task really departed");
+        let selected = objects::pin_magic("/proc/self").unwrap();
+        let coverage = set.capture_mounts(&selected, deadline()).unwrap();
+        assert!(coverage.view.view.is_task(&selected).unwrap());
+        assert!(!Rc::ptr_eq(&old, &coverage.view));
+        assert_eq!(set.retained_views.borrow().len(), 2);
+        old.recheck_retained(deadline()).unwrap();
+        let MatchOutcome::Native(positive) = set.matches_with_coverage(&set.get(0).root, &selected,
+            ReferenceKind::Cwd, Some(&coverage), deadline()).unwrap() else { panic!("lost native positive") };
+        assert_eq!(positive.len(), 1);
+        assert!(set.matches_with_coverage(&set.get(0).root, &prior, ReferenceKind::Cwd,
+            Some(&coverage), deadline()).is_err(), "explicit coverage cannot cross task identity");
+        set.freeze_scope_devices(deadline()).unwrap();
+        coverage.recheck(&set, deadline()).unwrap();
+    }
+
+    #[test]
     #[ignore = "requires isolated Linux root with native filesystem and process resource visibility"]
     fn interrupted_capture_retains_inventory_before_full_capture_and_late_task_closure() {
         use worktree_holder_proc::scopes::{ProcessScope, ProcessWitness};
@@ -2394,13 +2426,12 @@ read -r _ || :
             ReferenceKind::Cwd, deadline()).unwrap() else { panic!("lost actual candidate") };
         assert_eq!(positive.len(), 1);
         assert!(set.freeze_scope_devices(deadline()).is_err(), "collection cache still owns a view");
-        // A real different task fails after taking the registered cache. Previously
-        // this dropped its view without retaining the ledger contribution forever.
-        assert_eq!(set.capture_mounts(&task.scope, deadline()).err().unwrap().to_string(),
-            "candidate scope cache task changed");
-        assert_eq!(set.retained_views.borrow().len(), 1);
-
+        // A different selected task captures its own proof in one attempt,
+        // without borrowing the interrupted predecessor's view.
         let mounted = set.capture_mounts(&task.scope, deadline()).unwrap();
+        assert_eq!(set.retained_views.borrow().len(), 2);
+        assert!(mounted.view.view.is_task(&task.scope).unwrap());
+        assert!(!mounted.view.view.is_task(&own_task).unwrap());
         let resources = process.collect_resources(index, deadline(), None).unwrap().unwrap();
         for held in resources.root.iter().chain(resources.cwd.iter()).chain(resources.exe.iter())
             .chain(resources.descriptors.iter().map(|(_, held)| held))
