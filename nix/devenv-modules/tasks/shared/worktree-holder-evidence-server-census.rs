@@ -1707,7 +1707,10 @@ mod tests {
             Ok(Some(!held))
         });
         if churn {
-            assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            let error = outcome.unwrap_err();
+            let expired = deadline_check(deadline).expect_err("the original budget must be exhausted");
+            assert_eq!(error.kind(), expired.kind());
+            assert_eq!(error.to_string(), expired.to_string());
             assert!(rounds > 0 && !owners.is_empty());
             assert!(started.elapsed() < std::time::Duration::from_secs(5),
                 "the original deadline must not restart on each arrival");
