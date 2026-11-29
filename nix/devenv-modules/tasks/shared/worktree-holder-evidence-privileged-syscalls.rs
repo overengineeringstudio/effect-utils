@@ -107,9 +107,9 @@ pub fn inherited_evidence_socket() -> io::Result<File> {
     Ok(socket)
 }
 /// A blocking local socket connect or proc operation must not outlive the
-/// consumer's thirty-second bound. Install the default fatal SIGALRM disposition
+/// mode's fixed bound. Install the default fatal SIGALRM disposition
 /// explicitly, rather than inheriting an ignored signal from the caller.
-pub fn bound_helper_lifetime() -> io::Result<()> {
+pub fn bound_helper_lifetime(seconds: u32) -> io::Result<()> {
     // SAFETY: SIGALRM=14 and SIG_DFL=0 are the supported Linux signal ABI;
     // signal returns SIG_ERR on failure. No Rust signal handler is installed.
     if unsafe { signal(14, 0) } == usize::MAX {
@@ -117,7 +117,7 @@ pub fn bound_helper_lifetime() -> io::Result<()> {
     }
     // SAFETY: alarm accepts a scalar duration and schedules the default fatal
     // signal. Descriptor ownership is released by kernel process teardown.
-    unsafe { alarm(25); }
+    unsafe { alarm(seconds); }
     Ok(())
 }
 

@@ -14,14 +14,14 @@ import {
 const withTestCtx = Vitest.makeWithTestCtx({ makeLayer: () => NodeServices.layer })
 const context = {
   nonce: '0123456789abcdef0123456789abcdef',
-  producerId: '/nix/store/00000000000000000000000000000000-holder-evidence-codec-fixture',
+  producerId: '/nix/store/00000000000000000000000000000000-holder-evidence-codec-fixture-v2',
   policyId: 'a'.repeat(64),
   paths: ['/srv/worktrees/fixture'],
 }
 const fixtures = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const text = yield* fs.readFileString(
-    new URL('./fixtures/worktree-holder-evidence-v1.jsonl', import.meta.url).pathname,
+    new URL('./fixtures/worktree-holder-evidence-v2.jsonl', import.meta.url).pathname,
   )
   return text.trimEnd().split('\n')
 })
@@ -52,22 +52,36 @@ describe('unbound worktree holder wire schema', () => {
         '{secret',
         ' '.repeat(16 * 1024 * 1024 + 1),
         clear + clear,
-        clear.replace('"version":1', '"version":2'),
+        clear.replace('"version":2', '"version":1'),
+        clear.replace('"version":2', '"version":3'),
         clear.replace('"kind":"worktree"', '"kind":"store"'),
         clear.replace('"allUids":true', '"allUids":false'),
         clear.replace('"allTasks":true', '"allTasks":false'),
         clear.replace('"processCount":1', '"processCount":3'),
         clear.replace('"startedBootNs":"1000000000"', '"startedBootNs":"3000000000"'),
-        clear.replace('"finishedBootNs":"2000000000"', '"finishedBootNs":"27000000000"'),
-        clear.replace('"expiresBootNs":"31000000000"', '"expiresBootNs":"32000000000"'),
+        clear.replace('"finishedBootNs":"2000000000"', '"finishedBootNs":"91000000001"'),
+        clear.replace('"expiresBootNs":"121000000000"', '"expiresBootNs":"122000000000"'),
         clear.replace('"ino":"9"', '"ino":"0"'),
         clear.replace('"complete":true', '"complete":false'),
         clear.replace('"referencesComplete":true', '"referencesComplete":false'),
         clear.replace('"status":"no-current-reference"', '"status":"in-use"'),
-        clear.replace('"version":1', '"secret":"private-capability","version":1'),
+        clear.replace('"version":2', '"secret":"private-capability","version":2'),
       ]) {
         yield* Effect.flip(decode(stdout))
       }
+    }).pipe(withTestCtx(test)),
+  )
+
+  it.effect('accepts the exact 90-second capture boundary, not one nanosecond more', (test) =>
+    Effect.gen(function* () {
+      const clear = (yield* fixtures)[0]!
+      const boundary = clear.replace(
+        '"finishedBootNs":"2000000000"',
+        '"finishedBootNs":"91000000000"',
+      )
+      yield* decode(boundary)
+      yield* decodeWorktreeHolderEvidence({ ...context, stdout: boundary })
+      yield* Effect.flip(decode(boundary.replace('"91000000000"', '"91000000001"')))
     }).pipe(withTestCtx(test)),
   )
 
@@ -158,19 +172,20 @@ describe('trusted worktree holder codec', () => {
         '{secret',
         ' '.repeat(16 * 1024 * 1024 + 1),
         clear + clear,
-        clear.replace('"version":1', '"version":2'),
+        clear.replace('"version":2', '"version":1'),
+        clear.replace('"version":2', '"version":3'),
         clear.replace('"kind":"worktree"', '"kind":"store"'),
         clear.replace('"allUids":true', '"allUids":false'),
         clear.replace('"allTasks":true', '"allTasks":false'),
         clear.replace('"processCount":1', '"processCount":3'),
         clear.replace('"startedBootNs":"1000000000"', '"startedBootNs":"3000000000"'),
-        clear.replace('"finishedBootNs":"2000000000"', '"finishedBootNs":"27000000000"'),
-        clear.replace('"expiresBootNs":"31000000000"', '"expiresBootNs":"32000000000"'),
+        clear.replace('"finishedBootNs":"2000000000"', '"finishedBootNs":"91000000001"'),
+        clear.replace('"expiresBootNs":"121000000000"', '"expiresBootNs":"122000000000"'),
         clear.replace('"ino":"9"', '"ino":"0"'),
         clear.replace('"complete":true', '"complete":false'),
         clear.replace('"referencesComplete":true', '"referencesComplete":false'),
         clear.replace('"status":"no-current-reference"', '"status":"in-use"'),
-        clear.replace('"version":1', '"secret":"private-capability","version":1'),
+        clear.replace('"version":2', '"secret":"private-capability","version":2'),
       ]) {
         const error = yield* Effect.flip(decodeWorktreeHolderEvidence({ ...context, stdout }))
         expect(error.message).toBe('Worktree holder evidence unavailable')

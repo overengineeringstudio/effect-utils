@@ -1,12 +1,27 @@
 //! Retained proc scopes and native resources, extracted from the production census.
-//! All errors remain unqualified evidence; callers must never interpret them as absence.
-//! Descriptor churn permits at most five unpublished snapshot passes per seal.
-//! Every observed object survives until native negative proof and final closure.
-use std::cell::RefCell;
+//! Failed proofs remain unqualified evidence; callers never treat errors as absence.
+//! Native KCMP_FILES/KCMP_VM classes share physical pins and closing seals,
+//! never task membership or task-specific namespace/reference authority.
+//! Five unpublished pair-repair passes belong to a process resource phase.
+//! Missing-before-pin or pair exhaustion invokes three bounded process-closing
+//! passes; every old pin remains qualified through final closure.
+//! map_files directory iteration is not a VMA snapshot. Repeated ranges,
+//! disappeared entries and changed native objects require a fresh pinned
+//! mapping set with a before/after membership and per-object identity seal.
+//! At most three mapping recaptures are shared by a retained memory class
+//! (never reset by a resource phase). The originating process's cumulative
+//! repair budget is also retained across cross-TGID aliases. All old/new pins
+//! survive; every repair requires native-negative proof with fresh charges.
+//! Denied optional admission comparisons require independent full captures;
+//! failed established class proofs, positives, UNKNOWN and exhausted churn HOLD.
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::rc::Rc;
+use std::collections::{BTreeSet, HashMap};
+use std::ops::Deref;
 use std::path::Path;
 use std::time::Instant;
 use super::{linux, objects, process};
@@ -16,12 +31,57 @@ use super::process::Process;
 const TASK_LIMIT: usize = 262144;
 const OBJECT_LIMIT: usize = 1048576;
 const FD_SNAPSHOT_PASSES: usize = 5;
+const PROCESS_CLOSING_PASSES: usize = 3;
 
-/// `fresh` is true exactly once per newly retained descriptor pin, so the
-/// caller can charge its transaction-wide resource budget without recounting.
-/// Success must mean an authenticated native negative, never an unknown or
-/// an omitted positive. None requests the original strict snapshot contract.
-pub type DescriptorProof<'a> = dyn FnMut(&Held, bool) -> io::Result<()> + 'a;
+/// Resource semantics and the actual task scope must accompany native proof:
+/// siblings may have private files/fs/mount contexts.
+#[derive(Clone, Copy)]
+pub enum ResourceKind { Root, Cwd, Exe, Fd, Map }
+
+/// `fresh` charges a newly retained pin to the transaction-wide budget.
+/// Mapping pins reserve that same budget before transaction retention, so
+/// their native classification always receives `fresh = false`.
+/// Success means authenticated native negative, never unknown or positive.
+/// None requests the strict snapshot contract, with no closing repair.
+pub type NativeNegativeProof<'a> = dyn NativeProof + 'a;
+
+pub trait NativeProof {
+    fn object(&mut self, task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool)
+        -> io::Result<()>;
+
+    /// Only fixed native objects excluded by the current candidate device graph
+    /// may avoid reopening a live FD slot. The slot's inode identity and both
+    /// membership observations still close; unsupported proof keeps full seals.
+    fn fixed_descriptor_disjoint(&mut self, _held: &Held) -> io::Result<bool> { Ok(false) }
+
+    /// Sharing is opt-in: ordinary callbacks keep per-pin qualification and
+    /// proof. A batch override must bind its verdict to the actual task view.
+    fn descriptors(&mut self, task: &TaskScope, _references: &References,
+        snapshot: &Rc<DescriptorSnapshot>, fresh: bool) -> io::Result<()> {
+        for (_, held) in snapshot.iter() {
+            qualify_object(held)?;
+            self.object(task, held, ResourceKind::Fd, fresh).map_err(descriptor_proof_error)?;
+        }
+        Ok(())
+    }
+
+    /// A physical snapshot is cumulatively reserved before retention and
+    /// physically qualified once before classification. The default still
+    /// requires per-pin native proof; overrides may share that proof vector.
+    fn mappings(&mut self, task: &TaskScope, _references: &References,
+        snapshot: &Rc<MappingSnapshot>) -> io::Result<()> {
+        snapshot.qualify()?;
+        for (_, held) in snapshot.iter() {
+            self.object(task, held, ResourceKind::Map, false).map_err(descriptor_proof_error)?;
+        }
+        Ok(())
+    }
+}
+impl<F> NativeProof for F
+where F: FnMut(&TaskScope, &Held, ResourceKind, bool) -> io::Result<()> {
+    fn object(&mut self, task: &TaskScope, held: &Held, kind: ResourceKind, fresh: bool)
+        -> io::Result<()> { self(task, held, kind, fresh) }
+}
 
 /// Closed kernel spellings, not a prefix or anonymous-filesystem exemption.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,11 +212,107 @@ mod anonymous_object_tests {
     }
 }
 
+/// A pidfd is acquired before any fallible task/resource discovery. Readiness
+/// proves death of that exact process generation, not absence of a numeric PID.
+pub struct ProcessWitness {
+    pub pid: u32,
+    pidfd: OwnedFd,
+    scope: File,
+}
+impl ProcessWitness {
+    pub fn capture(pid: u32, deadline: Instant) -> io::Result<Option<Self>> {
+        deadline_check(deadline)?;
+        let scope = match objects::pin_magic(format!("/proc/{pid}")) {
+            Ok(scope) => Some(scope),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let pidfd = match linux::pin_process(pid) {
+            Ok(pidfd) => pidfd,
+            Err(error) if error.raw_os_error() == Some(3) => {
+                return match objects::pin_magic(format!("/proc/{pid}")) {
+                    Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(other) => Err(other),
+                    Ok(_) => Err(io::Error::other("process appeared during absence proof")),
+                };
+            }
+            Err(error) => return Err(error),
+        };
+        let scope = scope.ok_or_else(|| io::Error::other("process appeared during witness pin"))?;
+        let witness = Self { pid, pidfd, scope };
+        if !witness.covers_current(deadline)? && !witness.terminated()? {
+            return Err(io::Error::other("process generation changed during witness pin"));
+        }
+        Ok(Some(witness))
+    }
+    pub fn terminated(&self) -> io::Result<bool> { linux::pidfd_terminated(&self.pidfd) }
+    pub fn covers_current(&self, deadline: Instant) -> io::Result<bool> {
+        deadline_check(deadline)?;
+        match objects::pin_magic(format!("/proc/{}", self.pid)) {
+            Ok(current) => Ok(objects::identity(&current)? == objects::identity(&self.scope)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+    pub fn discover(&self, deadline: Instant) -> io::Result<ProcessScope> {
+        if self.terminated()? { return Err(io::Error::from(io::ErrorKind::NotFound)); }
+        let captured = match ProcessScope::discover(self.pid, deadline) {
+            Err(error) if process_lifecycle_error(&error) && self.terminated()? => {
+                return Err(io::Error::from(io::ErrorKind::NotFound));
+            }
+            result => result?,
+        };
+        if !self.covers_current(deadline)? || self.terminated()? {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+        Ok(captured)
+    }
+}
+
+#[derive(Debug)]
+pub struct TaskMembershipChanged;
+impl std::fmt::Display for TaskMembershipChanged {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("new live task not captured")
+    }
+}
+impl std::error::Error for TaskMembershipChanged {}
+pub fn task_membership_changed(error: &io::Error) -> bool {
+    error.get_ref().is_some_and(|cause| cause.is::<TaskMembershipChanged>())
+}
+
+#[derive(Debug)]
+struct ProcessGenerationChanged;
+impl std::fmt::Display for ProcessGenerationChanged {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("process generation changed")
+    }
+}
+impl std::error::Error for ProcessGenerationChanged {}
+/// Only native absence/ESRCH or a typed generation boundary may be discharged
+/// by a retained whole-group pidfd. Opaque/unsupported errors remain sticky.
+pub fn process_lifecycle_error(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(3)
+        || error.get_ref().is_some_and(|cause| cause.is::<ProcessGenerationChanged>())
+}
+
 pub struct ProcessScope {
     pub identity: Process,
     pidfd: OwnedFd,
     pub scope: File,
     pub tasks: Vec<TaskScope>,
+    task_indices: HashMap<u32, usize>,
+    file_classes: Vec<FileClass>,
+    task_file_class: Vec<usize>,
+    resource_epoch: Rc<Cell<u64>>,
+    resource_phase_active: Rc<Cell<bool>>,
+    closing_passes: Cell<usize>,
+    fd_repair_passes: Cell<usize>,
+    mapping_passes: Rc<Cell<usize>>,
+    memory_classes: Rc<MemoryClasses>,
+    task_memory_class: RefCell<Vec<Option<MemoryAlias>>>,
+    preferred_memory_class: RefCell<Option<Rc<MemoryClass>>>,
+    membership_passes: usize,
 }
 
 pub struct TaskScope {
@@ -167,6 +323,9 @@ pub struct TaskScope {
     /// Top-level /proc/<tid>; nested task directories do not expose map_files.
     pub mapping_scope: File,
     pub namespaces: Vec<File>,
+    // One authenticated physical task pin, shared with class/context witnesses.
+    // None preserves the distinct pre-PIDFD_THREAD group/task-list fallback.
+    task_pin: Option<Rc<OwnedFd>>,
 }
 
 /// Pins survive until the owner drops the snapshot. No descriptor contents are read.
@@ -174,10 +333,410 @@ pub struct References {
     pub root: Option<Held>,
     pub cwd: Option<Held>,
     pub exe: Option<Held>,
-    pub descriptors: Vec<(u32, Held)>,
-    pub mappings: Vec<(String, Held)>,
-    descriptor_repairs: RefCell<Vec<Vec<(u32, Held)>>>,
+    pub descriptors: Rc<DescriptorSnapshot>,
+    pub mappings: Rc<MappingSnapshot>,
+    memory: MemoryAlias,
+    table: Rc<DescriptorTable>,
+    /// Full-process follow-up pins remain alive with the selected snapshot.
+    closing_witness: RefCell<Vec<(usize, References)>>,
     no_mm: bool,
+}
+
+/// A retained native enrollment for sharing mapping *classification*, not
+/// logical references. MM equality alone never grants another task's fs view.
+pub struct MappingContext {
+    memory: MemoryAlias,
+    mappings: Rc<MappingSnapshot>,
+    generation: usize,
+    task: TaskScope,
+    resources: [Option<Held>; 3],
+}
+impl MappingContext {
+    fn present(&self, deadline: Instant) -> io::Result<bool> {
+        if !self.memory.class.members.borrow()[self.memory.member].present(deadline)? {
+            return Ok(false);
+        }
+        self.memory.recheck(deadline)?;
+        self.task.recheck(deadline)?;
+        recheck_mapping_context_resources(&self.task, &self.resources, deadline)?;
+        Ok(true)
+    }
+
+    pub fn covers(&self, task: &TaskScope, references: &References, deadline: Instant)
+        -> io::Result<bool> {
+        if !Rc::ptr_eq(&self.memory.class, &references.memory.class)
+            || !Rc::ptr_eq(&self.mappings, &references.mappings)
+            || self.generation != references.mapping_generation()
+            || self.task.uids != task.uids || !self.present(deadline)?
+        { return Ok(false); }
+        task.recheck(deadline)?;
+        references.memory.recheck(deadline)?;
+        let selected = [&references.root, &references.cwd, &references.exe];
+        for (retained, selected) in self.resources.iter().zip(selected) {
+            match (retained, selected) {
+                (Some(a), Some(b)) if a.identity == b.identity && a.mount == b.mount
+                    && a.directory == b.directory => (),
+                (None, None) => (),
+                _ => return Ok(false),
+            }
+        }
+        if self.task.namespaces.len() != task.namespaces.len() { return Ok(false); }
+        for (a, b) in self.task.namespaces.iter().zip(&task.namespaces) {
+            if objects::identity(a)? != objects::identity(b)? { return Ok(false); }
+        }
+        let same = match linux::same_filesystem_context(self.task.identity.pid, task.identity.pid) {
+            Ok(same) => same,
+            // Unavailable optimization never substitutes a shared negative.
+            Err(error) if matches!(error.raw_os_error(), Some(1 | 13 | 38 | 95)) => false,
+            Err(error) => return Err(error),
+        };
+        if !same { return Ok(false); }
+        references.recheck_mapping_context(task, deadline)?;
+        if !self.present(deadline)? {
+            return Err(io::Error::other("mapping proof context departed during native comparison"));
+        }
+        Ok(true)
+    }
+}
+
+fn recheck_mapping_context_resources(task: &TaskScope, resources: &[Option<Held>; 3],
+    deadline: Instant) -> io::Result<()> {
+    for (name, retained) in ["root", "cwd", "exe"].into_iter().zip(resources) {
+        match retained {
+            Some(held) => held.recheck(format!("{}/{name}", scope_path(&task.scope)), deadline)?,
+            None => match Held::pin(format!("{}/{name}", scope_path(&task.scope)), deadline) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+                Ok(_) => return Err(io::Error::other("mapping context gained task resource")),
+            },
+        }
+    }
+    Ok(())
+}
+
+/// A physical set of O_PATH pins. Rc copies ownership, never kernel FDs.
+pub struct DescriptorSnapshot {
+    pins: Vec<(u32, Held)>,
+    charged: Cell<bool>,
+    qualified: Cell<bool>,
+}
+impl Deref for DescriptorSnapshot {
+    type Target = Vec<(u32, Held)>;
+    fn deref(&self) -> &Self::Target { &self.pins }
+}
+impl DescriptorSnapshot {
+    fn new(pins: Vec<(u32, Held)>) -> Rc<Self> {
+        Rc::new(Self { pins, charged: Cell::new(false), qualified: Cell::new(false) })
+    }
+    fn claim_charge(&self) -> bool { !self.charged.replace(true) }
+    /// Kernel object type/filesystem are immutable for these retained pins.
+    /// Candidate membership and every task/slot seal remain phase-specific.
+    pub fn qualify(&self, deadline: Instant) -> io::Result<()> {
+        if self.qualified.get() { return Ok(()); }
+        for (_, held) in self.iter() {
+            deadline_check(deadline)?;
+            qualify_object(held)?;
+        }
+        self.qualified.set(true);
+        Ok(())
+    }
+    fn prove(self: &Rc<Self>, task: &TaskScope, references: &References,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>, fresh: bool) -> io::Result<()> {
+        let proof = repair.as_mut().ok_or_else(|| io::Error::other("missing native descriptor proof"))?;
+        let charge = fresh && self.claim_charge();
+        proof.descriptors(task, references, self, charge).map_err(descriptor_proof_error)
+    }
+}
+struct DescriptorTable {
+    initial: Rc<DescriptorSnapshot>,
+    repairs: RefCell<Vec<Rc<DescriptorSnapshot>>>,
+    missing: Cell<bool>,
+    sealed_epoch: Cell<u64>,
+}
+struct FileClass {
+    representative: usize,
+    members: Vec<usize>,
+    table: RefCell<Option<Rc<DescriptorTable>>>,
+    collected_epoch: Cell<u64>,
+}
+
+/// Bounded by the census task budget and owned by one census transaction.
+/// No numeric PID or memory-class seal escapes its retained native witnesses.
+pub struct MemoryClasses {
+    classes: RefCell<Vec<Rc<MemoryClass>>>,
+    epoch: Cell<u64>,
+    members: Cell<usize>,
+    comparison_available: Cell<bool>,
+    budget: Rc<MappingBudget>,
+}
+impl MemoryClasses {
+    pub fn new() -> Rc<Self> {
+        Self::with_budget(Rc::new(Cell::new(0)), OBJECT_LIMIT)
+    }
+
+    /// Share the census's cumulative physical-pin authority, including pins
+    /// retained by failed captures and by post-emission alias closure.
+    pub fn with_budget(count: Rc<Cell<usize>>, limit: usize) -> Rc<Self> {
+        Rc::new(Self { classes: RefCell::new(Vec::new()), epoch: Cell::new(0),
+            members: Cell::new(0), comparison_available: Cell::new(true),
+            budget: Rc::new(MappingBudget { count, limit }) })
+    }
+
+    /// Close every retained member once at a complete transaction boundary.
+    /// ProcessScope closes only its own aliases; callers sharing this registry
+    /// must also perform this seal after all process/resource closures.
+    /// There is no epoch exemption: every call repeats the native proofs.
+    pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
+        deadline_check(deadline)?;
+        for class in self.classes.borrow().iter() { class.recheck(deadline)?; }
+        deadline_check(deadline)
+    }
+}
+
+struct MappingBudget {
+    count: Rc<Cell<usize>>,
+    limit: usize,
+}
+impl MappingBudget {
+    fn reserve(&self, pins: usize) -> io::Result<()> {
+        let total = self.count.get().checked_add(pins)
+            .ok_or_else(|| io::Error::other("object count overflow"))?;
+        if total > self.limit { return Err(io::Error::other("object census capacity")); }
+        self.count.set(total);
+        Ok(())
+    }
+}
+
+pub struct MappingSnapshot {
+    pins: Vec<(String, Held)>,
+    qualified: Cell<bool>,
+    deadline: Instant,
+}
+impl Deref for MappingSnapshot {
+    type Target = Vec<(String, Held)>;
+    fn deref(&self) -> &Self::Target { &self.pins }
+}
+impl MappingSnapshot {
+    fn new(pins: Vec<(String, Held)>, budget: &MappingBudget, deadline: Instant) -> io::Result<Rc<Self>> {
+        // Reservation precedes transaction ownership, not successful caller
+        // classification. Failure drops these local, uncommitted pins.
+        budget.reserve(pins.len())?;
+        Ok(Rc::new(Self { pins, qualified: Cell::new(false), deadline }))
+    }
+
+    /// The immutable native pins are checked once, including changed-object
+    /// witnesses. Failed/UNKNOWN pins remain retained and cumulatively charged.
+    pub fn qualify(&self) -> io::Result<()> {
+        if self.qualified.get() { return Ok(()); }
+        for (_, held) in &self.pins {
+            deadline_check(self.deadline)?;
+            #[cfg(test)]
+            MAPPING_QUALIFICATION_WORK.with(|work| work.set(work.get() + 1));
+            let qualified: io::Result<()> = (|| {
+                if !held.file.metadata()?.is_file() || linux::filesystem_type(&held.file)? == 0x09041934 {
+                    return Err(io::Error::other("unqualified mapped kernel object"));
+                }
+                Ok(())
+            })();
+            qualified.map_err(descriptor_proof_error)?;
+        }
+        self.qualified.set(true);
+        Ok(())
+    }
+}
+struct MemoryClass {
+    members: RefCell<Vec<MemoryMember>>,
+    representative: Cell<Option<usize>>,
+    initial: RefCell<Option<Rc<MappingSnapshot>>>,
+    repairs: RefCell<Vec<Rc<MappingSnapshot>>>,
+    incomplete: Cell<bool>,
+    passes: Rc<Cell<usize>>,
+    budget: Rc<MappingBudget>,
+    sealed_epoch: Cell<u64>,
+}
+/// Independent pins let a cross-TGID class outlive its original representative.
+/// Handoff requires native departure, never a stale numeric-PID comparison.
+struct MemoryMember {
+    identity: Process,
+    tgid: u32,
+    scope: File,
+    mapping_scope: File,
+    leader: Process,
+    pidfd: OwnedFd,
+    task_pin: Option<Rc<OwnedFd>>,
+    group: File,
+    resource_epoch: Rc<Cell<u64>>,
+    resource_phase_active: Rc<Cell<bool>>,
+    generation_epoch: Cell<u64>,
+}
+impl MemoryMember {
+    // Parentage is ownership metadata, not an mm-generation identity. A live
+    // native-pinned task can be reparented without changing pid/start or mm.
+    // TaskScope/runtime policy still use their stronger ownership identity.
+    fn same_generation(&self, current: &Process) -> bool {
+        current.pid == self.identity.pid && current.start == self.identity.start
+    }
+    fn departed(&self, deadline: Instant) -> io::Result<bool> {
+        deadline_check(deadline)?;
+        if let Some(pin) = &self.task_pin {
+            if linux::pidfd_terminated(&**pin)? { return Ok(true); }
+        }
+        proven_task_departure(&self.leader, &self.pidfd, &self.group, self.identity.pid, deadline)
+    }
+    fn present(&self, deadline: Instant) -> io::Result<bool> {
+        deadline_check(deadline)?;
+        #[cfg(test)]
+        MEMORY_CLASS_WORK.with(|work| { let (members, comparisons) = work.get();
+            work.set((members + 1, comparisons)); });
+        if let Some(pin) = &self.task_pin {
+            if linux::pidfd_terminated(&**pin)? { return Ok(false); }
+        }
+        if linux::pidfd_terminated(&self.pidfd)? { return Ok(false); }
+        // The retained thread pidfd binds this exact start-time generation.
+        // Cache only proc-generation/dir seals within its owner's active pass;
+        // credentials, namespaces, class comparisons and both pidfd polls stay
+        // fresh. Older kernels without PIDFD_THREAD never use this shortcut.
+        if self.task_pin.is_some() && self.resource_phase_active.get()
+            && self.generation_epoch.get() == self.resource_epoch.get()
+        { return Ok(true); }
+        let checked: io::Result<()> = (|| {
+            #[cfg(test)]
+            MEMORY_MEMBER_GENERATION_WORK.with(|work| work.set(work.get() + 1));
+            if !self.same_generation(&process::process(self.identity.pid)?) {
+                return Err(io::Error::other("memory member generation changed"));
+            }
+            let current = objects::pin_magic(format!("/proc/{}/task/{}", self.tgid, self.identity.pid))?;
+            let mapping = objects::pin_magic(format!("/proc/{}", self.identity.pid))?;
+            if objects::identity(&current)? != objects::identity(&self.scope)?
+                || objects::identity(&mapping)? != objects::identity(&self.mapping_scope)?
+                || !self.same_generation(&process::process(self.identity.pid)?)
+            { return Err(io::Error::other("memory member proc generation changed")); }
+            Ok(())
+        })();
+        match checked {
+            Ok(()) => {
+                if self.task_pin.is_some() && self.resource_phase_active.get() {
+                    self.generation_epoch.set(self.resource_epoch.get());
+                }
+                Ok(true)
+            },
+            Err(error) if process_lifecycle_error(&error)
+                && self.departed(deadline)? => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+/// The append-only member index authenticates one logical alias in O(1).
+#[derive(Clone)]
+struct MemoryAlias {
+    class: Rc<MemoryClass>,
+    member: usize,
+}
+impl Deref for MemoryAlias {
+    type Target = MemoryClass;
+    fn deref(&self) -> &Self::Target { &self.class }
+}
+impl MemoryAlias {
+    fn recheck(&self, deadline: Instant) -> io::Result<()> {
+        self.class.recheck_alias(self.member, deadline)
+    }
+}
+impl MemoryClass {
+    fn live_representative(&self, members: &[MemoryMember], deadline: Instant)
+        -> io::Result<Option<usize>> {
+        let Some(index) = self.representative.get() else { return Ok(None); };
+        if members[index].present(deadline)? { return Ok(Some(index)); }
+        // Only a native-proven departure permits handoff. Each scan happens
+        // after the cached representative departs, never on ordinary aliases.
+        for (next, member) in members.iter().enumerate().skip(index + 1) {
+            if member.present(deadline)? {
+                self.representative.set(Some(next));
+                return Ok(Some(next));
+            }
+        }
+        self.representative.set(None);
+        Ok(None)
+    }
+
+    fn recheck_alias(&self, index: usize, deadline: Instant) -> io::Result<()> {
+        let members = self.members.borrow();
+        let member = &members[index];
+        for _ in 0..PROCESS_CLOSING_PASSES {
+            if !member.present(deadline)? { return Ok(()); }
+            let representative = self.live_representative(&members, deadline)?
+                .ok_or_else(|| io::Error::other("live memory alias lacks representative"))?;
+            if representative == index { return Ok(()); }
+            let first = &members[representative];
+            match compare_memory(first.identity.pid, member.identity.pid) {
+                Ok(false) => return Err(io::Error::other("memory class membership changed")),
+                Err(error) if error.raw_os_error() == Some(3) => {
+                    if member.departed(deadline)? { return Ok(()); }
+                    if first.departed(deadline)? { continue; }
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+                Ok(true) => (),
+            }
+            if !member.present(deadline)? { return Ok(()); }
+            if !first.present(deadline)? { continue; }
+            return Ok(());
+        }
+        Err(io::Error::other("memory representative departure budget exhausted"))
+    }
+
+    /// Full member closure belongs only to complete class/phase boundaries.
+    fn recheck(&self, deadline: Instant) -> io::Result<()> {
+        for member in self.members.borrow().iter() { member.generation_epoch.set(0); }
+        let count = self.members.borrow().len();
+        for index in 0..count { self.recheck_alias(index, deadline)?; }
+        Ok(())
+    }
+}
+
+fn compare_memory(first: u32, second: u32) -> io::Result<bool> {
+    #[cfg(test)]
+    MEMORY_CLASS_WORK.with(|work| { let (members, comparisons) = work.get();
+        work.set((members, comparisons + 1)); });
+    #[cfg(test)]
+    descriptor_capture_step(DescriptorCaptureStage::MemoryComparison(first, second));
+    linux::same_memory_space(first, second)
+}
+#[cfg(test)]
+thread_local! {
+    static MEMORY_CLASS_WORK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static MEMORY_MEMBER_GENERATION_WORK: Cell<usize> = const { Cell::new(0) };
+    static MAPPING_QUALIFICATION_WORK: Cell<usize> = const { Cell::new(0) };
+}
+/// Actual retained-member validations and native KCMP_VM calls, not timing.
+#[cfg(test)]
+pub(crate) fn memory_class_work(reset: bool) -> (usize, usize) {
+    MEMORY_CLASS_WORK.with(|work| if reset { work.replace((0, 0)) } else { work.get() })
+}
+
+#[cfg(test)]
+pub(crate) fn mapping_qualification_work(reset: bool) -> usize {
+    MAPPING_QUALIFICATION_WORK.with(|work| if reset { work.replace(0) } else { work.get() })
+}
+/// One collection/closure phase. Outside a batch the public per-task APIs
+/// create their own phase, so a later direct recheck never reuses an old seal.
+pub struct ResourcePhase<'a>(&'a ProcessScope);
+impl Drop for ResourcePhase<'_> {
+    fn drop(&mut self) { self.0.resource_phase_active.set(false); }
+}
+#[derive(Debug)]
+pub enum DescriptorInstability { StablePair, ProcessClosing, ClassMembership }
+impl std::fmt::Display for DescriptorInstability {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::StablePair => "descriptor stable-pair budget exhausted",
+            Self::ProcessClosing => "process closing pass budget exhausted",
+            Self::ClassMembership => "descriptor class membership changed",
+        })
+    }
+}
+impl std::error::Error for DescriptorInstability {}
+pub fn descriptor_instability(error: &io::Error) -> Option<&DescriptorInstability> {
+    error.get_ref()?.downcast_ref()
 }
 
 
@@ -265,7 +824,7 @@ pub fn numbers(path: impl AsRef<Path>, deadline: Instant) -> io::Result<Vec<u32>
     Ok(values)
 }
 
-pub fn mapping_names(scope: &File, deadline: Instant) -> io::Result<Vec<String>> {
+fn mapping_observations(scope: &File, deadline: Instant) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(format!("{}/map_files", scope_path(scope)))? {
         deadline_check(deadline)?;
@@ -285,11 +844,73 @@ pub fn mapping_names(scope: &File, deadline: Instant) -> io::Result<Vec<String>>
         names.push(name);
     }
     names.sort_unstable();
+    // proc map_files readdir resumes by VMA position, not by stable name.
+    // A split/unmap/reuse between getdents calls may repeat an address range.
+    // Preserve observations; only a later native closing seal may repair them.
+    Ok(names)
+}
+
+pub fn mapping_names(scope: &File, deadline: Instant) -> io::Result<Vec<String>> {
+    let names = mapping_observations(scope, deadline)?;
     if names.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err(io::Error::other("duplicate mapping range"));
     }
     Ok(names)
 }
+
+fn capture_mappings(task: &TaskScope, deadline: Instant)
+    -> io::Result<(Vec<(String, Held)>, bool)> {
+    let names = mapping_observations(&task.mapping_scope, deadline)?;
+    let mut incomplete = names.windows(2).any(|pair| pair[0] == pair[1]);
+    let mut pins = Vec::with_capacity(names.len());
+    let base = scope_path(&task.mapping_scope);
+    for name in names {
+        let held = match Held::pin(format!("{base}/map_files/{name}"), deadline) {
+            Ok(held) => held,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                incomplete = true;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        #[cfg(test)]
+        let identity = held.identity;
+        pins.push((name, held));
+        #[cfg(test)]
+        descriptor_capture_step(DescriptorCaptureStage::MapPinned(task.identity.pid, identity));
+    }
+    Ok((pins, incomplete))
+}
+
+fn check_mappings(pins: &[(String, Held)], task: &TaskScope, deadline: Instant,
+    changed: &mut Vec<(String, Held)>) -> io::Result<()> {
+    let names = mapping_observations(&task.mapping_scope, deadline)?;
+    if names.windows(2).any(|pair| pair[0] == pair[1])
+        || !names.iter().map(String::as_str).eq(pins.iter().map(|(name, _)| name.as_str()))
+    {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "task mapping membership changed"));
+    }
+    let base = scope_path(&task.mapping_scope);
+    for (name, held) in pins {
+        let actual = Held::pin(format!("{base}/map_files/{name}"), deadline)?;
+        if actual.identity != held.identity || actual.mount != held.mount
+            || actual.directory != held.directory {
+            // A closing read can itself pin a new holder. Retain and prove
+            // that object before recapture, even if it vanishes immediately.
+            changed.push((name.clone(), actual));
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "process mapping object changed"));
+        }
+        if objects::identity(&held.file)? != held.identity
+            || objects::mount_id(&held.file)? != held.mount {
+            return Err(io::Error::other("retained mapping identity changed"));
+        }
+    }
+    if mapping_observations(&task.mapping_scope, deadline)? != names {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "task mappings changed during closing seal"));
+    }
+    task.recheck(deadline)
+}
+
 
 impl Held {
     pub fn pin(path: impl AsRef<Path>, deadline: Instant) -> io::Result<Self> {
@@ -308,6 +929,14 @@ impl Held {
             || objects::mount_id(&self.file)? != self.mount
         {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "process reference changed"));
+        }
+        Ok(())
+    }
+
+    fn recheck_fixed_descriptor(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let current = fs::metadata(path)?;
+        if (current.dev(), current.ino()) != self.identity || current.is_dir() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "process descriptor identity changed"));
         }
         Ok(())
     }
@@ -338,31 +967,159 @@ pub fn qualify_object(held: &Held) -> io::Result<()> {
     Err(io::Error::other("unqualified held object"))
 }
 
-/// A missing nonleader is non-holding only within the original live generation.
-/// In particular, a missing descriptor of a still-listed task is not departure.
+/// Whole-group pidfd readiness proves every old task departed, including the
+/// leader. Otherwise require absence inside the original retained live group.
 fn proven_task_departure(leader: &Process, pidfd: &OwnedFd, scope: &File,
     tid: u32, deadline: Instant) -> io::Result<bool>
 {
     deadline_check(deadline)?;
+    if linux::pidfd_terminated(pidfd)? { return Ok(true); }
     if tid == leader.pid { return Ok(false); }
-    if linux::pidfd_terminated(pidfd)? || !process::process(leader.pid)?.same_identity(leader) {
-        return Err(io::Error::other("departure proof leader generation changed"));
+    for pass in 0..2 {
+        match process::process(leader.pid) {
+            Ok(current) if current.same_identity(leader) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+                && linux::pidfd_terminated(pidfd)? => return Ok(true),
+            Err(error) => return Err(error),
+            Ok(_) if linux::pidfd_terminated(pidfd)? => return Ok(true),
+            Ok(_) => return Err(io::Error::other(ProcessGenerationChanged)),
+        }
+        if pass == 0 {
+            #[cfg(test)]
+            descriptor_capture_step(DescriptorCaptureStage::TaskMembership(leader.pid));
+            match numbers(format!("{}/task", scope_path(scope)), deadline) {
+                Ok(current) if current.binary_search(&tid).is_ok() => return Ok(false),
+                Ok(_) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound
+                    && linux::pidfd_terminated(pidfd)? => return Ok(true),
+                Err(error) => return Err(error),
+            }
+        }
+        if linux::pidfd_terminated(pidfd)? { return Ok(true); }
     }
-    let absent = numbers(format!("{}/task", scope_path(scope)), deadline)?.binary_search(&tid).is_err();
-    if linux::pidfd_terminated(pidfd)? || !process::process(leader.pid)?.same_identity(leader) {
-        return Err(io::Error::other("departure proof leader did not close"));
-    }
-    Ok(absent)
+    Ok(true)
 }
 
 impl ProcessScope {
+    /// Attach the transaction-owned registry before any resource collection.
+    /// A shared-registry owner must additionally call MemoryClasses::recheck
+    /// at the complete transaction boundary, including post-emission closure.
+    pub fn use_memory_classes(&mut self, classes: Rc<MemoryClasses>) -> io::Result<()> {
+        if self.resource_epoch.get() != 0 || !self.task_memory_class.borrow().is_empty() {
+            return Err(io::Error::other("memory registry changed after collection"));
+        }
+        self.memory_classes = classes;
+        Ok(())
+    }
+
+    fn memory_class(&self, index: usize, deadline: Instant) -> io::Result<MemoryAlias> {
+        if let Some(Some(alias)) = self.task_memory_class.borrow().get(index) {
+            alias.recheck(deadline)?;
+            return Ok(alias.clone());
+        }
+        if self.memory_classes.members.get() >= TASK_LIMIT {
+            return Err(io::Error::other("memory class task capacity"));
+        }
+        let task = &self.tasks[index];
+        task.recheck(deadline)?;
+        let mut shared = None;
+        // A TGID-local hint is only ordering, never sharing authority. The
+        // native comparison remains mandatory, including CLONE_VM outsiders.
+        let preferred = self.preferred_memory_class.borrow().clone();
+        let classes = self.memory_classes.classes.borrow();
+        for class in preferred.iter().chain(classes.iter().filter(|class|
+            preferred.as_ref().is_none_or(|hint| !Rc::ptr_eq(hint, class)))) {
+            if !self.memory_classes.comparison_available.get() { break; }
+            for pass in 0..PROCESS_CLOSING_PASSES {
+                let members = class.members.borrow();
+                let Some(representative) = class.live_representative(&members, deadline)? else { break; };
+                let member = &members[representative];
+                let same = match compare_memory(member.identity.pid, task.identity.pid) {
+                    Ok(same) => same,
+                    // Denied optimization requires independent full capture.
+                    Err(error) if matches!(error.raw_os_error(), Some(1 | 13 | 38 | 95)) => {
+                        self.memory_classes.comparison_available.set(false);
+                        false
+                    }
+                    Err(error) if error.raw_os_error() == Some(3) => {
+                        if self.task_departed(index, deadline)? {
+                            return Err(io::Error::from(io::ErrorKind::NotFound));
+                        }
+                        if member.departed(deadline)? && pass + 1 < PROCESS_CLOSING_PASSES { continue; }
+                        return Err(error);
+                    }
+                    Err(error) => return Err(error),
+                };
+                if !member.present(deadline)? {
+                    if pass + 1 < PROCESS_CLOSING_PASSES { continue; }
+                    return Err(io::Error::other("memory representative departure budget exhausted"));
+                }
+                // Unequal comparisons only reject a sharing optimization. The
+                // opening target seal and final admission seal bracket that
+                // search; re-reading credentials/namespaces for every rejected
+                // class adds quadratic metadata work without new authority.
+                if same {
+                    task.recheck(deadline)?;
+                    shared = Some(Rc::clone(class));
+                }
+                break;
+            }
+            if shared.is_some() { break; }
+        }
+        drop(classes);
+        let member = MemoryMember {
+            identity: process::process(task.identity.pid)?, tgid: task.tgid,
+            scope: task.scope.try_clone()?, mapping_scope: task.mapping_scope.try_clone()?,
+            leader: self.recheck_leader(deadline)?, pidfd: self.pidfd.try_clone()?,
+            task_pin: task.task_pin.clone(),
+            group: self.scope.try_clone()?,
+            resource_epoch: Rc::clone(&self.resource_epoch),
+            resource_phase_active: Rc::clone(&self.resource_phase_active),
+            generation_epoch: Cell::new(0),
+        };
+        task.recheck(deadline)?;
+        let class = match shared {
+            Some(class) => class,
+            None => {
+                let class = Rc::new(MemoryClass { members: RefCell::new(Vec::new()),
+                    representative: Cell::new(Some(0)),
+                    initial: RefCell::new(None), repairs: RefCell::new(Vec::new()),
+                    incomplete: Cell::new(false), passes: Rc::clone(&self.mapping_passes),
+                    budget: Rc::clone(&self.memory_classes.budget),
+                    sealed_epoch: Cell::new(0) });
+                self.memory_classes.classes.borrow_mut().push(Rc::clone(&class));
+                class
+            }
+        };
+        let member_index = class.members.borrow().len();
+        class.members.borrow_mut().push(member);
+        self.memory_classes.members.set(self.memory_classes.members.get() + 1);
+        let alias = MemoryAlias { class: Rc::clone(&class), member: member_index };
+        alias.recheck(deadline)?;
+        *self.preferred_memory_class.borrow_mut() = Some(class);
+        let mut slots = self.task_memory_class.borrow_mut();
+        slots.resize_with(self.tasks.len(), || None);
+        slots[index] = Some(alias.clone());
+        Ok(alias)
+    }
+
+    fn recheck_memory_aliases(&self, deadline: Instant) -> io::Result<()> {
+        // Each retained slot is one logical member, not one distinct class.
+        // Cross-TGID classes must not make every process close all foreign
+        // members again; their complete closure belongs to MemoryClasses.
+        for alias in self.task_memory_class.borrow().iter().flatten() {
+            alias.recheck(deadline)?;
+        }
+        Ok(())
+    }
+
     pub fn discover(pid: u32, deadline: Instant) -> io::Result<Self> {
         deadline_check(deadline)?;
         let identity = process::process(pid)?;
         let pidfd = linux::pin_process(pid)?;
         let scope = objects::pin_magic(format!("/proc/{pid}"))?;
         if !process::process(pid)?.same_identity(&identity) {
-            return Err(io::Error::other("process changed during pin"));
+            return Err(io::Error::other(ProcessGenerationChanged));
         }
         let base = scope_path(&scope);
         let tids = numbers(format!("{base}/task"), deadline)?;
@@ -372,6 +1129,7 @@ impl ProcessScope {
                 let identity = process::process(*tid)?;
                 let task_scope = objects::pin_magic(format!("{base}/task/{tid}"))?;
                 let mapping_scope = objects::pin_magic(format!("/proc/{tid}"))?;
+                let task_pin = pin_task_liveness(pid, &identity, &task_scope, &mapping_scope, deadline)?;
                 let uids = process::uids(*tid)?;
                 let mut namespaces = Vec::with_capacity(4);
                 for name in ["user", "pid", "mnt", "net"] {
@@ -380,7 +1138,7 @@ impl ProcessScope {
                 if !process::process(*tid)?.same_identity(&identity) {
                     return Err(io::Error::other("task changed during pin"));
                 }
-                Ok(TaskScope { tgid: pid, identity, uids, scope: task_scope, mapping_scope, namespaces })
+                Ok(TaskScope { tgid: pid, identity, uids, scope: task_scope, mapping_scope, namespaces, task_pin })
             })();
             match captured {
                 Ok(task) => tasks.push(task),
@@ -390,11 +1148,291 @@ impl ProcessScope {
             }
         }
         if tasks.is_empty() || !tasks.iter().any(|task| task.identity.pid == pid) {
+            if linux::pidfd_terminated(&pidfd)? { return Err(io::Error::from(io::ErrorKind::NotFound)); }
             return Err(io::Error::other("process task discovery did not close"));
         }
-        let captured = Self { identity, pidfd, scope, tasks };
-        captured.recheck(deadline)?;
+        let task_indices = tasks.iter().enumerate().map(|(index, task)| (task.identity.pid, index)).collect();
+        let mut captured = Self { identity, pidfd, scope, tasks, task_indices,
+            file_classes: Vec::new(), task_file_class: Vec::new(),
+            resource_epoch: Rc::new(Cell::new(0)), resource_phase_active: Rc::new(Cell::new(false)),
+            closing_passes: Cell::new(0), fd_repair_passes: Cell::new(0), membership_passes: 0,
+            mapping_passes: Rc::new(Cell::new(0)), memory_classes: MemoryClasses::new(),
+            task_memory_class: RefCell::new(Vec::new()), preferred_memory_class: RefCell::new(None) };
+        captured.close_discovery_membership(deadline)?;
+        captured.file_classes.clear();
+        captured.task_file_class.clear();
+        let mut comparison_available = true;
+        for index in 0..captured.tasks.len() {
+            let mut shared = None;
+            for (class_index, class) in captured.file_classes.iter().enumerate() {
+                if !comparison_available { break; }
+                deadline_check(deadline)?;
+                #[cfg(test)]
+                descriptor_capture_step(DescriptorCaptureStage::FilesComparison(
+                    captured.tasks[class.representative].identity.pid, captured.tasks[index].identity.pid));
+                match linux::same_files(captured.tasks[class.representative].identity.pid,
+                    captured.tasks[index].identity.pid) {
+                    Ok(true) => { shared = Some(class_index); break; }
+                    Ok(false) => (),
+                    // Unavailable kernel proof means independent capture.
+                    Err(error) if matches!(error.raw_os_error(), Some(1 | 13 | 38 | 95)) => {
+                        comparison_available = false; break;
+                    }
+                    Err(error) if error.raw_os_error() == Some(3) => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            let class_index = shared.unwrap_or_else(|| {
+                captured.file_classes.push(FileClass { representative: index,
+                    members: Vec::new(), table: RefCell::new(None), collected_epoch: Cell::new(0) });
+                captured.file_classes.len() - 1
+            });
+            captured.file_classes[class_index].members.push(index);
+            captured.task_file_class.push(class_index);
+        }
+        captured.close_discovery_membership(deadline)?;
         Ok(captured)
+    }
+
+    pub fn task_index(&self, tid: u32) -> io::Result<usize> {
+        self.task_indices.get(&tid).copied().ok_or_else(|| io::Error::other("unknown native proof task"))
+    }
+
+    fn close_discovery_membership(&mut self, deadline: Instant) -> io::Result<()> {
+        for pass in 0..=PROCESS_CLOSING_PASSES {
+            match self.recheck(deadline) {
+                Err(error) if task_membership_changed(&error) && pass < PROCESS_CLOSING_PASSES => {
+                    self.reconcile_tasks(deadline)?;
+                }
+                result => return result,
+            }
+        }
+        unreachable!()
+    }
+
+    /// Append only: every old task index, class, pin and resource obligation
+    /// remains valid. New tasks get independent files classes; TGID is never
+    /// authority for shared fs/mm/files. Reused TIDs remain protective UNKNOWN.
+    pub fn reconcile_tasks(&mut self, deadline: Instant) -> io::Result<usize> {
+        self.recheck_leader(deadline)?;
+        if self.membership_passes >= PROCESS_CLOSING_PASSES {
+            return Err(io::Error::other(TaskMembershipChanged));
+        }
+        self.membership_passes += 1;
+        let before = self.tasks.len();
+        for tid in numbers(format!("{}/task", scope_path(&self.scope)), deadline)? {
+            if self.task_indices.contains_key(&tid) { continue; }
+            if self.tasks.len() >= TASK_LIMIT { return Err(io::Error::other("task census capacity")); }
+            let task = match TaskScope::capture(self.identity.pid, tid, &self.scope, deadline) {
+                Ok(task) => task,
+                Err(error) if error.kind() == io::ErrorKind::NotFound
+                    && self.task_departed_by_id(tid, deadline)? => continue,
+                Err(error) => return Err(error),
+            };
+            let index = self.tasks.len();
+            self.tasks.push(task);
+            self.task_indices.insert(tid, index);
+            self.task_file_class.push(self.file_classes.len());
+            self.file_classes.push(FileClass { representative: index, members: vec![index],
+                table: RefCell::new(None), collected_epoch: Cell::new(0) });
+        }
+        self.recheck_leader(deadline)?;
+        Ok(self.tasks.len() - before)
+    }
+
+    fn live_file_representative(&self, class: &FileClass, deadline: Instant) -> io::Result<Option<usize>> {
+        for index in &class.members {
+            if !self.task_present(*index, deadline)? { continue; }
+            match self.tasks[*index].recheck(deadline) {
+                Ok(()) => return Ok(Some(*index)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound
+                    && self.task_departed(*index, deadline)? => (),
+                Err(error) => return Err(error),
+            }
+        }
+        // Every existing member has native-qualified departure. Retained
+        // tables/witnesses remain owned; there is no live inventory to reopen.
+        Ok(None)
+    }
+
+    fn recheck_file_class(&self, class: &FileClass, deadline: Instant) -> io::Result<()> {
+        if class.members.len() == 1 { return Ok(()); }
+        'handoff: for _ in 0..PROCESS_CLOSING_PASSES {
+            let Some(representative) = self.live_file_representative(class, deadline)?
+                else { return Ok(()); };
+            let first = &self.tasks[representative];
+            for index in &class.members {
+                if *index == representative || !self.task_present(*index, deadline)? { continue; }
+                deadline_check(deadline)?;
+                #[cfg(test)]
+                descriptor_capture_step(DescriptorCaptureStage::FilesComparison(
+                    first.identity.pid, self.tasks[*index].identity.pid));
+                match linux::same_files(first.identity.pid, self.tasks[*index].identity.pid) {
+                    Ok(false) => return Err(io::Error::other(DescriptorInstability::ClassMembership)),
+                    Err(error) if error.raw_os_error() == Some(3) => {
+                        if self.task_departed(*index, deadline)? { continue; }
+                        if self.task_departed(representative, deadline)? { continue 'handoff; }
+                        return Err(error);
+                    }
+                    Err(error) => return Err(error),
+                    Ok(true) => (),
+                }
+                if !self.task_present(*index, deadline)? { continue; }
+                if !self.task_present(representative, deadline)? { continue 'handoff; }
+            }
+            return Ok(());
+        }
+        Err(io::Error::other("descriptor representative departure budget exhausted"))
+    }
+
+    fn recheck_file_classes(&self, deadline: Instant) -> io::Result<()> {
+        for class in &self.file_classes { self.recheck_file_class(class, deadline)?; }
+        Ok(())
+    }
+
+    /// Standalone task checks authenticate only the physical files class.
+    /// A sibling's native namespace/root authority still belongs to its own
+    /// logical task check and the caller's mandatory complete-group seals.
+    fn recheck_task_file_class(&self, index: usize, deadline: Instant) -> io::Result<()> {
+        let class = self.task_file_class.get(index).and_then(|class| self.file_classes.get(*class))
+            .ok_or_else(|| io::Error::other("unknown task descriptor class"))?;
+        for pass in 0..2 {
+            for member in &class.members {
+                if self.task_present(*member, deadline)?
+                    && process::uids(self.tasks[*member].identity.pid)? != self.tasks[*member].uids
+                { return Err(io::Error::other("descriptor class credentials changed")); }
+            }
+            if pass == 0 { self.recheck_file_class(class, deadline)?; }
+        }
+        self.recheck_leader(deadline).map(|_| ())
+    }
+
+    /// Batch admission authenticates the entire retained process.
+    pub fn resource_phase(&self, deadline: Instant) -> io::Result<ResourcePhase<'_>> {
+        if self.resource_phase_active.get() { return Err(io::Error::other("nested process resource phase")); }
+        self.recheck(deadline)?;
+        self.start_resource_phase(deadline)
+    }
+
+    fn start_resource_phase(&self, deadline: Instant) -> io::Result<ResourcePhase<'_>> {
+        deadline_check(deadline)?;
+        if self.resource_phase_active.get() { return Err(io::Error::other("nested process resource phase")); }
+        let epoch = self.memory_classes.epoch.get().checked_add(1)
+            .ok_or_else(|| io::Error::other("resource epoch exhausted"))?;
+        self.memory_classes.epoch.set(epoch);
+        self.resource_epoch.set(epoch);
+        self.fd_repair_passes.set(0);
+        self.resource_phase_active.set(true);
+        Ok(ResourcePhase(self))
+    }
+
+    fn ensure_resource_phase(&self, deadline: Instant) -> io::Result<Option<ResourcePhase<'_>>> {
+        if self.resource_phase_active.get() { Ok(None) } else { self.start_resource_phase(deadline).map(Some) }
+    }
+
+    /// Close each physical class once after every logical task context ran.
+    /// New/failed snapshots still qualify in *every* member's native view.
+    pub fn finish_resource_phase<'a>(&self,
+        resources: impl Iterator<Item = (usize, &'a References)> + Clone, deadline: Instant,
+        mut proof: Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        let _phase = self.ensure_resource_phase(deadline)?;
+        if _phase.is_some() { self.recheck(deadline)?; }
+        else { self.recheck_task_scopes(deadline)?; }
+        let mut seen = BTreeSet::new();
+        for (index, references) in resources.clone() {
+            let class = self.task_file_class[index];
+            if !self.task_present(index, deadline)? || !seen.insert(class) { continue; }
+            references.table.sealed_epoch.set(0);
+            match proof.as_mut() {
+                Some(proof) => self.recheck_resources(index, references, deadline, Some(&mut **proof))?,
+                None => self.recheck_resources(index, references, deadline, None)?,
+            }
+        }
+        for (index, references) in resources.clone() {
+            if !self.task_present(index, deadline)? { continue; }
+            references.prove_repaired_descriptors(&self.tasks[index], &mut proof)?;
+        }
+        self.recheck_task_scopes(deadline)?;
+        for (index, references) in resources.clone() {
+            if !self.task_present(index, deadline)? || !seen.remove(&self.task_file_class[index]) { continue; }
+            match check_descriptors(&references.table.latest(), &self.tasks[index], deadline, &mut proof) {
+                Ok(()) => (),
+                Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
+                    self.close_missing_descriptors(index, references, deadline, &mut proof)
+                        .map_err(descriptor_proof_error)?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        self.finish_mapping_classes(resources, deadline, &mut proof)?;
+        self.recheck(deadline)
+    }
+
+    fn finish_mapping_classes<'a>(&self,
+        resources: impl Iterator<Item = (usize, &'a References)> + Clone, deadline: Instant,
+        proof: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        let mut seen = BTreeSet::new();
+        for (index, references) in resources.clone() {
+            if !self.task_present(index, deadline)?
+                || !seen.insert(Rc::as_ptr(&references.memory.class) as usize) { continue; }
+            references.memory.sealed_epoch.set(0);
+            references.recheck_mappings(&self.tasks[index], deadline, proof, self.resource_epoch.get())
+                .map_err(descriptor_proof_error)?;
+        }
+        // Logical task views remain independent even when their mm is shared.
+        // A final class repair is classified in every live alias's own view.
+        for (index, references) in resources {
+            if !self.task_present(index, deadline)? { continue; }
+            references.prove_mapping_repairs(&self.tasks[index], proof)?;
+            references.memory.recheck(deadline)?;
+        }
+        Ok(())
+    }
+
+
+    /// A standalone selected-task phase is not a complete-process census.
+    /// Reclose its FD pair after root/cwd/exe/maps, without checking unrelated
+    /// sibling namespaces. Real FD instability still invokes the full-process
+    /// closing witness and therefore cannot waive any changed sibling context.
+    fn finish_task_resource_phase(&self, index: usize, references: &References,
+        deadline: Instant, mut proof: Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        let finished = (|| {
+            if !self.task_present(index, deadline)? { return Ok(()); }
+            references.table.sealed_epoch.set(0);
+            if let Err(error) = references.recheck_descriptors(&self.tasks[index], deadline,
+                &mut proof, self.resource_epoch.get(), &self.fd_repair_passes) {
+                if !references.table.missing.get() && descriptor_instability(&error).is_none() {
+                    return Err(error);
+                }
+                self.close_missing_descriptors(index, references, deadline, &mut proof)
+                    .map_err(descriptor_proof_error)?;
+            }
+            self.finish_mapping_classes(std::iter::once((index, references)), deadline, &mut proof)?;
+            self.tasks[index].recheck(deadline)?;
+            self.recheck_task_file_class(index, deadline)
+        })();
+        match finished {
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+                && self.task_departed(index, deadline)? => Ok(()),
+            result => result,
+        }
+    }
+
+    pub fn descriptor_class_count(&self) -> usize { self.file_classes.len() }
+
+    /// An authenticated thread pidfd may prove non-leader departure while
+    /// siblings live. Leader-only exit remains unproven until group termination.
+    pub fn task_present(&self, index: usize, deadline: Instant) -> io::Result<bool> {
+        deadline_check(deadline)?;
+        let task = self.tasks.get(index).ok_or_else(|| io::Error::other("unknown task index"))?;
+        if task.thread_terminated()? { return Ok(false); }
+        match process::process(task.identity.pid) {
+            Ok(current) if current.same_identity(&task.identity) => Ok(true),
+            Ok(_) => Err(io::Error::other("task generation changed")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+                && self.task_departed(index, deadline)? => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// `self` is the retained before set; `other` is its later recapture.
@@ -405,7 +1443,7 @@ impl ProcessScope {
             || objects::identity(&self.scope)? != objects::identity(&other.scope)?
         { return Ok(false); }
         for after in &other.tasks {
-            let Ok(index) = self.tasks.binary_search_by_key(&after.identity.pid, |task| task.identity.pid)
+            let Some(index) = self.task_indices.get(&after.identity.pid).copied()
                 else { return Ok(false); };
             let before = &self.tasks[index];
             if !before.identity.same_identity(&after.identity) || before.uids != after.uids
@@ -419,7 +1457,7 @@ impl ProcessScope {
             }
         }
         for before in &self.tasks {
-            if other.tasks.binary_search_by_key(&before.identity.pid, |task| task.identity.pid).is_err()
+            if !other.task_indices.contains_key(&before.identity.pid)
                 && !self.task_departed_by_id(before.identity.pid, deadline)?
             { return Ok(false); }
         }
@@ -428,6 +1466,10 @@ impl ProcessScope {
     }
 
     fn task_departed_by_id(&self, tid: u32, deadline: Instant) -> io::Result<bool> {
+        deadline_check(deadline)?;
+        if let Some(index) = self.task_indices.get(&tid) {
+            if self.tasks[*index].thread_terminated()? { return Ok(true); }
+        }
         proven_task_departure(&self.identity, &self.pidfd, &self.scope, tid, deadline)
     }
 
@@ -437,12 +1479,14 @@ impl ProcessScope {
     }
 
     fn recheck_membership(&self, deadline: Instant) -> io::Result<()> {
+        #[cfg(test)]
+        descriptor_capture_step(DescriptorCaptureStage::TaskMembership(self.identity.pid));
         let current = numbers(format!("{}/task", scope_path(&self.scope)), deadline)?;
         for tid in current {
-            if self.tasks.binary_search_by_key(&tid, |task| task.identity.pid).is_err()
+            if !self.task_indices.contains_key(&tid)
                 && !self.task_departed_by_id(tid, deadline)?
             {
-                return Err(io::Error::other("new live task not captured"));
+                return Err(io::Error::other(TaskMembershipChanged));
             }
         }
         for task in &self.tasks {
@@ -457,19 +1501,33 @@ impl ProcessScope {
     }
 
     /// Reclose task membership, generations, all UID fields and namespaces.
-    /// A terminated leader is not proof that a live sibling has no resources.
-    pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
+    /// A batch retains every existing group seal, but need not repeat physical
+    /// files-class comparisons between its admission and final class closure.
+    fn recheck_task_scopes(&self, deadline: Instant) -> io::Result<()> {
         deadline_check(deadline)?;
         let pid = self.identity.pid;
         if !process::process(pid)?.same_identity(&self.identity) {
-            return Err(io::Error::other("process identity changed"));
+            return Err(io::Error::other(ProcessGenerationChanged));
         }
         self.recheck_membership(deadline)?;
         self.recheck_membership(deadline)?;
         if !process::process(pid)?.same_identity(&self.identity) {
-            return Err(io::Error::other("process changed during closure"));
+            return Err(io::Error::other(ProcessGenerationChanged));
         }
         Ok(())
+    }
+
+    /// Public complete-process closure always re-proves every files class.
+    pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
+        self.recheck_task_scopes(deadline)?;
+        self.recheck_file_classes(deadline)?;
+        // Complete process closure cannot consume an interior pass memo.
+        // Temporarily suspend it even when the caller still owns its phase.
+        let active = self.resource_phase_active.replace(false);
+        let checked = self.recheck_memory_aliases(deadline);
+        self.resource_phase_active.set(active);
+        checked?;
+        self.recheck_leader(deadline).map(|_| ())
     }
 
     /// Actual pidfd readiness is exposed separately: terminal processes may
@@ -482,7 +1540,7 @@ impl ProcessScope {
         deadline_check(deadline)?;
         let current = process::process(self.identity.pid)?;
         if !current.same_identity(&self.identity) {
-            return Err(io::Error::other("process identity changed"));
+            return Err(io::Error::other(ProcessGenerationChanged));
         }
         Ok(current)
     }
@@ -496,7 +1554,7 @@ impl ProcessScope {
         self.recheck(deadline)?;
         let mut terminal = !self.tasks.is_empty();
         for (index, task) in self.tasks.iter().enumerate() {
-            if self.task_departed(index, deadline)? { continue; }
+            if !self.task_present(index, deadline)? { continue; }
             terminal &= matches!(process::process(task.identity.pid)?.state, b'Z' | b'X');
         }
         Ok(terminal)
@@ -507,22 +1565,47 @@ impl ProcessScope {
     /// Callers must retain every task slot and recheck the complete ProcessScope
     /// before and after the process resource phase, including final closure.
     pub fn collect_resources(&self, index: usize, deadline: Instant,
-        mut repair: Option<&mut DescriptorProof<'_>>) -> io::Result<Option<References>> {
+        mut repair: Option<&mut NativeNegativeProof<'_>>) -> io::Result<Option<References>> {
+        let _phase = self.ensure_resource_phase(deadline)?;
+        if _phase.is_some() { self.recheck_task_file_class(index, deadline)?; }
         let mut attempts = 0;
         loop {
             self.recheck_leader(deadline)?;
-            if self.task_departed(index, deadline)? { return Ok(None); }
+            if !self.task_present(index, deadline)? { return Ok(None); }
             attempts += 1;
             let captured: io::Result<References> = (|| {
                 let all_terminal = self.terminal_group(deadline)?;
                 let task = self.tasks.get(index).ok_or_else(|| io::Error::other("unknown task index"))?;
-                let references = References::collect(task, all_terminal, deadline, &mut repair)?;
-                references.recheck_task(task, all_terminal, deadline, &mut repair)?;
+                let class = &self.file_classes[self.task_file_class[index]];
+                let prior = if class.collected_epoch.get() == self.resource_epoch.get() {
+                    class.table.borrow().clone()
+                } else { None };
+                let memory = self.memory_class(index, deadline)?;
+                let references = References::collect(task, all_terminal, deadline, &mut repair, prior, memory)?;
+                *class.table.borrow_mut() = Some(Rc::clone(&references.table));
+                class.collected_epoch.set(self.resource_epoch.get());
+                if references.table.missing.get() {
+                    self.close_missing_descriptors(index, &references, deadline, &mut repair)
+                        .map_err(descriptor_proof_error)?;
+                }
+                if let Err(error) = references.recheck_task(task, all_terminal, deadline, &mut repair,
+                    self.resource_epoch.get(), &self.fd_repair_passes) {
+                    if !references.table.missing.get() && descriptor_instability(&error).is_none() { return Err(error); }
+                    self.close_missing_descriptors(index, &references, deadline, &mut repair)
+                        .map_err(descriptor_proof_error)?;
+                    references.recheck_task(task, all_terminal, deadline, &mut repair,
+                        self.resource_epoch.get(), &self.fd_repair_passes)?;
+                }
                 self.recheck_leader(deadline)?;
                 Ok(references)
             })();
             match captured {
-                Ok(references) => return Ok(Some(references)),
+                Ok(references) => {
+                    if _phase.is_some() {
+                        self.finish_task_resource_phase(index, &references, deadline, repair)?;
+                    }
+                    return Ok(Some(references));
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound
                     && self.task_departed(index, deadline)? => return Ok(None),
                 Err(error) => {
@@ -539,27 +1622,205 @@ impl ProcessScope {
     }
 
     pub fn recheck_resources(&self, index: usize, references: &References,
-        deadline: Instant, mut repair: Option<&mut DescriptorProof<'_>>) -> io::Result<()> {
+        deadline: Instant, mut repair: Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        let _phase = self.ensure_resource_phase(deadline)?;
+        if _phase.is_some() { self.recheck_task_file_class(index, deadline)?; }
         self.recheck_leader(deadline)?;
-        if self.task_departed(index, deadline)? { return Ok(()); }
+        if !self.task_present(index, deadline)? { return Ok(()); }
         let checked: io::Result<()> = (|| {
             let all_terminal = self.terminal_group(deadline)?;
             let task = self.tasks.get(index).ok_or_else(|| io::Error::other("unknown task index"))?;
-            references.recheck_task(task, all_terminal, deadline, &mut repair)?;
+            if let Err(error) = references.recheck_task(task, all_terminal, deadline, &mut repair,
+                self.resource_epoch.get(), &self.fd_repair_passes) {
+                if !references.table.missing.get() && descriptor_instability(&error).is_none() { return Err(error); }
+                self.close_missing_descriptors(index, references, deadline, &mut repair)
+                    .map_err(descriptor_proof_error)?;
+                references.recheck_task(task, all_terminal, deadline, &mut repair,
+                    self.resource_epoch.get(), &self.fd_repair_passes)?;
+            }
+            references.prove_closing_witness(self, &mut repair)?;
             self.recheck_leader(deadline).map(|_| ())
         })();
+        if checked.is_ok() && _phase.is_some() {
+            self.finish_task_resource_phase(index, references, deadline, repair)?;
+        }
         match checked {
             Err(error) if error.kind() == io::ErrorKind::NotFound
                 && self.task_departed(index, deadline)? => Ok(()),
             result => result,
         }
     }
+
+    /// Missing-before-pin is uncertainty, not absence. Discharge it only with a
+    /// complete native-negative process pass and closing task/resource seals.
+    /// Never infer CLONE_FILES/CLONE_FS sharing from thread-group membership.
+    fn close_missing_descriptors(&self, selected: usize, references: &References,
+        deadline: Instant, repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        if repair.is_none() { return Err(io::Error::other("missing descriptor requires process closing proof")); }
+        references.prove_resources(&self.tasks[selected], repair, false)?;
+        for class in &self.file_classes {
+            if let Some(table) = class.table.borrow().as_ref() {
+                for index in &class.members {
+                    if self.task_present(*index, deadline)? {
+                        // Historical tables have no per-member References here.
+                        // Keep this exceptional witness proof independent: a
+                        // selected task's mapping/fs context cannot qualify a
+                        // different member's batch.
+                        let proof = repair.as_mut().ok_or_else(||
+                            io::Error::other("missing descriptor closing proof"))?;
+                        for snapshot in std::iter::once(&table.initial).chain(table.repairs.borrow().iter()) {
+                            snapshot.qualify(deadline)?;
+                            for (_, held) in snapshot.iter() {
+                                proof.object(&self.tasks[*index], held, ResourceKind::Fd, false)
+                                    .map_err(descriptor_proof_error)?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        while self.closing_passes.get() < PROCESS_CLOSING_PASSES {
+            self.closing_passes.set(self.closing_passes.get() + 1);
+            self.recheck(deadline)?;
+            for class in self.task_memory_class.borrow().iter().flatten() {
+                class.sealed_epoch.set(0);
+            }
+            let all_terminal = self.terminal_group(deadline)?;
+            let mut pass = Vec::new();
+            let mut incomplete = false;
+            let mut tables = vec![None; self.file_classes.len()];
+            let closing_pair_budget = Cell::new(0);
+            for (index, task) in self.tasks.iter().enumerate() {
+                if !self.task_present(index, deadline)? { continue; }
+                let class = self.task_file_class[index];
+                let memory = self.memory_class(index, deadline)?;
+                let snapshot = References::collect(task, all_terminal, deadline, repair,
+                    tables[class].clone(), memory)?;
+                tables[class] = Some(Rc::clone(&snapshot.table));
+                snapshot.prove_resources(task, repair, true)?;
+                incomplete |= snapshot.table.missing.get();
+                pass.push((index, snapshot));
+            }
+            // Retain even incomplete passes. No previously pinned positive or
+            // opaque capability can be forgotten by a subsequent negative.
+            let start = references.closing_witness.borrow().len();
+            references.closing_witness.borrow_mut().extend(pass);
+            if incomplete { continue; }
+            let mut sealed = true;
+            {
+                let witness = references.closing_witness.borrow();
+                for (index, snapshot) in &witness[start..] {
+                    if !self.task_present(*index, deadline)? { continue; }
+                    match snapshot.recheck_task(&self.tasks[*index], all_terminal, deadline, repair,
+                        self.resource_epoch.get(), &closing_pair_budget) {
+                        Ok(()) => (),
+                        Err(error) if snapshot.table.missing.get() || descriptor_instability(&error).is_some()
+                            || matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
+                            sealed = false;
+                            break;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            for (class, table) in self.file_classes.iter().zip(&tables) {
+                if let Some(table) = table {
+                    let checked = (|| {
+                        self.recheck_file_class(class, deadline)?;
+                        let Some(index) = self.live_file_representative(class, deadline)?
+                            else { return Ok(()); };
+                        check_descriptors(&table.latest(), &self.tasks[index], deadline, repair)?;
+                        self.tasks[index].recheck(deadline)?;
+                        self.recheck_file_class(class, deadline)
+                    })();
+                    match checked {
+                        Ok(()) => (),
+                        Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
+                            sealed = false;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            if !sealed { continue; }
+            self.recheck(deadline)?;
+            references.prove_closing_witness(self, repair)?;
+            // Adopt the sealed physical table of every class without copying
+            // FDs. All old snapshots remain pinned and native-negative.
+            for (class, latest) in self.file_classes.iter().zip(tables) {
+                let Some(latest) = latest else { continue; };
+                let mut cached = class.table.borrow_mut();
+                if let Some(original) = cached.as_ref() {
+                    original.repairs.borrow_mut().push(latest.latest());
+                    original.missing.set(false);
+                    original.sealed_epoch.set(self.resource_epoch.get());
+                } else {
+                    *cached = Some(latest);
+                }
+                class.collected_epoch.set(self.resource_epoch.get());
+            }
+            return Ok(());
+        }
+        Err(io::Error::other(DescriptorInstability::ProcessClosing))
+    }
 }
 
 
+// Numeric pidfd_open does not reserve a PID. Authenticate both proc-directory
+// identities and the process generation before and after opening the task pin.
+fn pin_task_liveness(tgid: u32, identity: &Process, scope: &File, mapping: &File,
+    deadline: Instant) -> io::Result<Option<Rc<OwnedFd>>> {
+    let authenticate = || -> io::Result<()> {
+        deadline_check(deadline)?;
+        if !process::process(identity.pid)?.same_identity(identity) {
+            return Err(io::Error::other("task generation changed during liveness pin"));
+        }
+        let current = objects::pin_magic(format!("/proc/{tgid}/task/{}", identity.pid))?;
+        let current_mapping = objects::pin_magic(format!("/proc/{}", identity.pid))?;
+        if objects::identity(&current)? != objects::identity(scope)?
+            || objects::identity(&current_mapping)? != objects::identity(mapping)?
+            || !process::process(identity.pid)?.same_identity(identity)
+        { return Err(io::Error::other("task proc generation changed during liveness pin")); }
+        Ok(())
+    };
+    authenticate()?;
+    let pin = match linux::pin_task(identity.pid) {
+        Ok(pin) => Some(Rc::new(pin)),
+        // No new negative proof on unsupported/denied thread pinning.
+        // The independently retained group pidfd/task-list contract remains.
+        Err(error) if matches!(error.raw_os_error(), Some(1 | 13 | 22 | 38 | 95)) => None,
+        Err(error) => return Err(error),
+    };
+    authenticate()?;
+    Ok(pin)
+}
+
 impl TaskScope {
+    /// Capture and authenticate a real task from its retained group proc scope.
+    pub fn capture(tgid: u32, tid: u32, scope: &File, deadline: Instant) -> io::Result<Self> {
+        deadline_check(deadline)?;
+        let identity = process::process(tid)?;
+        let task_scope = objects::pin_magic(format!("{}/task/{tid}", scope_path(scope)))?;
+        let mapping_scope = objects::pin_magic(format!("/proc/{tid}"))?;
+        let task_pin = pin_task_liveness(tgid, &identity, &task_scope, &mapping_scope, deadline)?;
+        let uids = process::uids(tid)?;
+        let mut namespaces = Vec::with_capacity(4);
+        for name in ["user", "pid", "mnt", "net"] {
+            namespaces.push(objects::pin_magic(format!("{}/ns/{name}", scope_path(&task_scope)))?);
+        }
+        let task = Self { tgid, identity, uids, scope: task_scope, mapping_scope, namespaces, task_pin };
+        task.recheck(deadline)?;
+        Ok(task)
+    }
+    fn thread_terminated(&self) -> io::Result<bool> {
+        match &self.task_pin {
+            Some(pin) => linux::pidfd_terminated(&**pin),
+            None => Ok(false),
+        }
+    }
     pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
         deadline_check(deadline)?;
+        if self.thread_terminated()? { return Err(io::Error::from(io::ErrorKind::NotFound)); }
         if !process::process(self.identity.pid)?.same_identity(&self.identity)
             || process::uids(self.identity.pid)? != self.uids
         { return Err(io::Error::other("task identity or credentials changed")); }
@@ -572,15 +1833,36 @@ impl TaskScope {
         if !process::process(self.identity.pid)?.same_identity(&self.identity)
             || process::uids(self.identity.pid)? != self.uids
         { return Err(io::Error::other("task generation or credentials did not close")); }
+        if self.thread_terminated()? { return Err(io::Error::from(io::ErrorKind::NotFound)); }
+        #[cfg(test)]
+        descriptor_capture_step(DescriptorCaptureStage::TaskValidated(self.identity.pid));
+        Ok(())
+    }
+}
+
+impl DescriptorTable {
+    fn capture(task: &TaskScope, deadline: Instant) -> io::Result<Rc<Self>> {
+        let (pins, missing) = capture_descriptors(task, deadline)?;
+        Ok(Rc::new(Self { initial: DescriptorSnapshot::new(pins), repairs: RefCell::new(Vec::new()),
+            missing: Cell::new(missing), sealed_epoch: Cell::new(0) }))
+    }
+    fn latest(&self) -> Rc<DescriptorSnapshot> {
+        self.repairs.borrow().last().unwrap_or(&self.initial).clone()
+    }
+    fn prove(&self, task: &TaskScope, references: &References,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>, fresh: bool) -> io::Result<()> {
+        for snapshot in std::iter::once(&self.initial).chain(self.repairs.borrow().iter()) {
+            snapshot.prove(task, references, repair, fresh)?;
+        }
         Ok(())
     }
 }
 
 impl References {
     fn collect(task: &TaskScope, all_terminal: bool, deadline: Instant,
-        repair: &mut Option<&mut DescriptorProof<'_>>) -> io::Result<Self> {
+        _repair: &mut Option<&mut NativeNegativeProof<'_>>,
+        prior: Option<Rc<DescriptorTable>>, memory: MemoryAlias) -> io::Result<Self> {
         let base = scope_path(&task.scope);
-        let mapping_base = scope_path(&task.mapping_scope);
         let no_mm = no_mm_role(task, all_terminal, deadline)?;
         let root = pin_optional(format!("{base}/root"), no_mm, deadline)?;
         let cwd = pin_optional(format!("{base}/cwd"), no_mm, deadline)?;
@@ -588,38 +1870,32 @@ impl References {
         if root.as_ref().is_some_and(|held| !held.directory)
             || cwd.as_ref().is_some_and(|held| !held.directory)
         { return Err(io::Error::other("invalid task directory capability")); }
-        let descriptors = capture_descriptors(task, deadline)?;
-        let mut mappings = Vec::new();
-        let mapped: io::Result<()> = (|| {
-            for name in mapping_names(&task.mapping_scope, deadline)? {
-                let held = Held::pin(format!("{mapping_base}/map_files/{name}"), deadline)?;
-                if !held.file.metadata()?.is_file() || linux::filesystem_type(&held.file)? == 0x09041934 {
-                    return Err(io::Error::other("unqualified mapped kernel object"));
-                }
-                mappings.push((name, held));
-            }
-            Ok(())
-        })();
-        if let Err(error) = mapped {
-            if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Interrupted) {
-                prove_descriptor_negatives(descriptors.iter(), repair)?;
-            }
-            return Err(error);
+        let table = match prior { Some(table) => table, None => DescriptorTable::capture(task, deadline)? };
+        let descriptors = Rc::clone(&table.initial);
+        memory.recheck(deadline)?;
+        if memory.initial.borrow().is_none() {
+            let (pins, incomplete) = capture_mappings(task, deadline).map_err(descriptor_proof_error)?;
+            *memory.initial.borrow_mut() = Some(MappingSnapshot::new(pins, &memory.budget, deadline)?);
+            memory.incomplete.set(incomplete);
+            #[cfg(test)]
+            descriptor_capture_step(DescriptorCaptureStage::MappingRetained(task.identity.pid));
+            memory.recheck(deadline)?;
         }
-        if no_mm && (exe.is_some() || !descriptors.is_empty() || !mappings.is_empty()) {
+        let mappings = Rc::clone(memory.initial.borrow().as_ref().unwrap());
+        mappings.qualify()?;
+        if no_mm && (exe.is_some() || !descriptors.is_empty() || table.missing.get() || !mappings.is_empty()) {
             return Err(io::Error::other("resource-empty task gained user resources"));
         }
         for held in root.iter().chain(cwd.iter()).chain(exe.iter()) { qualify_object(held)?; }
-        Ok(Self { root, cwd, exe, descriptors, mappings, no_mm,
-            descriptor_repairs: RefCell::new(Vec::new()) })
+        Ok(Self { root, cwd, exe, descriptors, mappings, no_mm, table, memory,
+            closing_witness: RefCell::new(Vec::new()) })
     }
 
     fn recheck_task(&self, task: &TaskScope, all_terminal: bool, deadline: Instant,
-        repair: &mut Option<&mut DescriptorProof<'_>>) -> io::Result<()> {
+        repair: &mut Option<&mut NativeNegativeProof<'_>>, epoch: u64, budget: &Cell<usize>) -> io::Result<()> {
         let checked: io::Result<()> = (|| {
         task.recheck(deadline)?;
         let base = scope_path(&task.scope);
-        let mapping_base = scope_path(&task.mapping_scope);
         if no_mm_role(task, all_terminal, deadline)? != self.no_mm {
             return Err(io::Error::other("task mm resource role changed"));
         }
@@ -631,94 +1907,273 @@ impl References {
                 },
             }
         }
-        self.recheck_descriptors(task, deadline, repair, true)?;
-        let names = mapping_names(&task.mapping_scope, deadline)?;
-        if !names.iter().map(String::as_str).eq(self.mappings.iter().map(|(name, _)| name.as_str())) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "task mapping membership changed"));
+        self.recheck_descriptors(task, deadline, repair, epoch, budget)?;
+        // Mapping failures cannot escape into whole-task recapture.
+        self.recheck_mappings(task, deadline, repair, epoch).map_err(descriptor_proof_error)?;
+        if no_mm_role(task, all_terminal, deadline)? != self.no_mm {
+            return Err(io::Error::other("task resources changed during recheck"));
         }
-        for (name, held) in &self.mappings { held.recheck(format!("{mapping_base}/map_files/{name}"), deadline)?; }
-        self.recheck_descriptors(task, deadline, repair, false)?;
-        if mapping_names(&task.mapping_scope, deadline)? != names
-            || no_mm_role(task, all_terminal, deadline)? != self.no_mm
-        { return Err(io::Error::new(io::ErrorKind::Interrupted, "task resources changed during recheck")); }
         task.recheck(deadline)
         })();
         if let Err(error) = &checked {
             if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Interrupted) {
-                let history = self.descriptor_repairs.borrow();
-                prove_descriptor_negatives(self.descriptors.iter().chain(history.iter().flatten()), repair)?;
+                if repair.is_some() { self.table.prove(task, self, repair, false)?; }
             }
         }
         checked
     }
 
+    pub fn mapping_generation(&self) -> usize { self.memory.repairs.borrow().len() }
+
+    fn recheck_mapping_context(&self, task: &TaskScope, deadline: Instant) -> io::Result<()> {
+        task.recheck(deadline)?;
+        self.memory.recheck(deadline)?;
+        for (name, held) in [("root", &self.root), ("cwd", &self.cwd), ("exe", &self.exe)] {
+            match held {
+                Some(held) => held.recheck(format!("{}/{name}", scope_path(&task.scope)), deadline)?,
+                None => if pin_optional(format!("{}/{name}", scope_path(&task.scope)), self.no_mm, deadline)?.is_some() {
+                    return Err(io::Error::other("mapping context gained root cwd or executable"));
+                },
+            }
+        }
+        task.recheck(deadline)
+    }
+
+    pub fn mapping_context(&self, task: &TaskScope, deadline: Instant) -> io::Result<MappingContext> {
+        self.recheck_mapping_context(task, deadline)?;
+        // These are additional retained resource-witness FDs, not Rc copies
+        // of mapping pins. Reserve them against the same global authority.
+        self.memory.budget.reserve(self.root.iter().count() + self.cwd.iter().count()
+            + self.exe.iter().count())?;
+        let duplicate = |held: &Option<Held>| -> io::Result<Option<Held>> {
+            held.as_ref().map(|held| Ok(Held { file: held.file.try_clone()?,
+                identity: held.identity, mount: held.mount, directory: held.directory })).transpose()
+        };
+        let context = MappingContext { memory: self.memory.clone(), mappings: Rc::clone(&self.mappings),
+            generation: self.mapping_generation(),
+            task: TaskScope { tgid: task.tgid, identity: process::process(task.identity.pid)?,
+                uids: task.uids, scope: task.scope.try_clone()?, mapping_scope: task.mapping_scope.try_clone()?,
+                task_pin: task.task_pin.clone(),
+                namespaces: task.namespaces.iter().map(File::try_clone).collect::<io::Result<_>>()? },
+            resources: [duplicate(&self.root)?, duplicate(&self.cwd)?, duplicate(&self.exe)?] };
+        self.recheck_mapping_context(task, deadline)?;
+        Ok(context)
+    }
+
+    fn prove_resources(&self, task: &TaskScope,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>, fresh: bool) -> io::Result<()> {
+        let proof = repair.as_mut().ok_or_else(|| io::Error::other("missing native process proof"))?;
+        for (kind, held) in self.root.iter().map(|held| (ResourceKind::Root, held))
+            .chain(self.cwd.iter().map(|held| (ResourceKind::Cwd, held)))
+            .chain(self.exe.iter().map(|held| (ResourceKind::Exe, held))) {
+            qualify_object(held)?;
+            proof.object(task, held, kind, fresh).map_err(descriptor_proof_error)?;
+        }
+        self.prove_mapping_snapshot(&self.mappings, task, repair)?;
+        self.prove_mapping_repairs(task, repair)?;
+        self.table.prove(task, self, repair, fresh)?;
+        Ok(())
+    }
+
+    fn prove_mapping_snapshot(&self, snapshot: &Rc<MappingSnapshot>, task: &TaskScope,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        let proof = repair.as_mut().ok_or_else(|| io::Error::other("missing native mapping proof"))?;
+        snapshot.qualify()?;
+        proof.mappings(task, self, snapshot).map_err(descriptor_proof_error)
+    }
+
+    fn prove_repaired_descriptors(&self, task: &TaskScope,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        if !self.table.repairs.borrow().is_empty() { self.table.prove(task, self, repair, false)?; }
+        Ok(())
+    }
+
+    pub fn uncharged_descriptor_pin_count(&self) -> usize {
+        if self.descriptors.claim_charge() { self.descriptors.len() } else { 0 }
+    }
+
+    fn prove_closing_witness(&self, process: &ProcessScope,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        for (index, snapshot) in self.closing_witness.borrow().iter() {
+            snapshot.prove_resources(&process.tasks[*index], repair, false)?;
+        }
+        Ok(())
+    }
+
+    /// Departure releases live-slot seals, never the retained capability graph.
+    pub fn qualify_retained(&self, deadline: Instant) -> io::Result<()> {
+        for held in self.root.iter().chain(self.cwd.iter()).chain(self.exe.iter()) {
+            deadline_check(deadline)?;
+            qualify_object(held)?;
+        }
+        deadline_check(deadline)?;
+        self.mappings.qualify()?;
+        for snapshot in self.memory.repairs.borrow().iter() {
+            deadline_check(deadline)?;
+            snapshot.qualify()?;
+        }
+        for snapshot in std::iter::once(&self.table.initial).chain(self.table.repairs.borrow().iter()) {
+            for (_, held) in snapshot.iter() {
+                deadline_check(deadline)?;
+                qualify_object(held)?;
+            }
+        }
+        for (_, witness) in self.closing_witness.borrow().iter() { witness.qualify_retained(deadline)?; }
+        Ok(())
+    }
+
     pub fn descriptor_pin_count(&self) -> usize {
-        self.descriptors.len() + self.descriptor_repairs.borrow().iter().map(Vec::len).sum::<usize>()
+        self.unique_descriptor_pin_count(&mut BTreeSet::new())
+    }
+
+    pub fn unique_descriptor_pin_count(&self, seen: &mut BTreeSet<usize>) -> usize {
+        let mut total = 0;
+        for snapshot in std::iter::once(&self.table.initial).chain(self.table.repairs.borrow().iter()) {
+            if seen.insert(Rc::as_ptr(snapshot) as usize) { total += snapshot.len(); }
+        }
+        for (_, witness) in self.closing_witness.borrow().iter() {
+            total += witness.unique_descriptor_pin_count(seen);
+        }
+        total
+    }
+
+    pub fn closing_non_descriptor_pin_count(&self) -> usize {
+        self.memory.repairs.borrow().iter().map(|snapshot| snapshot.len()).sum::<usize>()
+            + self.closing_witness.borrow().iter().map(|(_, snapshot)|
+                snapshot.root.iter().count() + snapshot.cwd.iter().count()
+                    + snapshot.exe.iter().count() + snapshot.mappings.len()
+                    + snapshot.closing_non_descriptor_pin_count()).sum::<usize>()
+    }
+
+
+    /// Count physical mapping pins across all logical aliases and witnesses.
+    pub fn unique_mapping_pin_count(&self, seen: &mut BTreeSet<usize>) -> usize {
+        let mut total = 0;
+        for snapshot in std::iter::once(&self.mappings).chain(self.memory.repairs.borrow().iter()) {
+            if seen.insert(Rc::as_ptr(snapshot) as usize) { total += snapshot.len(); }
+        }
+        for (_, witness) in self.closing_witness.borrow().iter() {
+            total += witness.unique_mapping_pin_count(seen);
+        }
+        total
+    }
+
+    pub fn closing_context_pin_count(&self) -> usize {
+        self.closing_witness.borrow().iter().map(|(_, snapshot)|
+            snapshot.root.iter().count() + snapshot.cwd.iter().count()
+                + snapshot.exe.iter().count() + snapshot.closing_context_pin_count()).sum()
     }
 
     pub fn current_descriptor_count(&self) -> usize {
-        self.descriptor_repairs.borrow().last().map_or(self.descriptors.len(), Vec::len)
+        self.table.latest().len()
+    }
+
+    fn prove_mapping_repairs(&self, task: &TaskScope,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+        for snapshot in self.memory.repairs.borrow().iter() {
+            self.prove_mapping_snapshot(snapshot, task, repair)?;
+        }
+        Ok(())
+    }
+
+    fn recheck_mappings(&self, task: &TaskScope, deadline: Instant,
+        repair: &mut Option<&mut NativeNegativeProof<'_>>, epoch: u64) -> io::Result<()> {
+        self.memory.recheck(deadline)?;
+        if self.memory.sealed_epoch.get() == epoch {
+            return self.prove_mapping_repairs(task, repair);
+        }
+        loop {
+            let mut changed = Vec::new();
+            let checked = {
+                let snapshots = self.memory.repairs.borrow();
+                let latest = snapshots.last().unwrap_or(&self.mappings);
+                if self.memory.incomplete.get() {
+                    Err(io::Error::new(io::ErrorKind::Interrupted, "incomplete mapping capture"))
+                } else { check_mappings(latest, task, deadline, &mut changed) }
+            };
+            if !changed.is_empty() {
+                let snapshot = MappingSnapshot::new(changed, &self.memory.budget, deadline)?;
+                self.memory.repairs.borrow_mut().push(Rc::clone(&snapshot));
+                self.memory.incomplete.set(true);
+                if repair.is_some() { self.prove_mapping_snapshot(&snapshot, task, repair)?; }
+            }
+            match checked {
+                Ok(()) => {
+                    self.memory.recheck(deadline)?;
+                    self.prove_mapping_repairs(task, repair)?;
+                    self.memory.sealed_epoch.set(epoch);
+                    return Ok(());
+                }
+                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Interrupted)
+                    && repair.is_some() => (),
+                Err(error) => return Err(error),
+            }
+            // Every old/replacement pin survives and must be native negative.
+            self.prove_mapping_snapshot(&self.mappings, task, repair)?;
+            self.prove_mapping_repairs(task, repair)?;
+            if self.memory.passes.get() >= PROCESS_CLOSING_PASSES {
+                return Err(io::Error::other("process mapping closing passes exhausted"));
+            }
+            self.memory.passes.set(self.memory.passes.get() + 1);
+            self.memory.recheck(deadline)?;
+            task.recheck(deadline)?;
+            let (pins, incomplete) = capture_mappings(task, deadline)?;
+            let snapshot = MappingSnapshot::new(pins, &self.memory.budget, deadline)?;
+            self.memory.repairs.borrow_mut().push(Rc::clone(&snapshot));
+            self.memory.incomplete.set(incomplete);
+            self.prove_mapping_snapshot(&snapshot, task, repair)?;
+        }
     }
 
     fn recheck_descriptors(&self, task: &TaskScope, deadline: Instant,
-        repair: &mut Option<&mut DescriptorProof<'_>>, full: bool) -> io::Result<()> {
-        let mut history = self.descriptor_repairs.borrow_mut();
-        let checked = if !full && history.is_empty() {
-            let current = numbers(format!("{}/fd", scope_path(&task.scope)), deadline)?;
-            if current.iter().copied().eq(self.descriptors.iter().map(|(number, _)| *number)) {
-                Ok(())
-            } else {
-                Err(io::Error::new(io::ErrorKind::Interrupted, "task descriptor membership changed"))
-            }
-        } else {
-            check_descriptors(history.last().unwrap_or(&self.descriptors), task, deadline)
-        };
-        if history.is_empty() && checked.is_ok() { return Ok(()); }
-        if let Err(error) = &checked {
-            if !matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) {
-                return checked;
-            }
+        repair: &mut Option<&mut NativeNegativeProof<'_>>, epoch: u64, budget: &Cell<usize>) -> io::Result<()> {
+        if self.table.missing.get() {
+            return Err(io::Error::other("missing descriptor requires process closing proof"));
         }
-        let Some(prove_negative) = repair.as_mut() else {
-            return checked.and_then(|()| Err(io::Error::other("descriptor repair requires native proof")));
-        };
+        if self.table.sealed_epoch.get() == epoch {
+            return self.prove_repaired_descriptors(task, repair);
+        }
+        let checked = check_descriptors(&self.table.latest(), task, deadline, repair);
+        if checked.is_ok() {
+            self.prove_repaired_descriptors(task, repair)?;
+            self.table.sealed_epoch.set(epoch);
+            return Ok(());
+        }
+        if let Err(error) = &checked {
+            if !matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) { return checked; }
+        }
+        if repair.is_none() { return checked; }
         for pass in 0..FD_SNAPSHOT_PASSES {
+            if budget.get() == FD_SNAPSHOT_PASSES {
+                return Err(io::Error::other(DescriptorInstability::StablePair));
+            }
+            budget.set(budget.get() + 1);
             if pass != 0 {
                 task.recheck(deadline)?;
-                let snapshot = capture_descriptors(task, deadline)?;
-                for (_, held) in &snapshot {
-                    (**prove_negative)(held, true).map_err(descriptor_proof_error)?;
+                let (pins, missing) = capture_descriptors(task, deadline)?;
+                let snapshot = DescriptorSnapshot::new(pins);
+                self.table.repairs.borrow_mut().push(Rc::clone(&snapshot));
+                self.table.missing.set(missing);
+                snapshot.prove(task, self, repair, true)?;
+                self.table.prove(task, self, repair, false)?;
+                if missing { return Err(io::Error::other("missing descriptor requires process closing proof")); }
+            } else {
+                self.table.prove(task, self, repair, false)?;
+            }
+            match check_descriptors(&self.table.latest(), task, deadline, repair) {
+                Ok(()) => {
+                    task.recheck(deadline)?;
+                    self.table.sealed_epoch.set(epoch);
+                    return Ok(());
                 }
-                history.push(snapshot);
-            }
-            // Never discard a formerly seen candidate or an opaque object.
-            // Re-prove every retained snapshot, including vanished slots, not
-            // merely the latest table or an intersection of numeric FD lists.
-            for (_, held) in self.descriptors.iter().chain(history.iter().flatten()) {
-                qualify_object(held)?;
-                (**prove_negative)(held, false).map_err(descriptor_proof_error)?;
-            }
-            match check_descriptors(history.last().unwrap_or(&self.descriptors), task, deadline) {
-                Ok(()) => { task.recheck(deadline)?; return Ok(()); }
-                Err(error) if matches!(error.kind(),
-                    io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => (),
+                Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => (),
                 Err(error) => return Err(error),
             }
         }
-        Err(io::Error::other("descriptor stable-pair budget exhausted"))
+        Err(io::Error::other(DescriptorInstability::StablePair))
     }
 }
 
-fn prove_descriptor_negatives<'a>(descriptors: impl Iterator<Item = &'a (u32, Held)>,
-    repair: &mut Option<&mut DescriptorProof<'_>>) -> io::Result<()> {
-    if let Some(proof) = repair.as_mut() {
-        for (_, held) in descriptors {
-            qualify_object(held)?;
-            (**proof)(held, false).map_err(descriptor_proof_error)?;
-        }
-    }
-    Ok(())
-}
 
 fn descriptor_proof_error(error: io::Error) -> io::Error {
     if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::Interrupted) {
@@ -730,7 +2185,7 @@ fn descriptor_proof_error(error: io::Error) -> io::Error {
 #[cfg(test)]
 mod descriptor_failure_tests {
     #[test]
-    fn unclassified_descriptor_churn_cannot_enter_outer_capture_retry() {
+    fn failed_native_proof_cannot_enter_outer_capture_retry() {
         for errno in [2, 4] {
             let error = super::descriptor_proof_error(std::io::Error::from_raw_os_error(errno));
             assert_eq!(error.kind(), std::io::ErrorKind::Other);
@@ -743,30 +2198,80 @@ mod descriptor_failure_tests {
     }
 }
 
-fn capture_descriptors(task: &TaskScope, deadline: Instant) -> io::Result<Vec<(u32, Held)>> {
+/// Deterministic real-kernel races: tests mutate the owned target, not pin results.
+#[cfg(test)]
+pub(crate) enum DescriptorCaptureStage {
+    BeforePin(u32, u32), Missing(u32, u32), Complete(u32), BeforeSeal(u32),
+    FilesComparison(u32, u32), TaskMembership(u32), TaskValidated(u32),
+    MapPinned(u32, Identity),
+    MappingRetained(u32),
+    MemoryComparison(u32, u32),
+}
+#[cfg(test)]
+thread_local! {
+    static DESCRIPTOR_CAPTURE_HOOK:
+        RefCell<Option<Box<dyn FnMut(DescriptorCaptureStage)>>> = RefCell::new(None);
+}
+#[cfg(test)]
+pub(crate) fn descriptor_capture_hook(hook: Option<Box<dyn FnMut(DescriptorCaptureStage)>>) {
+    DESCRIPTOR_CAPTURE_HOOK.with(|slot| *slot.borrow_mut() = hook);
+}
+#[cfg(test)]
+fn descriptor_capture_step(stage: DescriptorCaptureStage) {
+    DESCRIPTOR_CAPTURE_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() { hook(stage); }
+    });
+}
+
+fn capture_descriptors(task: &TaskScope, deadline: Instant) -> io::Result<(Vec<(u32, Held)>, bool)> {
     let base = scope_path(&task.scope);
     let mut descriptors = Vec::new();
+    let mut missing = false;
     for number in numbers(format!("{base}/fd"), deadline)? {
         if descriptors.len() >= OBJECT_LIMIT { return Err(io::Error::other("descriptor capacity")); }
-        // An enumerated FD that vanishes before pinning is unclassified, not a
-        // negative. Never recapture it away through the outer ENOENT retry.
-        let held = Held::pin(format!("{base}/fd/{number}"), deadline).map_err(descriptor_proof_error)?;
+        #[cfg(test)]
+        descriptor_capture_step(DescriptorCaptureStage::BeforePin(task.identity.pid, number));
+        // ENOENT is recorded as unresolved uncertainty, never as a negative.
+        // Only ProcessScope's full-process closing witness may discharge it.
+        let held = match Held::pin(format!("{base}/fd/{number}"), deadline) {
+            Ok(held) => held,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                missing = true;
+                #[cfg(test)]
+                descriptor_capture_step(DescriptorCaptureStage::Missing(task.identity.pid, number));
+                continue;
+            }
+            Err(error) => return Err(descriptor_proof_error(error)),
+        };
         qualify_object(&held)?;
         descriptors.push((number, held));
     }
-    Ok(descriptors)
+    #[cfg(test)]
+    descriptor_capture_step(DescriptorCaptureStage::Complete(task.identity.pid));
+    Ok((descriptors, missing))
 }
 
 fn check_descriptors(descriptors: &[(u32, Held)], task: &TaskScope,
-    deadline: Instant) -> io::Result<()> {
+    deadline: Instant, repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
+    #[cfg(test)]
+    descriptor_capture_step(DescriptorCaptureStage::BeforeSeal(task.identity.pid));
     let base = scope_path(&task.scope);
     let current = numbers(format!("{base}/fd"), deadline)?;
     if !current.iter().copied().eq(descriptors.iter().map(|(number, _)| *number)) {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "task descriptor membership changed"));
     }
     for (number, held) in descriptors {
-        held.recheck(format!("{base}/fd/{number}"), deadline)?;
-        qualify_object(held)?;
+        deadline_check(deadline)?;
+        if repair.as_mut().map(|proof| proof.fixed_descriptor_disjoint(held)).transpose()?.unwrap_or(false) {
+            // Inspect the CURRENT slot, not just its retained old pin: closing
+            // a disjoint FD and reusing its number for a candidate must HOLD.
+            // Fixed objects cannot traverse mount edges, so an unchanged inode
+            // needs no duplicate O_PATH pin or per-object mount-ID reseal.
+            held.recheck_fixed_descriptor(format!("{base}/fd/{number}"))?;
+        } else {
+            held.recheck(format!("{base}/fd/{number}"), deadline)?;
+            qualify_object(held)?;
+        }
     }
     if numbers(format!("{base}/fd"), deadline)? != current {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "task descriptor pair did not close"));
@@ -776,3 +2281,254 @@ fn check_descriptors(descriptors: &[(u32, Held)], task: &TaskScope,
 
 /// Enumerate all visible thread-group leaders without a UID/name filter.
 pub fn process_ids(deadline: Instant) -> io::Result<Vec<u32>> { numbers("/proc", deadline) }
+
+#[cfg(test)]
+mod fixed_descriptor_tests {
+    use super::*;
+    #[test]
+    fn actual_fixed_descriptor_slot_reuse_keeps_candidate_identity_veto() {
+        struct Owned(std::path::PathBuf);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                let _ = fs::remove_file(self.0.join("outside"));
+                let _ = fs::remove_file(self.0.join("candidate"));
+                let _ = fs::remove_dir(&self.0);
+            }
+        }
+        let root = std::env::temp_dir().join(format!("holder-fixed-fd-{}-{}",
+            std::process::id(), linux::boot_time_ns().unwrap()));
+        fs::create_dir(&root).unwrap();
+        let root = Owned(root);
+        fs::write(root.0.join("outside"), b"old excluded inode").unwrap();
+        fs::write(root.0.join("candidate"), b"candidate inode").unwrap();
+        let original = File::open(root.0.join("outside")).unwrap();
+        let candidate = File::open(root.0.join("candidate")).unwrap();
+        let slot = format!("/proc/self/fd/{}", original.as_raw_fd());
+        let held = Held::pin(&slot, Instant::now() + std::time::Duration::from_secs(5)).unwrap();
+        held.recheck_fixed_descriptor(&slot).unwrap();
+        assert_ne!(held.identity, objects::identity(&candidate).unwrap());
+        unsafe extern "C" { fn dup2(old: i32, new: i32) -> i32; }
+        // Both descriptors are owned by this test. Replace only its original
+        // slot, retaining the old O_PATH pin exactly as a census would.
+        assert_eq!(unsafe { dup2(candidate.as_raw_fd(), original.as_raw_fd()) }, original.as_raw_fd());
+        assert_eq!(objects::identity(&held.file).unwrap(), held.identity);
+        assert_eq!(held.recheck_fixed_descriptor(&slot).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(objects::identity(&original).unwrap(), objects::identity(&candidate).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod member_generation_memo_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires real-root native pidfd and proc inspection"]
+    fn actual_member_generation_memo_expires_and_keeps_native_exit_witness() {
+        struct Owned(std::process::Child);
+        impl Drop for Owned {
+            fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+        }
+        let mut child = Owned(std::process::Command::new("sleep").arg("30").spawn().unwrap());
+        let pid = child.0.id();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let group = objects::pin_magic(format!("/proc/{pid}")).unwrap();
+        let task = TaskScope::capture(pid, pid, &group, deadline).unwrap();
+        assert!(task.task_pin.is_some(), "native PIDFD_THREAD proof required");
+        let active = Rc::new(Cell::new(true));
+        let epoch = Rc::new(Cell::new(1));
+        let member = MemoryMember {
+            identity: process::process(pid).unwrap(), tgid: pid,
+            scope: task.scope.try_clone().unwrap(),
+            mapping_scope: task.mapping_scope.try_clone().unwrap(),
+            leader: process::process(pid).unwrap(), pidfd: linux::pin_process(pid).unwrap(),
+            task_pin: task.task_pin.clone(), group,
+            resource_epoch: Rc::clone(&epoch), resource_phase_active: Rc::clone(&active),
+            generation_epoch: Cell::new(0),
+        };
+        MEMORY_MEMBER_GENERATION_WORK.with(|work| work.set(0));
+        for _ in 0..8 { assert!(member.present(deadline).unwrap()); }
+        assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 1);
+        active.set(false);
+        for _ in 0..2 { assert!(member.present(deadline).unwrap()); }
+        assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 3);
+        epoch.set(2);
+        active.set(true);
+        for _ in 0..8 { assert!(member.present(deadline).unwrap()); }
+        assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 4);
+        let class = MemoryClass {
+            members: RefCell::new(vec![member]), representative: Cell::new(Some(0)),
+            initial: RefCell::new(None), repairs: RefCell::new(Vec::new()),
+            incomplete: Cell::new(false), passes: Rc::new(Cell::new(0)),
+            budget: Rc::new(MappingBudget { count: Rc::new(Cell::new(0)), limit: 16 }),
+            sealed_epoch: Cell::new(0),
+        };
+        class.recheck(deadline).unwrap();
+        assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 5);
+        class.recheck(deadline).unwrap();
+        assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 6);
+        // No task pin means no memo, even with a matching epoch.
+        {
+            let mut members = class.members.borrow_mut();
+            let pin = members[0].task_pin.take();
+            for _ in 0..2 { assert!(members[0].present(deadline).unwrap()); }
+            assert_eq!(MEMORY_MEMBER_GENERATION_WORK.with(Cell::get), 8);
+            members[0].task_pin = pin;
+        }
+        // The native exit witness must veto a hot generation memo.
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        assert!(!class.members.borrow()[0].present(deadline).unwrap());
+    }
+
+    #[test]
+    #[ignore = "real-root Linux pidfds/KCMP_VM; packaged owned memory fixture; serial"]
+    fn actual_reparented_memory_representative_keeps_generation_and_candidate_pins() {
+        use std::io::{BufRead, Write};
+        use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+        struct Owned {
+            child: Child, input: Option<ChildStdin>,
+            output: std::io::BufReader<ChildStdout>, root: std::path::PathBuf,
+        }
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                self.input.take();
+                let _ = self.child.kill(); let _ = self.child.wait();
+                let _ = fs::remove_file(self.root.join("candidate"));
+                let _ = fs::remove_dir(&self.root);
+            }
+        }
+        let root = std::env::temp_dir().join(format!("holder-reparent-{}-{}",
+            std::process::id(), linux::boot_time_ns().unwrap()));
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("candidate"), [0u8; 4096]).unwrap();
+        let candidate = File::open(root.join("candidate")).unwrap();
+        let candidate_identity = objects::identity(&candidate).unwrap();
+        let fixture = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .expect("provide the packaged owned memory fixture");
+        let mut child = Command::new(fixture).arg("reparent").arg(root.join("candidate"))
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let input = child.stdin.take();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut owner = Owned { child, input, output, root };
+        let mut line = String::new();
+        assert_ne!(owner.output.read_line(&mut line).unwrap(), 0);
+        let ready = line.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(ready.len(), 3); assert_eq!(ready[0], "READY");
+        let parent = ready[1].parse::<u32>().unwrap();
+        let pid = ready[2].parse::<u32>().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(15);
+        let before = process::process(pid).unwrap();
+        assert_eq!(before.parent, parent);
+        let classes = MemoryClasses::new();
+        let mut original = ProcessScope::discover(pid, deadline).unwrap();
+        original.use_memory_classes(Rc::clone(&classes)).unwrap();
+        let index = original.task_index(pid).unwrap();
+        let alias = original.memory_class(index, deadline).unwrap();
+        let pins = original.collect_resources(index, deadline, None).unwrap().unwrap();
+        assert!(pins.mappings.iter().any(|(_, held)| held.identity == candidate_identity));
+        owner.input.as_mut().unwrap().write_all(b"p").unwrap();
+        line.clear(); assert_ne!(owner.output.read_line(&mut line).unwrap(), 0);
+        assert_eq!(line.trim(), "REPARENTED");
+        let after = process::process(pid).unwrap();
+        assert_eq!((before.pid, before.start), (after.pid, after.start));
+        assert_eq!(after.parent, owner.child.id());
+        assert!(!before.same_identity(&after), "ownership identity must still include parentage");
+        assert!(!original.terminated().unwrap());
+        assert!(alias.class.members.borrow()[alias.member].present(deadline).unwrap());
+        alias.recheck(deadline).unwrap();
+        // Parentage policy remains strict outside native memory-class identity.
+        assert!(original.recheck(deadline).is_err());
+        let mut current = ProcessScope::discover(pid, deadline).unwrap();
+        current.use_memory_classes(Rc::clone(&classes)).unwrap();
+        let current_index = current.task_index(pid).unwrap();
+        let admitted = current.memory_class(current_index, deadline).unwrap();
+        assert!(Rc::ptr_eq(&alias.class, &admitted.class));
+        let current_pins = current.collect_resources(current_index, deadline, None).unwrap().unwrap();
+        assert!(current_pins.mappings.iter().any(|(_, held)| held.identity == candidate_identity));
+        classes.recheck(deadline).unwrap();
+        assert!(pins.mappings.iter().any(|(_, held)| held.identity == candidate_identity));
+        owner.input.as_mut().unwrap().write_all(b"q").unwrap();
+        assert!(owner.child.wait().unwrap().success());
+    }
+
+    #[test]
+    #[ignore = "requires isolated native-root Linux pidfds/KCMP_VM; serial, 60s/512M"]
+    fn actual_many_distinct_memory_classes_bound_target_seals_and_keep_admission_vetoes() {
+        use std::{cell::RefCell, process::{Child, Command, Stdio}, time::Duration};
+        struct Owned(Vec<Child>);
+        impl Drop for Owned {
+            fn drop(&mut self) {
+                for child in &mut self.0 { let _ = child.kill(); let _ = child.wait(); }
+            }
+        }
+        struct Hook;
+        impl Drop for Hook { fn drop(&mut self) { descriptor_capture_hook(None); } }
+        fn spawn() -> Child {
+            Command::new("sleep").arg("60").stdin(Stdio::null())
+                .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+        }
+        fn scope(pid: u32, classes: &Rc<MemoryClasses>, deadline: Instant) -> ProcessScope {
+            let mut process = ProcessScope::discover(pid, deadline).unwrap();
+            process.use_memory_classes(Rc::clone(classes)).unwrap();
+            process
+        }
+        const DISTINCT: usize = 64;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let classes = MemoryClasses::new();
+        let mut children = Owned(Vec::with_capacity(DISTINCT + 1));
+        let mut scopes = Vec::with_capacity(DISTINCT + 1);
+        for _ in 0..DISTINCT {
+            children.0.push(spawn());
+            let pid = children.0.last().unwrap().id();
+            let process = scope(pid, &classes, deadline);
+            process.memory_class(0, deadline).unwrap();
+            scopes.push(process);
+        }
+        assert!(classes.comparison_available.get(), "must exercise native comparisons");
+        assert_eq!(classes.classes.borrow().len(), DISTINCT, "exec'd children have distinct mm");
+        children.0.push(spawn());
+        let pid = children.0.last().unwrap().id();
+        let target = scope(pid, &classes, deadline);
+        let validations = Rc::new(Cell::new(0));
+        let observed = Rc::clone(&validations);
+        descriptor_capture_hook(Some(Box::new(move |stage| {
+            if matches!(stage, DescriptorCaptureStage::TaskValidated(tid) if tid == pid) {
+                observed.set(observed.get() + 1);
+            }
+        })));
+        let hook = Hook;
+        memory_class_work(true);
+        let started = Instant::now();
+        let admitted = target.memory_class(0, deadline).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "bounded native negative class search");
+        assert_eq!(validations.get(), 2, "one opening and closing target seal, not two per class");
+        assert!(memory_class_work(false).1 >= DISTINCT, "the real unequal KCMP search must run");
+        assert_eq!(classes.classes.borrow().len(), DISTINCT + 1);
+
+        // A positive lookup after every unequal class still keeps its fresh
+        // positive-admission seal and native sharing authority.
+        let same = scope(pid, &classes, deadline);
+        validations.set(0);
+        let shared = same.memory_class(0, deadline).unwrap();
+        assert!(Rc::ptr_eq(&admitted.class, &shared.class));
+        assert_eq!(validations.get(), 3, "positive admission keeps its extra fresh seal");
+        drop(hook);
+
+        let dying = Rc::new(RefCell::new(Owned(vec![spawn()])));
+        let dying_pid = dying.borrow().0[0].id();
+        let process = scope(dying_pid, &classes, deadline);
+        let kill = Rc::clone(&dying);
+        descriptor_capture_hook(Some(Box::new(move |stage| {
+            if matches!(stage, DescriptorCaptureStage::TaskValidated(tid) if tid == dying_pid) {
+                let mut owner = kill.borrow_mut();
+                let child = &mut owner.0[0];
+                child.kill().unwrap(); child.wait().unwrap();
+            }
+        })));
+        let hook = Hook;
+        assert!(process.memory_class(0, deadline).is_err(),
+            "departure after the opening seal cannot acquire sharing authority");
+        assert_eq!(classes.classes.borrow().len(), DISTINCT + 1);
+        drop(hook);
+        classes.recheck(deadline).unwrap();
+    }
+}

@@ -42,16 +42,16 @@ fn probe() {
     assert_eq!(objects::identity(&pins.cwd.as_ref().unwrap().file).unwrap(), expected_root);
     let expected_exe = objects::identity(&File::open(jail.join("bin/busybox")).unwrap()).unwrap();
     assert_eq!(objects::identity(&pins.exe.as_ref().unwrap().file).unwrap(), expected_exe);
-    for (_, mapping) in &pins.mappings {
+    for (_, mapping) in pins.mappings.iter() {
         assert_eq!(objects::identity(&mapping.file).unwrap(), expected_exe);
     }
-    for (number, held) in &pins.descriptors {
+    for (number, held) in pins.descriptors.iter() {
         let path = if *number == 0 { jail.join("input") } else { jail.join("output") };
         assert_eq!(objects::identity(&held.file).unwrap(), objects::identity(&File::open(path).unwrap()).unwrap());
     }
     let oracle = mounts::parse(&objects::bounded_text(&oracle_path, 1_048_576).unwrap()).unwrap();
     assert_profile();
-    let candidates = super::tests::fixture_set(std::slice::from_ref(&candidate));
+    let candidates = super::owned_kernel_test_support::fixture_set(std::slice::from_ref(&candidate));
     assert_profile();
     // This is the production NativeView/NamespaceSnapshot path, not oracle
     // replay or a privileged alternate query. Any kernel refusal fails the test.
@@ -66,7 +66,7 @@ fn probe() {
         let reference = oracle.get(&actual.id).expect("kernel unique/legacy IDs must match oracle explicitly");
         assert_eq!(actual.parent, reference.parent);
         assert_eq!((actual.device_major, actual.device_minor), (reference.device_major, reference.device_minor));
-        assert_eq!(actual.root.path().unwrap(), &reference.root);
+        assert_eq!(actual.root, reference.root);
         assert_eq!(actual.point, reference.point);
         assert_eq!(actual.kind, reference.kind);
         if actual.point == outside {
@@ -83,7 +83,7 @@ fn probe() {
     assert!(filtered.len() < oracle.len());
     assert_profile();
     view.recheck(deadline).unwrap();
-    let jailed_candidates = super::tests::fixture_set(std::slice::from_ref(&jail));
+    let jailed_candidates = super::owned_kernel_test_support::fixture_set(std::slice::from_ref(&jail));
     assert!(jailed_candidates.matches(&pins.root.as_ref().unwrap().file, &task.scope,
         super::protocol::ReferenceKind::Root, deadline).is_err(),
         "stripping a jail prefix must never report its own candidate root as non-holding");

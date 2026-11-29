@@ -89,13 +89,27 @@ pub fn internal_shmem_witness() -> io::Result<OwnedFd> {
     })
 }
 
-pub fn duplicate_process_fd(process: &OwnedFd, fd: i32) -> io::Result<OwnedFd> {
+/// Inspect any nonnegative native descriptor, including standard streams.
+/// The caller must attest the retained process/task generation around the call;
+/// inspection alone never admits request roots, leases, ancestry or sockets.
+pub fn inspect_process_fd(process: &OwnedFd, fd: i32) -> io::Result<OwnedFd> {
+    if fd < 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "negative process descriptor"));
+    }
+    // SAFETY: the attested pidfd remains live, fd is a nonnegative scalar,
+    // flags are exactly zero. pidfd_getfd returns a fresh CLOEXEC descriptor;
+    // descriptor transfers its sole closing ownership to OwnedFd.
+    descriptor(unsafe { syscall(SYS_PIDFD_GETFD, process.as_raw_fd(), fd, 0 as c_int) })
+}
+
+/// Admit a request-selected lease/root only after actual client attestation.
+/// Standard descriptors are never request capabilities, even when inspecting
+/// the same native object through inspect_process_fd would be legitimate.
+pub fn admit_request_fd(process: &OwnedFd, fd: i32) -> io::Result<OwnedFd> {
     if fd < 3 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "standard descriptor is not an admitted lease/root"));
     }
-    // SAFETY: pidfd remains live, fd is a scalar descriptor number, flags must
-    // be zero. The caller must already have attested the actual client ancestry.
-    descriptor(unsafe { syscall(SYS_PIDFD_GETFD, process.as_raw_fd(), fd, 0 as c_int) })
+    inspect_process_fd(process, fd)
 }
 
 pub fn open_path(directory: c_int, path: &CStr, flags: u64, resolve: u64) -> io::Result<OwnedFd> {
@@ -256,6 +270,42 @@ pub fn same_open_file(left: &impl AsRawFd, right: &impl AsRawFd) -> io::Result<b
     let pid = c_long::from(std::process::id());
     // SAFETY: KCMP_FILE=0 reads only two current-process, live descriptor slots.
     let answer = unsafe { syscall(SYS_KCMP, pid, pid, 0 as c_int, c_long::from(left.as_raw_fd()), c_long::from(right.as_raw_fd())) };
+    if answer < 0 { return Err(io::Error::last_os_error()); }
+    Ok(answer == 0)
+}
+/// KCMP_FILES compares actual files_struct identity, not FD-number equality or
+/// thread-group membership. Callers must bracket numeric TIDs with retained
+/// generation/credential seals; errors never establish sharing.
+pub fn same_files(left: u32, right: u32) -> io::Result<bool> {
+    // SAFETY: KCMP_FILES=2 consumes only scalar TIDs; indices are unused/zero.
+    // This read-only syscall neither duplicates nor changes a target resource.
+    let answer = unsafe {
+        syscall(SYS_KCMP, c_long::from(left), c_long::from(right), 2 as c_int, 0 as c_long, 0 as c_long)
+    };
+    if answer < 0 { return Err(io::Error::last_os_error()); }
+    Ok(answer == 0)
+}
+/// Compare actual mm_struct identity, including CLONE_VM outside a thread group.
+/// Callers must seal retained pidfds, task generations and credentials around
+/// these numeric PIDs/TIDs. Errors never establish sharing or resource absence.
+pub fn same_memory_space(first: u32, second: u32) -> io::Result<bool> {
+    // SAFETY: KCMP_VM=1 consumes only scalar task IDs; both unused indices are
+    // exactly zero. The syscall reads identity without changing either task.
+    let answer = unsafe {
+        syscall(SYS_KCMP, c_long::from(first), c_long::from(second), 1 as c_int, 0 as c_long, 0 as c_long)
+    };
+    if answer < 0 { return Err(io::Error::last_os_error()); }
+    Ok(answer == 0)
+}
+/// Compare native fs_struct identity, not matching root/cwd spellings or TGID.
+/// Linux uapi/linux/kcmp.h orders FILE=0, VM=1, FILES=2, FS=3.
+/// Callers must seal retained generations, credentials, roots and mount
+/// namespaces separately; equality here alone never authorizes proof reuse.
+pub fn same_filesystem_context(first: u32, second: u32) -> io::Result<bool> {
+    // SAFETY: KCMP_FS=3 reads scalar task IDs; unused indices are exactly zero.
+    let answer = unsafe {
+        syscall(SYS_KCMP, c_long::from(first), c_long::from(second), 3 as c_int, 0 as c_long, 0 as c_long)
+    };
     if answer < 0 { return Err(io::Error::last_os_error()); }
     Ok(answer == 0)
 }

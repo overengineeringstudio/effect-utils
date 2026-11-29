@@ -1,5 +1,5 @@
 //! Conservative physical-source alias coverage; never an admission mechanism.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
@@ -113,28 +113,38 @@ pub(super) struct ScopeLedger {
     captured: usize,
     retained: usize,
     frozen: bool,
+    // Complete immutable kernel snapshots, shared by namespace identity. Never
+    // cache a ledger-relative boolean: newly registered devices must veto it.
+    namespace_devices: BTreeMap<u64, BTreeSet<u64>>,
 }
 
 impl ScopeLedger {
     pub fn new(mut devices: BTreeSet<u64>, enrolled: &CandidateView) -> Self {
         devices.extend(enrolled.devices.iter().copied());
-        Self { devices, captured: 0, retained: 0, frozen: false }
-    }
-
-    pub fn require_collecting(&self) -> io::Result<()> {
-        if self.frozen { return Err(io::Error::other("candidate scope inventory is frozen")); }
-        Ok(())
+        Self { devices, captured: 0, retained: 0, frozen: false, namespace_devices: BTreeMap::new() }
     }
 
     pub fn register(&mut self, view: &CandidateView) -> io::Result<()> {
-        if self.frozen { return Err(io::Error::other("candidate scope inventory is frozen")); }
-        self.devices.extend(view.devices.iter().copied());
-        self.captured += 1;
+        self.register_devices(&view.devices)
+    }
+
+    fn register_devices(&mut self, devices: &BTreeSet<u64>) -> io::Result<()> {
+        // Closure may observe a genuinely new task. Its real native view may
+        // contribute ownership, but never enlarge the frozen physical scope.
+        if self.frozen && !devices.is_subset(&self.devices) {
+            return Err(io::Error::other("closing task expands frozen candidate scope"));
+        }
+        let captured = self.captured.checked_add(1)
+            .ok_or_else(|| io::Error::other("candidate scope contribution capacity"))?;
+        if !self.frozen {
+            self.devices.extend(devices.iter().copied());
+        }
+        self.captured = captured;
         Ok(())
     }
 
     pub fn retain(&mut self) -> io::Result<()> {
-        if self.frozen || self.retained >= self.captured {
+        if self.retained >= self.captured {
             return Err(io::Error::other("candidate scope contribution ownership changed"));
         }
         self.retained += 1;
@@ -155,4 +165,63 @@ impl ScopeLedger {
     }
 
     pub fn contains(&self, device: u64) -> bool { self.devices.contains(&device) }
+
+    pub fn namespace_disjoint(&mut self, view: &mounts::NativeView, deadline: Instant) -> io::Result<bool> {
+        if !self.namespace_devices.contains_key(&view.namespace_id()) {
+            let mut devices = BTreeSet::new();
+            for mount in view.mounts() {
+                bound(deadline)?;
+                devices.insert(mounts::device_number(mount.device_major, mount.device_minor));
+            }
+            self.namespace_devices.insert(view.namespace_id(), devices);
+        }
+        bound(deadline)?;
+        Ok(self.namespace_devices[&view.namespace_id()].is_disjoint(&self.devices))
+    }
+
+    /// Devices only grow until freeze; cardinality therefore changes on every
+    /// possible invalidation of an earlier scope-relative negative.
+    pub fn mapping_proof_revision(&self) -> (usize, bool) { (self.devices.len(), self.frozen) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_admission_preserves_frozen_devices_and_charges_ownership() {
+        let mut ledger = ScopeLedger {
+            devices: BTreeSet::from([7, 11]),
+            captured: 0,
+            retained: 0,
+            frozen: true,
+            namespace_devices: BTreeMap::new(),
+        };
+        ledger.register_devices(&BTreeSet::from([11])).unwrap();
+        assert_eq!(ledger.devices, BTreeSet::from([7, 11]));
+        assert_eq!(ledger.captured, 1);
+        assert!(ledger.freeze(true).is_err());
+        ledger.retain().unwrap();
+        ledger.freeze(true).unwrap();
+        assert!(ledger.retain().is_err());
+        assert!(ledger.register_devices(&BTreeSet::from([11, 13])).is_err());
+        assert_eq!(ledger.devices, BTreeSet::from([7, 11]));
+        assert_eq!((ledger.captured, ledger.retained), (1, 1));
+    }
+
+    #[test]
+    fn mapping_proof_revision_invalidates_growth_and_collection_to_closing() {
+        let mut ledger = ScopeLedger { devices: BTreeSet::from([7]),
+            captured: 0, retained: 0, frozen: false, namespace_devices: BTreeMap::new() };
+        let first = ledger.mapping_proof_revision();
+        ledger.register_devices(&BTreeSet::from([7])).unwrap();
+        ledger.retain().unwrap();
+        assert_eq!(ledger.mapping_proof_revision(), first);
+        ledger.register_devices(&BTreeSet::from([7, 11])).unwrap();
+        ledger.retain().unwrap();
+        let expanded = ledger.mapping_proof_revision();
+        assert_ne!(expanded, first, "new backing invalidates cached scope-negative mappings");
+        ledger.freeze(true).unwrap();
+        assert_ne!(ledger.mapping_proof_revision(), expanded);
+    }
 }

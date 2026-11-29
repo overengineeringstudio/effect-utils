@@ -23,7 +23,7 @@ const client = {
 const identity = { dev: '1', ino: '2', mountId: '3' }
 const target = { path: '/worktrees/target', identity }
 const evidence = (bootId: string, startedBootNs: string): HolderEvidenceResponse => ({
-  version: 1,
+  version: 2,
   nonce: '0'.repeat(32),
   kind: 'worktree',
   producerId,
@@ -34,7 +34,7 @@ const evidence = (bootId: string, startedBootNs: string): HolderEvidenceResponse
   capture: {
     startedBootNs,
     finishedBootNs: startedBootNs,
-    expiresBootNs: String(BigInt(startedBootNs) + 30_000_000_000n),
+    expiresBootNs: String(BigInt(startedBootNs) + 120_000_000_000n),
   },
   scope: {
     complete: true,
@@ -142,20 +142,20 @@ describe('fixed holder client boundaries (not native authentication qualificatio
   )
   it.effect('keeps future and expiry checks conservative at centisecond boundaries', (test) =>
     Effect.gen(function* () {
-      const lowerBootNs = 100_000_000_000n
-      const upperBootNs = 100_010_000_000n
+      const lowerBootNs = 200_000_000_000n
+      const upperBootNs = 200_010_000_000n
       const cases: ReadonlyArray<
         readonly [finishedBootNs: bigint, expiresBootNs: bigint, expected: boolean]
       > = [
-        [lowerBootNs, lowerBootNs + 30_000_000_000n, true],
-        [lowerBootNs - 1n, lowerBootNs + 30_000_000_000n - 1n, true],
-        [upperBootNs, upperBootNs + 30_000_000_000n, false],
-        [lowerBootNs + 1n, lowerBootNs + 30_000_000_000n + 1n, false],
-        [95_000_000_000n, upperBootNs, false],
-        [95_000_000_000n, upperBootNs + 1n, true],
+        [lowerBootNs, lowerBootNs + 120_000_000_000n, true],
+        [lowerBootNs - 1n, lowerBootNs + 120_000_000_000n - 1n, true],
+        [upperBootNs, upperBootNs + 120_000_000_000n, false],
+        [lowerBootNs + 1n, lowerBootNs + 120_000_000_000n + 1n, false],
+        [150_000_000_000n, upperBootNs, false],
+        [150_000_000_000n, upperBootNs + 1n, true],
       ]
       for (const [finishedBootNs, expiresBootNs, expected] of cases) {
-        const startedBootNs = String(expiresBootNs - 30_000_000_000n)
+        const startedBootNs = String(expiresBootNs - 120_000_000_000n)
         const response = yield* Schema.decodeEffect(HolderEvidenceResponse)({
           ...evidence('00000000-0000-4000-8000-000000000001', startedBootNs),
           capture: {

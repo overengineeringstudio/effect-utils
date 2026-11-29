@@ -56,24 +56,31 @@ fn host_identity(deadline: Instant) -> io::Result<(String,String)> {
     if boot.len()!=36 || !boot.bytes().enumerate().all(|(i,b)|if [8,13,18,23].contains(&i) {b==b'-'} else {b.is_ascii_digit()||(b'a'..=b'f').contains(&b)}) { return Err(io::Error::other("invalid boot identity")); }
     Ok((host,boot.to_owned()))
 }
-fn unknown(request: &Request, cause: UnknownReason) -> Observation {
+fn unknown(request: &Request, error: &io::Error) -> Observation {
+    let cause = match error.kind() {
+        io::ErrorKind::PermissionDenied => UnknownReason::Permission,
+        io::ErrorKind::Unsupported => UnknownReason::Unsupported,
+        io::ErrorKind::TimedOut => UnknownReason::Capacity,
+        _ => UnknownReason::ProcessIncomplete,
+    };
     Observation {complete:false,process_count:0,task_count:0,receipt:b"incomplete-holder-observation-v1\0".to_vec(),roots:request.paths.iter().map(|path|RootEvidence {path:path.clone(),identity:None,complete:false,status:Status::Unknown,references_complete:false,references:Vec::new(),unknown_reasons:vec![cause]}).collect()}
 }
-fn retry_missing_once<T>(mut capture: impl FnMut() -> io::Result<T>) -> io::Result<T> {
-    match capture() {
-        Err(error) if error.kind()==io::ErrorKind::NotFound => capture(),
-        result=>result,
-    }
-}
-fn collect(request: &Request, peer: &client::Peer, role: &client::SelfRole, deadline: Instant) -> io::Result<(Observation,candidates::CandidateSet,Option<client::Client>,client::PeerRoots,census::AliasSeal)> {
-    // Drop the entire failed graph; retry ENOENT once under the original deadline.
-    retry_missing_once(|| {
+fn collect<'a, 'nonce>(request: &'a Request, peer: &client::Peer, role: &'a client::SelfRole,
+    survey: &'a std::cell::RefCell<census::ProcessSurvey<'nonce>>, deadline: Instant)
+    -> io::Result<(Observation,candidates::CandidateSet,Option<client::Client>,client::PeerRoots,census::AliasSeal)> {
+    // Lifecycle reconciliation retains one graph and its original budgets.
+    // Restarting an arbitrary ENOENT would discard prior positives/uncertainty.
+    let result = (|| {
         role.recheck(deadline)?;
         peer.recheck(deadline)?;
-        collect_once(request,peer,role,deadline)
-    })
+        collect_once(request,peer,role,survey,deadline)
+    })();
+    if result.is_err() { survey.borrow_mut().request_failed(); }
+    result
 }
-fn collect_once(request: &Request, peer: &client::Peer, role: &client::SelfRole, deadline: Instant) -> io::Result<(Observation,candidates::CandidateSet,Option<client::Client>,client::PeerRoots,census::AliasSeal)> {
+fn collect_once<'a, 'nonce>(request: &'a Request, peer: &client::Peer, role: &'a client::SelfRole,
+    survey: &'a std::cell::RefCell<census::ProcessSurvey<'nonce>>, deadline: Instant)
+    -> io::Result<(Observation,candidates::CandidateSet,Option<client::Client>,client::PeerRoots,census::AliasSeal)> {
     let candidates=candidates::CandidateSet::pin(request,peer.uid,deadline)?;
     let peer_roots=client::PeerRoots::pin(peer,&candidates,deadline)?;
     // Store pinning opens roots only. Inventory starts ONLY after the original
@@ -82,7 +89,7 @@ fn collect_once(request: &Request, peer: &client::Peer, role: &client::SelfRole,
         Some(store)=>Some(client::Client::attest_from_peer(peer,store,peer.uid,peer_roots.root(0))?),
         None=>None,
     };
-    let census=census::Census::collect(request,&candidates,store_client.as_ref(),peer,role,deadline)?;
+    let mut census=census::Census::collect(request,&candidates,store_client.as_ref(),peer,role,survey,deadline)?;
     census.recheck(&candidates,store_client.as_ref(),deadline)?;
     candidates.recheck(deadline)?;
     peer_roots.recheck(peer,deadline)?;
@@ -96,7 +103,7 @@ fn collect_once(request: &Request, peer: &client::Peer, role: &client::SelfRole,
     Ok((observation,candidates,store_client,peer_roots,aliases))
 }
 fn scope_receipt(response: &Response, receipt: &[u8]) -> Vec<u8> {
-    let mut out=b"holder-evidence-scope-v1\0".to_vec();
+    let mut out=b"holder-evidence-scope-v2\0".to_vec();
     for value in [response.producer_id.as_str(),response.policy_id.as_str(),response.scope.requested_paths_digest.as_str(),response.host_id.as_str(),response.boot_id.as_str(),&response.capture.started_boot_ns.to_string(),&response.capture.finished_boot_ns.to_string(),&response.capture.expires_boot_ns.to_string(),response.nonce.as_str(),match response.kind {Kind::Worktree=>"worktree",Kind::Store=>"store"}] {
         out.extend_from_slice(value.as_bytes()); out.push(0);
     }
@@ -114,18 +121,20 @@ fn serve_once(deadline: Instant) -> io::Result<()> {
     let peer=client::Peer::attest(&socket,uid,deadline)?;
     let input=transport::read_request(&mut socket,deadline)?;
     let request=Request::parse(&input,true)?;
+    let survey = std::cell::RefCell::new(census::ProcessSurvey::new(&request.nonce));
+    let result = (|| {
     let namespaces=role.namespace_ids();
     if namespaces!=INITIAL_NAMESPACES { return Err(io::Error::other("noninitial server namespaces")); }
     let (host_id,boot_id)=host_identity(deadline)?;
     let paths_digest=digest::digest(request.paths_receipt(),deadline)?;
-    // Retain root/lease OFDs and generation-bound alias capabilities through emission.
-    let (observation,_pins,aliases)=match collect(&request,&peer,&role,deadline) {
+    // Retain the entire process/resource graph and root/lease OFDs through emission.
+    let (observation,pins,aliases)=match collect(&request,&peer,&role,&survey,deadline) {
         Ok((observation,candidates,store_client,peer_roots,aliases))=>(observation,Some((candidates,store_client,peer_roots)),Some(aliases)),
         Err(error)=>{
             // Never return an absence after partial coverage. Do not leak
             // foreign argv/env or pseudo-file contents in diagnostics.
             eprintln!("worktree-holder-evidence: incomplete census ({:?})",error.kind());
-            (unknown(&request,match error.kind() {io::ErrorKind::PermissionDenied=>UnknownReason::Permission,io::ErrorKind::Unsupported=>UnknownReason::Unsupported,io::ErrorKind::TimedOut=>UnknownReason::Capacity,_=>UnknownReason::ProcessIncomplete}),None,None)
+            (unknown(&request,&error),None,None)
         },
     };
     if let Some(aliases)=&aliases { aliases.recheck(deadline)?; }
@@ -139,16 +148,24 @@ fn serve_once(deadline: Instant) -> io::Result<()> {
     peer.recheck(deadline)?; role.recheck(deadline)?;
     let output=response.serialize()?;
     // Final seal follows serialization too; unsupported/error/churn emits no proof.
-    if let Some(aliases)=&aliases { aliases.recheck(deadline)?; }
+    if let (Some(aliases),Some((candidates,store_client,peer_roots)))=(&aliases,&pins) {
+        aliases.recheck_evidence(candidates,&request,store_client.as_ref(),deadline)?;
+        peer_roots.recheck(&peer,deadline)?;
+        if let (Some(client),Some(store))=(store_client,&request.store) { client.recheck(store)?; }
+    }
     transport::write_response(&mut socket,&output,deadline)
+    })();
+    if result.is_err() { survey.borrow_mut().mark_global_failure("response-closing"); }
+    result
 }
 fn run() -> io::Result<()> {
-    linux::bound_helper_lifetime()?;
-    let deadline=Instant::now()+Duration::from_secs(25);
     let mut arguments=std::env::args_os().skip(1);
     let mode=arguments.next();
+    let lifetime=if mode.as_deref()==Some(OsStr::new("--serve-once")) { 90 } else { 110 };
+    linux::bound_helper_lifetime(lifetime)?;
+    let deadline=Instant::now()+Duration::from_secs(u64::from(lifetime));
     #[cfg(holder_evidence_clients)]
-    if mode.as_deref()==Some(OsStr::new("--pnpm-client-v1")) {
+    if mode.as_deref()==Some(OsStr::new("--pnpm-client-v2")) {
         return cli_client::store_client(deadline);
     }
     if arguments.next().is_some() {
@@ -157,7 +174,7 @@ fn run() -> io::Result<()> {
     match mode.as_deref() {
         Some(mode) if mode==OsStr::new("--serve-once")=>serve_once(deadline),
         #[cfg(holder_evidence_clients)]
-        Some(mode) if mode==OsStr::new("--client-v1")=>cli_client::worktree_client(deadline),
+        Some(mode) if mode==OsStr::new("--client-v2")=>cli_client::worktree_client(deadline),
         _=>Err(io::Error::other("unsupported holder-evidence mode")),
     }
 }
@@ -168,33 +185,3 @@ fn main() -> ExitCode {
     }
 }
 
-#[cfg(test)]
-mod capture_retry_tests {
-    use std::io;
-
-    #[test]
-    fn missing_capture_restarts_only_once_and_other_errors_never_retry() {
-        let mut attempts = 0;
-        let value = super::retry_missing_once(|| {
-            attempts += 1;
-            if attempts == 1 { Err(io::Error::from_raw_os_error(2)) } else { Ok(37) }
-        }).unwrap();
-        assert_eq!((attempts, value), (2, 37));
-        for errno in [2, 13, 110] {
-            let mut attempts = 0;
-            let error = super::retry_missing_once::<()>(|| {
-                attempts += 1;
-                Err(io::Error::from_raw_os_error(errno))
-            }).unwrap_err();
-            assert_eq!(attempts, if errno == 2 { 2 } else { 1 });
-            assert_eq!(error.raw_os_error(), Some(errno));
-        }
-        let mut attempts = 0;
-        let error = super::retry_missing_once::<()>(|| {
-            attempts += 1;
-            Err(io::Error::other("protective membership failure"))
-        }).unwrap_err();
-        assert_eq!(attempts, 1);
-        assert_eq!(error.kind(), io::ErrorKind::Other);
-    }
-}
