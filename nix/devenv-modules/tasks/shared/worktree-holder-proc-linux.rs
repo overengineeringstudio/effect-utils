@@ -134,21 +134,37 @@ pub fn filesystem_type(fd: &impl AsRawFd) -> io::Result<u64> {
 }
 
 /// The legacy mount ID, exactly as exposed by proc fdinfo and mountinfo.
-/// Do not request STATX_MNT_ID_UNIQUE: namespace records use the legacy ID.
 pub fn mount_id(fd: &impl AsRawFd) -> io::Result<u64> {
-    const STATX_MNT_ID: u32 = 0x1000;
+    let (mask, id) = requested_mount_id(fd, 0x1000)?;
+    checked_mount_id(mask, id)
+}
+
+/// Unique statmount identity plus native statx attributes and their support mask.
+pub fn unique_mount_identity(fd: &impl AsRawFd) -> io::Result<(u64, u64, u64)> {
     let mut buffer = [0u64; 32];
+    held_statx(fd, 0x4000 | 0x07ff, &mut buffer)?;
+    let id = checked_unique_mount_id(buffer[0] as u32, buffer[18])?;
+    // UAPI statx: attributes at byte 8, attributes_mask at byte 56.
+    Ok((id, buffer[1], buffer[7]))
+}
+
+fn requested_mount_id(fd: &impl AsRawFd, requested: u32) -> io::Result<(u32, u64)> {
+    let mut buffer = [0u64; 32];
+    held_statx(fd, requested, &mut buffer)?;
+    Ok((buffer[0] as u32, buffer[18]))
+}
+
+fn held_statx(fd: &impl AsRawFd, requested: u32, buffer: &mut [u64; 32]) -> io::Result<()> {
     // SAFETY: Linux statx is 256 bytes on both supported ABIs. This aligned,
     // writable buffer lives through the call. AT_EMPTY_PATH (0x1000) queries
     // the retained FD itself, including O_PATH, without pathname resolution.
     if unsafe {
         syscall(SYS_STATX, fd.as_raw_fd(), c"".as_ptr(), 0x1000 as c_int,
-            STATX_MNT_ID, buffer.as_mut_ptr())
+            requested, buffer.as_mut_ptr())
     } != 0 {
         return Err(io::Error::last_os_error());
     }
-    // UAPI struct statx: stx_mask at byte 0, stx_mnt_id at byte 144.
-    checked_mount_id(buffer[0] as u32, buffer[18])
+    Ok(())
 }
 
 fn checked_mount_id(mask: u32, id: u64) -> io::Result<u64> {
@@ -160,6 +176,13 @@ fn checked_mount_id(mask: u32, id: u64) -> io::Result<u64> {
     Ok(id)
 }
 
+fn checked_unique_mount_id(mask: u32, id: u64) -> io::Result<u64> {
+    if mask & 0x4000 == 0 || id == 0 {
+        return Err(io::Error::other("missing unique held mount identity"));
+    }
+    Ok(id)
+}
+
 #[cfg(test)]
 mod mount_id_tests {
     #[test]
@@ -168,6 +191,10 @@ mod mount_id_tests {
         assert!(super::checked_mount_id(0x4000, 7).is_err());
         assert_eq!(super::checked_mount_id(0x1000, 0).unwrap(), 0);
         assert_eq!(super::checked_mount_id(0x1000, 7).unwrap(), 7);
+        assert!(super::checked_unique_mount_id(0, 7).is_err());
+        assert!(super::checked_unique_mount_id(0x1000, 7).is_err());
+        assert!(super::checked_unique_mount_id(0x4000, 0).is_err());
+        assert_eq!(super::checked_unique_mount_id(0x4000, 7).unwrap(), 7);
     }
 }
 

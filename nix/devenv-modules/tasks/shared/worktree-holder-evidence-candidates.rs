@@ -801,6 +801,7 @@ impl CandidateSet {
             checkpoint()?;
             #[cfg(test)]
             { index.scanned_records += 1; }
+            if view.has_unlinked_directory_root(mount.id) { continue; }
             for scope in &self.scopes {
                 checkpoint()?;
                 if mounts::device_pair(scope.location.device) != (mount.device_major, mount.device_minor) {

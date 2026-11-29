@@ -772,6 +772,26 @@ remain errors, never evidence of absence. Production qualification still require
 the real Linux 6.18 privileged VM path, including whole-namespace visibility from
 a confined caller without `CAP_SYS_ADMIN`; primitive unit success is not that proof.
 
+An opening-unlinked native directory mount root may discharge **only its own
+root-subtree exposure**. The kernel `//deleted` encoding is opaque metadata,
+not a former path and not deletion authority: it also appears on live,
+nonempty unhashed dentries. Authority requires an actual pinned directory with
+link count zero, matching **unique** statx/statmount mount identity, and stable
+device/inode, type, filesystem and zero link count through closure. This rule
+admits only ext4 and tmpfs. Ext4 additionally requires a supported native statx
+encrypted-attribute field with its encrypted bit clear. Linux6.18 tmpfs has no
+fscrypt inode support. Xfs, ramfs, btrfs, ZFS, EROFS and all other filesystems
+remain HOLD for this rule; the filesystem/attribute matrix is policy coverage,
+not native evidence for those excluded filesystems.
+An unlinked file root does not receive this directory proof.
+
+Parent, mountpoint, descendant and stacked-mount records remain in the complete
+namespace graph. The rule never supplies a filesystem coordinate, never
+discharges ordinary FD/cwd/root/`..` capability matching, and never clears an
+earlier positive. In particular a linked-to-unlinked transition still changes
+the sealed record and holds the global closure. Pure encoding/policy tests do
+not substitute for the isolated native exclusion controls.
+
 ## Privileged holder server (inactive)
 
 `shared/worktree-holder-evidence-server.nix` accepts `pkgs`, `allowedRoots`,

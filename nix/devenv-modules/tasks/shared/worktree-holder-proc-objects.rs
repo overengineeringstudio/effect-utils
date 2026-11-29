@@ -29,6 +29,10 @@ pub fn mount_id(file: &impl AsRawFd) -> io::Result<u64> {
     linux::mount_id(file)
 }
 
+pub fn unique_mount_identity(file: &impl AsRawFd) -> io::Result<(u64, u64, u64)> {
+    linux::unique_mount_identity(file)
+}
+
 pub fn pin_magic(path: impl AsRef<Path>) -> io::Result<File> {
     let name = CString::new(path.as_ref().as_os_str().as_bytes())
         .map_err(|_| io::Error::other("NUL in proc reference"))?;

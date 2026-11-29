@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -120,6 +121,54 @@ pub struct NativeLocation {
 
 impl NativeLocation {
     pub fn object(&self) -> &std::fs::File { &self._mountpoint }
+}
+
+/// Narrow native policy, not an interpretation of the d_unlinked text marker.
+pub(super) fn unlinked_directory_filesystem(filesystem: u64) -> bool {
+    matches!(filesystem, 0xef53 | 0x01021994)
+}
+
+pub(super) fn unlinked_directory_attributes(filesystem: u64, attributes: u64,
+    attributes_mask: u64) -> bool {
+    const ENCRYPTED: u64 = 0x800;
+    attributes & ENCRYPTED == 0 && match filesystem {
+        0xef53 => attributes_mask & ENCRYPTED != 0,
+        // Linux 6.18 shmem has no fscrypt inode support.
+        0x01021994 => true,
+        _ => false,
+    }
+}
+
+/// Only the own root-subtree exposure of an opening-unlinked directory mount.
+/// This is not an FD/dircap proof, and never supplies a former path coordinate.
+pub struct UnlinkedDirectoryRoot {
+    root: std::fs::File,
+    identity: super::objects::Identity,
+    unique_mount_id: u64,
+    filesystem: u64,
+}
+
+impl UnlinkedDirectoryRoot {
+    pub fn recheck(&self, deadline: std::time::Instant) -> std::io::Result<()> {
+        if std::time::Instant::now() >= deadline {
+            return Err(std::io::Error::other("unlinked directory mount root closure deadline"));
+        }
+        let metadata = self.root.metadata()?;
+        if !metadata.is_dir() || metadata.nlink() != 0
+            || (metadata.dev(), metadata.ino()) != self.identity
+            || !unlinked_directory_filesystem(self.filesystem)
+        {
+            return Err(std::io::Error::other("unlinked directory mount root proof changed"));
+        }
+        let (unique, attributes, mask) = super::objects::unique_mount_identity(&self.root)?;
+        if unique != self.unique_mount_id
+            || !unlinked_directory_attributes(self.filesystem, attributes, mask)
+            || super::linux::filesystem_type(&self.root)? != self.filesystem
+        {
+            return Err(std::io::Error::other("unlinked directory mount root attributes changed"));
+        }
+        Ok(())
+    }
 }
 
 pub fn canonical(path: &std::path::Path) -> bool {
@@ -282,6 +331,39 @@ impl NativeView {
         { return Err(io::Error::other("mounted root changed or shadowed")); }
         Ok(NativeLocation { device, filesystem,
             path: root.clone(), _mountpoint: point })
+    }
+
+    pub fn pin_unlinked_directory_root(&self, mount: &super::namespace::NamespaceMount,
+        deadline: std::time::Instant) -> std::io::Result<UnlinkedDirectoryRoot>
+    {
+        use std::io;
+        if !self.full_root || !mount.root.is_unlinked() || self.mount(mount.id) != Some(mount)
+            || std::time::Instant::now() >= deadline || !canonical(&mount.point)
+        {
+            return Err(io::Error::other("unobservable opening-unlinked directory mount root"));
+        }
+        let relative = mount.point.strip_prefix("/").map_err(io::Error::other)?;
+        let root = super::objects::pin_beneath(&self.root,
+            if relative.as_os_str().is_empty() { std::ffi::OsStr::new(".") }
+            else { relative.as_os_str() })?;
+        let metadata = root.metadata()?;
+        if !metadata.is_dir() || metadata.nlink() != 0 {
+            return Err(io::Error::other("unqualified unlinked directory mount root type or links"));
+        }
+        let filesystem = super::linux::filesystem_type(&root)?;
+        if !unlinked_directory_filesystem(filesystem) {
+            return Err(io::Error::other("unqualified unlinked directory mount filesystem"));
+        }
+        let (unique_mount_id, attributes, mask) = super::objects::unique_mount_identity(&root)?;
+        if !unlinked_directory_attributes(filesystem, attributes, mask)
+            || filesystem != mount.filesystem || unique_mount_id != mount.unique_id
+            || device_pair(metadata.dev()) != (mount.device_major, mount.device_minor)
+        {
+            return Err(io::Error::other("unqualified unlinked directory mount root"));
+        }
+        let proof = UnlinkedDirectoryRoot { root,
+            identity: (metadata.dev(), metadata.ino()), unique_mount_id, filesystem };
+        Ok(proof)
     }
 
     /// A task can retain an exe/FD from before unshare(CLONE_NEWNS), whose

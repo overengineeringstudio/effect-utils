@@ -14,6 +14,9 @@ const LIMIT: usize = 4096;
 #[derive(Debug, PartialEq, Eq)]
 pub enum NamespaceRoot {
     Path(PathBuf),
+    /// Kernel d_unlinked spelling only: an unhashed dentry need not be dead.
+    /// Preserve the encoding, never expose its former name as a coordinate.
+    Unlinked(PathBuf),
     NamespaceObject { namespace: &'static str, inode: u64 },
 }
 
@@ -21,15 +24,23 @@ impl NamespaceRoot {
     pub fn path(&self) -> io::Result<&PathBuf> {
         match self {
             Self::Path(path) => Ok(path),
+            Self::Unlinked(_) => Err(io::Error::other("unlinked mount root has no stable filesystem coordinate")),
             Self::NamespaceObject { .. } => Err(io::Error::other("namespace object is not a filesystem coordinate")),
         }
     }
+
+    pub fn is_unlinked(&self) -> bool { matches!(self, Self::Unlinked(_)) }
 }
 
 pub(super) fn mount_root(bytes: &[u8], filesystem: u64, kind: &str) -> io::Result<NamespaceRoot> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::path::Path::new(std::ffi::OsStr::from_bytes(bytes));
     if mounts::canonical(path) { return Ok(NamespaceRoot::Path(path.to_owned())); }
+    if bytes.len() <= 4096 && bytes.strip_suffix(b"//deleted")
+        .is_some_and(|former| mounts::canonical(std::path::Path::new(std::ffi::OsStr::from_bytes(former))))
+    {
+        return Ok(NamespaceRoot::Unlinked(path.to_owned()));
+    }
     // nsfs binds identify kernel namespace objects, not paths inside a filesystem.
     // Retain these records in the complete snapshot, never as native coordinates.
     if filesystem != 0x6e736673 || kind != "nsfs" { return Err(incomplete()); }
@@ -417,6 +428,29 @@ mod tests {
         bytes[36..40].copy_from_slice(&4u32.to_ne_bytes());
         bytes[512..].copy_from_slice(b"/\0/\0tmpfs\0");
         bytes
+    }
+
+    #[test]
+    fn unlinked_kernel_root_encoding_is_opaque_and_never_a_path() {
+        let encoded = b"/nix/store/owned-source//deleted";
+        let root = mount_root(encoded, 0xef53, "ext4").unwrap();
+        assert!(root.is_unlinked());
+        assert!(root.path().is_err(), "former spelling must never authorize membership");
+        assert_eq!(root, NamespaceRoot::Unlinked(PathBuf::from(
+            std::ffi::OsString::from_vec(encoded.to_vec()))));
+        for malformed in [b"/a/../b//deleted".as_slice(), b"relative//deleted", b"//deleted"] {
+            assert!(mount_root(malformed, 0xef53, "ext4").is_err());
+        }
+        let mut bytes = record();
+        bytes[104..108].copy_from_slice(&10u32.to_ne_bytes());
+        bytes.extend_from_slice(encoded);
+        bytes.push(0);
+        let size = bytes.len() as u32;
+        bytes[..4].copy_from_slice(&size.to_ne_bytes());
+        let decoded = decode(&bytes, 0x1_0000_000b, 19).unwrap();
+        assert_eq!(decoded.root, root);
+        assert_ne!(decode(&record(), 0x1_0000_000b, 19).unwrap().root, decoded.root,
+            "a linked-to-unlinked transition still changes the sealed record");
     }
 
     fn topology_mount(id: u64, parent: u64, point: &str) -> NamespaceMount {

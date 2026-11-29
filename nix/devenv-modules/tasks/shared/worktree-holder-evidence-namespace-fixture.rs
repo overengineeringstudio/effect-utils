@@ -215,3 +215,361 @@ exec chroot "$jail" /bin/busybox sleep 300
     assert!(keeper.0.try_wait().unwrap().is_none());
     assert!(File::open(&jail).unwrap().metadata().unwrap().is_dir());
 }
+
+// These selectors re-exec in their own user/mount namespaces. They deliberately
+// fail on missing tools, kernel APIs or native backing storage; an unavailable
+// qualification environment must not look like a successful native control.
+fn isolated_unlinked_test(selector: &str, body: impl FnOnce()) {
+    const PHASE: &str = "HOLDER_UNLINKED_NAMESPACE_PARENT";
+    let namespace = File::open("/proc/self/ns/mnt").unwrap();
+    let current = objects::identity(&namespace).unwrap();
+    if let Some(parent) = std::env::var_os(PHASE) {
+        assert_ne!(parent.to_str().unwrap(), format!("{}:{}", current.0, current.1));
+        body();
+        return;
+    }
+    let output = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--mount", "--fork",
+            "--kill-child=KILL", "--propagation", "private"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", selector, "--ignored", "--nocapture"])
+        .env(PHASE, format!("{}:{}", current.0, current.1))
+        .output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    eprintln!("{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "private native namespace control failed");
+    assert_eq!(stdout.lines().filter(|line|
+        line.starts_with("test result: ok. 1 passed; 0 failed;")).count(), 1,
+        "the exact native control must execute once");
+}
+
+fn native_deadline() -> Instant { Instant::now() + Duration::from_secs(20) }
+
+fn checked_command(program: &str, arguments: &[&std::ffi::OsStr]) {
+    let output = Command::new(program).args(arguments).output().unwrap();
+    assert!(output.status.success(), "{program} failed: {}",
+        String::from_utf8_lossy(&output.stderr));
+}
+
+struct UnlinkedFixture {
+    // Drop mounts before removing only this fixture's own directory tree.
+    mounted: Vec<PathBuf>,
+    owned: OwnedDirectory,
+}
+
+impl UnlinkedFixture {
+    fn new(tmpfs: bool) -> Self {
+        let parent = std::env::var_os("HOLDER_UNLINKED_EXT4_PARENT")
+            .map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let root = parent.join(format!("holder-unlinked-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut result = Self { mounted: Vec::new(), owned: OwnedDirectory(root) };
+        if tmpfs {
+            checked_command("mount", &[std::ffi::OsStr::new("-t"),
+                std::ffi::OsStr::new("tmpfs"), std::ffi::OsStr::new("tmpfs"),
+                result.path().as_os_str()]);
+            result.mounted.push(result.path().to_owned());
+        }
+        let filesystem = super::linux::filesystem_type(&File::open(result.path()).unwrap()).unwrap();
+        assert_eq!(filesystem, if tmpfs { 0x0102_1994 } else { 0xef53 },
+            "ext4 control requires an actual ext4 parent, not an alternate filesystem");
+        for name in ["source", "target", "candidate", "other"] {
+            std::fs::create_dir(result.path().join(name)).unwrap();
+        }
+        result
+    }
+
+    fn path(&self) -> &std::path::Path { &self.owned.0 }
+
+    fn bind(&mut self, source: &std::path::Path, target: &std::path::Path) {
+        checked_command("mount", &[std::ffi::OsStr::new("--bind"),
+            source.as_os_str(), target.as_os_str()]);
+        self.mounted.push(target.to_owned());
+    }
+
+    fn bind_deleted_directory(&mut self) -> PathBuf {
+        let source = self.path().join("source");
+        let target = self.path().join("target");
+        self.bind(&source, &target);
+        std::fs::remove_dir(source).unwrap();
+        target
+    }
+}
+
+impl Drop for UnlinkedFixture {
+    fn drop(&mut self) {
+        for point in self.mounted.iter().rev() {
+            // No lazy detach: successful controls must really release each
+            // owned mount, including stacked entries, before directory cleanup.
+            let result = Command::new("umount").arg(point).output();
+            match result {
+                Ok(output) if output.status.success() => (),
+                other => {
+                    if std::thread::panicking() {
+                        eprintln!("native fixture unmount failed: {other:?}");
+                    } else {
+                        panic!("native fixture unmount failed: {other:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn directory_root_pass(tmpfs: bool) {
+    use std::os::unix::fs::MetadataExt;
+    let mut fixture = UnlinkedFixture::new(tmpfs);
+    let target = fixture.bind_deleted_directory();
+    let task = objects::pin_magic("/proc/self").unwrap();
+    let point = File::open(&target).unwrap();
+    let metadata = point.metadata().unwrap();
+    assert!(metadata.is_dir());
+    assert_eq!(metadata.nlink(), 0);
+    let identity = objects::identity(&point).unwrap();
+    let mount_id = objects::mount_id(&point).unwrap();
+    let view = mounts::NativeView::capture(&task, native_deadline()).unwrap();
+    let mount = view.mount(mount_id).expect("deleted bind must remain enumerated");
+    let proof = view.pin_unlinked_directory_root(mount, native_deadline()).unwrap();
+    proof.recheck(native_deadline()).unwrap();
+    let candidates = super::owned_kernel_test_support::fixture_set(
+        &[fixture.path().join("candidate")]);
+    let candidate_view = CandidateView::from_view(view, &candidates.scopes, native_deadline()).unwrap();
+    assert!(candidate_view.has_unlinked_directory_root(mount_id));
+    let ordinary_id = objects::mount_id(&File::open(fixture.path().join("candidate")).unwrap()).unwrap();
+    assert!(!candidate_view.has_unlinked_directory_root(ordinary_id),
+        "the proof must exempt only its own root-subtree projection");
+    candidate_view.recheck(native_deadline()).unwrap();
+    candidate_view.recheck_retained(native_deadline()).unwrap();
+    proof.recheck(native_deadline()).unwrap();
+    assert_eq!(objects::identity(&point).unwrap(), identity);
+    assert_eq!(point.metadata().unwrap().nlink(), 0);
+}
+
+#[test]
+#[ignore = "requires native ext4 parent, unshare user/mount namespaces and mount tools"]
+fn native_unlinked_ext4_directory_root_closes() {
+    isolated_unlinked_test(
+        "candidates::namespace_fixture::native_unlinked_ext4_directory_root_closes",
+        || directory_root_pass(false));
+}
+
+#[test]
+#[ignore = "requires unshare user/mount namespaces and tmpfs mount tools"]
+fn native_unlinked_tmpfs_directory_root_closes() {
+    isolated_unlinked_test(
+        "candidates::namespace_fixture::native_unlinked_tmpfs_directory_root_closes",
+        || directory_root_pass(true));
+}
+
+#[test]
+#[ignore = "requires unshare user/mount namespaces and tmpfs mount tools"]
+fn native_linked_directory_and_file_roots_are_not_exempt() {
+    isolated_unlinked_test(
+        "candidates::namespace_fixture::native_linked_directory_and_file_roots_are_not_exempt",
+        || {
+            use std::os::unix::fs::MetadataExt;
+            let mut fixture = UnlinkedFixture::new(true);
+            let source = fixture.path().join("source");
+            let target = fixture.path().join("target");
+            fixture.bind(&source, &target);
+            let task = objects::pin_magic("/proc/self").unwrap();
+            let view = mounts::NativeView::capture(&task, native_deadline()).unwrap();
+            let id = objects::mount_id(&File::open(&target).unwrap()).unwrap();
+            assert!(File::open(&target).unwrap().metadata().unwrap().nlink() > 0);
+            assert!(view.pin_unlinked_directory_root(view.mount(id).unwrap(), native_deadline()).is_err());
+            drop(view);
+            let source = fixture.path().join("file-source");
+            let target = fixture.path().join("file-target");
+            std::fs::write(&source, b"real file root").unwrap();
+            std::fs::write(&target, b"covered file").unwrap();
+            let hardlink = fixture.path().join("candidate/hardlink");
+            std::fs::hard_link(&source, &hardlink).unwrap();
+            fixture.bind(&source, &target);
+            let candidate = super::owned_kernel_test_support::fixture_set(
+                &[fixture.path().join("candidate")]);
+            for links in [2, 1, 0] {
+                if links == 1 { std::fs::remove_file(&source).unwrap(); }
+                if links == 0 { std::fs::remove_file(&hardlink).unwrap(); }
+                let point = File::open(&target).unwrap();
+                assert!(point.metadata().unwrap().is_file());
+                assert_eq!(point.metadata().unwrap().nlink(), links);
+                let view = mounts::NativeView::capture(&task, native_deadline()).unwrap();
+                let id = objects::mount_id(&point).unwrap();
+                assert!(view.pin_unlinked_directory_root(view.mount(id).unwrap(), native_deadline()).is_err(),
+                    "a regular file is never a directory-root exclusion");
+                if links < 2 {
+                    assert!(CandidateView::from_view(view, &candidate.scopes, native_deadline()).is_err(),
+                        "an unlinked file root must HOLD even with a surviving candidate hardlink");
+                }
+            }
+        });
+}
+
+#[test]
+#[ignore = "requires unshare user/mount namespaces and tmpfs mount tools"]
+fn native_linked_to_unlinked_directory_transition_holds() {
+    isolated_unlinked_test(
+        "candidates::namespace_fixture::native_linked_to_unlinked_directory_transition_holds",
+        || {
+            let mut fixture = UnlinkedFixture::new(true);
+            let source = fixture.path().join("source");
+            let target = fixture.path().join("target");
+            fixture.bind(&source, &target);
+            let task = objects::pin_magic("/proc/self").unwrap();
+            let candidates = super::owned_kernel_test_support::fixture_set(
+                &[fixture.path().join("candidate")]);
+            let view = mounts::NativeView::capture(&task, native_deadline()).unwrap();
+            let retained = CandidateView::from_view(view, &candidates.scopes, native_deadline()).unwrap();
+            std::fs::remove_dir(source).unwrap();
+            assert!(retained.recheck(native_deadline()).is_err());
+            assert!(retained.recheck_retained(native_deadline()).is_err(),
+                "closing must not enroll a newly unlinked root");
+        });
+}
+
+#[test]
+#[ignore = "requires unshare user/mount namespaces and tmpfs mount tools"]
+fn native_unlinked_root_overmount_identity_and_unique_mount_mismatch_hold() {
+    isolated_unlinked_test(
+        "candidates::namespace_fixture::native_unlinked_root_overmount_identity_and_unique_mount_mismatch_hold",
+        || {
+            let mut fixture = UnlinkedFixture::new(true);
+            let source = fixture.path().join("source");
+            let target = fixture.path().join("target");
+            let retained_source = fixture.path().join("same-root");
+            std::fs::create_dir(&retained_source).unwrap();
+            fixture.bind(&source, &target);
+            fixture.bind(&source, &retained_source);
+            std::fs::remove_dir(&source).unwrap();
+            let task = objects::pin_magic("/proc/self").unwrap();
+            let old_point = File::open(&target).unwrap();
+            let old_identity = objects::identity(&old_point).unwrap();
+            let view = mounts::NativeView::capture(&task, native_deadline()).unwrap();
+            let old_record = view.mount(objects::mount_id(&old_point).unwrap()).unwrap();
+            view.pin_unlinked_directory_root(old_record, native_deadline()).unwrap()
+                .recheck(native_deadline()).unwrap();
+            // Release the old target completely, revealing its live directory
+            // before grafting another mount. Grafting onto the S_DEAD mounted
+            // root itself is forbidden by the kernel, not a mismatch control.
+            drop(old_point);
+            checked_command("umount", &[target.as_os_str()]);
+            let index = fixture.mounted.iter().rposition(|point| point == &target).unwrap();
+            fixture.mounted.remove(index);
+            fixture.bind(&retained_source, &target);
+            let same_inode = File::open(&target).unwrap();
+            assert_eq!(objects::identity(&same_inode).unwrap(), old_identity);
+            assert_ne!(objects::mount_id(&same_inode).unwrap(), old_record.id);
+            assert!(view.pin_unlinked_directory_root(old_record, native_deadline()).is_err(),
+                "the same unlinked inode on a different unique mount must HOLD");
+            drop(same_inode);
+            checked_command("umount", &[target.as_os_str()]);
+            let index = fixture.mounted.iter().rposition(|point| point == &target).unwrap();
+            fixture.mounted.remove(index);
+            let replacement = fixture.path().join("other");
+            fixture.bind(&replacement, &target);
+            std::fs::remove_dir(&replacement).unwrap();
+            let new_point = File::open(&target).unwrap();
+            assert_ne!(objects::identity(&new_point).unwrap(), old_identity);
+            assert_ne!(objects::mount_id(&new_point).unwrap(), old_record.id);
+            assert!(view.pin_unlinked_directory_root(old_record, native_deadline()).is_err(),
+                "a real replacement must not satisfy a stale unique-mount record");
+            assert!(view.recheck(native_deadline()).is_err());
+        });
+}
+
+#[test]
+fn unlinked_directory_filesystem_policy_is_pure_not_native_coverage() {
+    for filesystem in [0xef53, 0x0102_1994] {
+        assert!(mounts::unlinked_directory_filesystem(filesystem));
+    }
+    for filesystem in [0x5846_5342, 0x8584_58f6, 0x9123_683e, 0x2fc1_2fc1,
+        0xe0f5_e1e2, 0x794c_7630, 0x6573_5546, 0, u64::MAX] {
+        assert!(!mounts::unlinked_directory_filesystem(filesystem),
+            "unsupported filesystem must HOLD: {filesystem:#x}");
+    }
+}
+
+#[test]
+fn unlinked_directory_crypto_classifier_boundary_is_pure_not_native_coverage() {
+    const ENCRYPTED: u64 = 0x800;
+    // This exercises classifier boundary policy, not a provisioned fscrypt
+    // filesystem or a fabricated native statx result.
+    assert!(mounts::unlinked_directory_attributes(0xef53, 0, ENCRYPTED));
+    assert!(!mounts::unlinked_directory_attributes(0xef53, ENCRYPTED, ENCRYPTED));
+    assert!(!mounts::unlinked_directory_attributes(0xef53, 0, 0),
+        "ext4 unknown encryption support must HOLD");
+    assert!(!mounts::unlinked_directory_attributes(0xef53, ENCRYPTED, 0));
+    assert!(mounts::unlinked_directory_attributes(0x0102_1994, 0, 0));
+    assert!(mounts::unlinked_directory_attributes(0x0102_1994, 0, ENCRYPTED));
+    for mask in [0, ENCRYPTED] {
+        assert!(!mounts::unlinked_directory_attributes(0x0102_1994, ENCRYPTED, mask));
+    }
+    for filesystem in [0, u64::MAX, 0x9123_683e, 0x2fc1_2fc1, 0xe0f5_e1e2] {
+        assert!(!mounts::unlinked_directory_attributes(filesystem, 0, ENCRYPTED),
+            "unknown or excluded filesystem cannot discharge encryption authority");
+    }
+}
+
+fn child_bind_hazard_control(unlinked: bool) -> (bool, bool, bool, bool, bool) {
+    let mut fixture = UnlinkedFixture::new(true);
+    let candidate = fixture.path().join("candidate");
+    let inside = candidate.join("inside");
+    let child = candidate.join("child");
+    let parent_alias = fixture.path().join("parent-alias");
+    for path in [&inside, &child, &parent_alias] { std::fs::create_dir(path).unwrap(); }
+    let source = fixture.path().join("source");
+    fixture.bind(&source, &inside);
+    if unlinked { std::fs::remove_dir(&source).unwrap(); }
+    let inside_id = objects::mount_id(&File::open(&inside).unwrap()).unwrap();
+    // A parent-source alias must still project the candidate subtree. This
+    // is a nonrecursive bind, not a second copy of its nested mounts.
+    let parent = fixture.path().to_owned();
+    fixture.bind(&parent, &parent_alias);
+    let mut child_devices = Vec::new();
+    for _ in 0..2 {
+        checked_command("mount", &[std::ffi::OsStr::new("-t"),
+            std::ffi::OsStr::new("tmpfs"), std::ffi::OsStr::new("tmpfs"),
+            child.as_os_str()]);
+        fixture.mounted.push(child.clone());
+        child_devices.push(objects::identity(&File::open(&child).unwrap()).unwrap().0);
+    }
+    assert_ne!(child_devices[0], child_devices[1], "real stacked superblocks required");
+    let candidates = super::owned_kernel_test_support::fixture_set(std::slice::from_ref(&candidate));
+    let task = objects::pin_magic("/proc/self").unwrap();
+    let native = mounts::NativeView::capture(&task, native_deadline()).unwrap();
+    let view = CandidateView::from_view(native, &candidates.scopes, native_deadline()).unwrap();
+    assert_eq!(view.has_unlinked_directory_root(inside_id), unlinked);
+    let inside_device = objects::identity(&File::open(&inside).unwrap()).unwrap().0;
+    let keeps_mountpoint = view.devices.contains(&inside_device);
+    let keeps_lower = view.devices.contains(&child_devices[0]);
+    let keeps_upper = view.devices.contains(&child_devices[1]);
+    let positive = |path: &std::path::Path| {
+        let outcome = candidates.matches(&File::open(path).unwrap(), &task,
+            super::protocol::ReferenceKind::Fd, native_deadline()).unwrap();
+        match outcome {
+            super::MatchOutcome::Native(matches) => !matches.is_empty(),
+            super::MatchOutcome::NeedsProxy => panic!("ordinary native candidate FD became proxy"),
+        }
+    };
+    let direct_positive = positive(&candidate);
+    let parent_positive = positive(&parent_alias.join("candidate"));
+    view.recheck(native_deadline()).unwrap();
+    view.recheck_retained(native_deadline()).unwrap();
+    let result = (keeps_mountpoint, keeps_lower, keeps_upper, direct_positive, parent_positive);
+    assert_eq!(result, (true, true, true, true, true),
+        "mountpoint, stacked children and parent-source holder proofs must survive");
+    result
+}
+
+#[test]
+#[ignore = "requires unshare user/mount namespaces, tmpfs and stacked bind mount tools"]
+fn native_unlinked_child_bind_preserves_linked_parent_mountpoint_and_stacked_hazards() {
+    isolated_unlinked_test(
+        "candidates::namespace_fixture::native_unlinked_child_bind_preserves_linked_parent_mountpoint_and_stacked_hazards",
+        || {
+            let linked = child_bind_hazard_control(false);
+            let unlinked = child_bind_hazard_control(true);
+            assert_eq!(unlinked, linked,
+                "opening root exclusion must not change ordinary child-bind behavior");
+        });
+}

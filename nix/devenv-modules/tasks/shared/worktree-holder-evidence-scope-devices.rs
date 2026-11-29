@@ -10,6 +10,7 @@ pub(super) struct CandidateView {
     pub view: mounts::NativeView,
     locations: Vec<mounts::NativeLocation>,
     pub devices: BTreeSet<u64>,
+    unlinked_roots: BTreeMap<u64, mounts::UnlinkedDirectoryRoot>,
 }
 
 impl CandidateView {
@@ -21,9 +22,19 @@ impl CandidateView {
     }
 
     pub fn from_view(view: mounts::NativeView, scopes: &[Scope], deadline: Instant) -> io::Result<Self> {
+        let mut unlinked_roots = BTreeMap::new();
+        for mount in view.mounts() {
+            bound(deadline)?;
+            if mount.root.is_unlinked() {
+                // Opening-only native authority, never the former path text.
+                // A file, live directory or excluded filesystem stays UNKNOWN.
+                unlinked_roots.insert(mount.id, view.pin_unlinked_directory_root(mount, deadline)?);
+            }
+        }
         let mut aliases = BTreeSet::<PathBuf>::new();
         for mount in view.mounts() {
             bound(deadline)?;
+            if unlinked_roots.contains_key(&mount.id) { continue; }
             for scope in scopes {
                 bound(deadline)?;
                 if mounts::device_pair(scope.location.device) != (mount.device_major, mount.device_minor) {
@@ -63,6 +74,12 @@ impl CandidateView {
                 }
             }
             if !selected { continue; }
+            if unlinked_roots.contains_key(&mount.id) {
+                // Preserve mountpoint/parent/child hazards and the device.
+                // Only this record's own physical-root subtree was discharged.
+                devices.insert(mounts::device_number(mount.device_major, mount.device_minor));
+                continue;
+            }
             let location = match view.pin_mount_root(mount, deadline) {
                 Ok(location) => location,
                 Err(error) => {
@@ -77,9 +94,13 @@ impl CandidateView {
             devices.insert(location.device);
             locations.push(location);
         }
-        let result = Self { view, locations, devices };
+        let result = Self { view, locations, devices, unlinked_roots };
         result.recheck(deadline)?;
         Ok(result)
+    }
+
+    pub fn has_unlinked_directory_root(&self, mount_id: u64) -> bool {
+        self.unlinked_roots.contains_key(&mount_id)
     }
 
     pub fn recheck(&self, deadline: Instant) -> io::Result<()> {
@@ -95,6 +116,7 @@ impl CandidateView {
     }
 
     fn recheck_locations(&self, deadline: Instant) -> io::Result<()> {
+        for proof in self.unlinked_roots.values() { proof.recheck(deadline)?; }
         for location in &self.locations {
             bound(deadline)?;
             let current = self.view.location(location.object(), deadline)?;
