@@ -534,6 +534,7 @@ impl CandidateNegativeProof<'_> {
 thread_local! {
     // Actual object callbacks, mapping batch callbacks, logical mapping pins.
     static NATIVE_PROOF_WORK: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
+    static NATIVE_DESCRIPTOR_BATCHES: Cell<usize> = const { Cell::new(0) };
 }
 #[cfg(test)]
 fn native_proof_work(reset: bool) -> (usize, usize, usize) {
@@ -561,6 +562,8 @@ impl NativeProof for CandidateNegativeProof<'_> {
     fn descriptors(&mut self, task: &TaskScope, references: &NativeReferences,
         snapshot: &std::rc::Rc<worktree_holder_proc::scopes::DescriptorSnapshot>,
         fresh: bool) -> io::Result<()> {
+        #[cfg(test)]
+        NATIVE_DESCRIPTOR_BATCHES.with(|batches| batches.set(batches.get() + 1));
         if fresh { charge_objects(self.object_count, snapshot.len())?; }
         snapshot.qualify(self.deadline)?;
         let index = self.process.task_index(task.identity.pid)?;
@@ -1329,7 +1332,7 @@ mod tests {
     #[test]
     #[ignore = "isolated root Linux, native temp filesystem, KCMP_FILES/VM/FS and mount namespaces; HOLDER_MEMORY_FIXTURE; serial"]
     fn actual_shared_descriptor_batches_keep_mount_views_and_positive_veto() {
-        use std::io::BufRead;
+        use std::io::{BufRead, Write};
         use std::os::unix::fs::MetadataExt;
         use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
         use std::rc::Rc;
@@ -1449,6 +1452,31 @@ mod tests {
                 observed.recheck(&candidates, None, &request, None, &count, deadline).unwrap();
                 assert_eq!(descriptor_proof_work(false), (contexts, contexts * fd_count),
                     "logical final closure must use fresh phase-qualified vectors with the same view split");
+                assert!(observation.roots[0].references.is_empty());
+            }
+            // Drive an actual shared FD disappearance through the production
+            // descriptor close/repair/witness route, not just the callback.
+            if !positive { candidates.begin_mapping_proof_phase(); }
+            descriptor_proof_work(true);
+            NATIVE_DESCRIPTOR_BATCHES.with(|batches| batches.set(0));
+            owner.input.as_mut().unwrap().write_all(b"c").unwrap();
+            owner.input.as_mut().unwrap().flush().unwrap();
+            let mut ack = String::new();
+            assert_ne!(owner.output.read_line(&mut ack).unwrap(), 0);
+            assert_eq!(ack.trim(), "CLOSED");
+            let closed = observed.close_descriptors(&candidates, &count, true, deadline);
+            assert!(NATIVE_DESCRIPTOR_BATCHES.with(Cell::get) > 0,
+                "the production FD repair must invoke the real batch override");
+            let (vectors, pins) = descriptor_proof_work(false);
+            if positive {
+                assert!(closed.unwrap_err().to_string().contains("lacks native negative proof"));
+                assert!(vectors <= contexts && pins <= contexts * fd_count,
+                    "retained positive snapshots veto before collecting a replacement");
+            } else {
+                closed.unwrap();
+                assert!(vectors > 0 && vectors <= 2 * contexts);
+                assert!(pins <= contexts * (2 * fd_count - 1),
+                    "initial and replacement FD snapshots have bounded per-view proof work");
                 assert!(observation.roots[0].references.is_empty());
             }
             assert!(count.get() <= OBJECT_LIMIT);

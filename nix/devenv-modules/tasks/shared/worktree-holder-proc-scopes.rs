@@ -1662,7 +1662,19 @@ impl ProcessScope {
             if let Some(table) = class.table.borrow().as_ref() {
                 for index in &class.members {
                     if self.task_present(*index, deadline)? {
-                        table.prove(&self.tasks[*index], repair, false)?;
+                        // Historical tables have no per-member References here.
+                        // Keep this exceptional witness proof independent: a
+                        // selected task's mapping/fs context cannot qualify a
+                        // different member's batch.
+                        let proof = repair.as_mut().ok_or_else(||
+                            io::Error::other("missing descriptor closing proof"))?;
+                        for snapshot in std::iter::once(&table.initial).chain(table.repairs.borrow().iter()) {
+                            snapshot.qualify(deadline)?;
+                            for (_, held) in snapshot.iter() {
+                                proof.object(&self.tasks[*index], held, ResourceKind::Fd, false)
+                                    .map_err(descriptor_proof_error)?;
+                            }
+                        }
                     }
                 }
             }

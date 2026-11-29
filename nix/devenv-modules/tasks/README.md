@@ -402,7 +402,10 @@ Only immutable kernel object qualification is retained across phases; candidate
 membership is proved afresh at closure. Per-task slot/OFD exemptions, positive
 alias proofs, reference identities and closing witnesses are never shared.
 A real shared-FILES fixture with one thread in a different mount namespace
-requires separate verdicts; retained candidate positives still veto raw repair.
+requires separate verdicts. Closing a real shared FD drives the production
+repair/witness path; retained candidate positives still veto raw repair.
+Historical tables without the other members' own resource contexts keep the
+independent per-pin witness proof, never a selected sibling's batch context.
 
 The ignored real
 `candidates::tests::actual_fd_snapshot_repair_preserves_positive_unknown_and_final_seals`

@@ -346,7 +346,9 @@ int main(int argc, char **argv) {
         /* Real retained regular FDs in one shared files_struct. */
         int descriptors = !strcmp(argv[1], "split-mount-single-fd-threads") ? 1 : 64;
         for (int index = 0; index < descriptors; ++index) {
-            if (open(argv[2], O_RDONLY | O_CLOEXEC) < 0) fail("open shared descriptor");
+            int descriptor = open(argv[2], O_RDONLY | O_CLOEXEC);
+            if (descriptor < 0) fail("open shared descriptor");
+            if (index == 0) owned_negative_fd = descriptor;
         }
     }
     if (!strcmp(argv[1], "threads") || !strcmp(argv[1], "large-threads")
