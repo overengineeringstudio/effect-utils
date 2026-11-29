@@ -1831,7 +1831,7 @@ read -r _ || :
 
     #[test]
     #[ignore = "requires controlled guest root with CAP_SYS_ADMIN and native temp filesystem; serial"]
-    fn actual_unlinked_directory_requires_disjoint_graph_and_descendant_candidate_holds() {
+    fn actual_unlinked_directory_inode_negative_keeps_candidate_alias_hold() {
         use std::process::Command;
         struct Unmount(PathBuf);
         impl Drop for Unmount {
@@ -1867,9 +1867,9 @@ read -r _ || :
         coverage.recheck(&set, deadline()).unwrap();
         set.recheck(deadline()).unwrap();
 
-        // Device mismatch alone is unsafe for a directory: this real native
-        // bind makes the candidate reachable below a different-device parent.
-        // Conservatively veto even our deleted sibling on that parent device.
+        // The unlinked directory inode is disjoint even when its device only
+        // covers a candidate alias. Independent directory/mount authority must
+        // still retain the actual candidate reachable below that parent.
         let bridge = outside.join("bridge");
         std::fs::create_dir(&bridge).unwrap();
         assert!(Command::new("mount").arg("--bind").arg(&candidate).arg(&bridge)
@@ -1882,16 +1882,18 @@ read -r _ || :
         assert!(held.scope_ledger.borrow().contains(device),
             "candidate alias's actual covering native device must enter the ledger");
         assert!(!held.fixed_descriptor_disjoint(&parent, deadline()).unwrap());
-        assert!(held.matches(&directory, &task, ReferenceKind::Fd, deadline()).is_err(),
-            "unlinked ancestor-device directory must HOLD, never use ancestor-only exclusion");
-        assert!(held.independent_native.borrow().is_empty());
+        assert!(held.nontraversing_device_disjoint(device, deadline()).unwrap(),
+            "the covering-only device is not a candidate or descendant inode device");
+        held.matches(&directory, &task, ReferenceKind::Fd, deadline()).unwrap()
+            .require_native_negative().unwrap();
+        assert_eq!(held.independent_native.borrow().len(), 1);
         let positive = held.capture_mounts(&task, deadline()).unwrap();
         assert!(positive.references().iter().any(|reference|
             reference.root_index == 0 && reference.effect == ReferenceEffect::InUse),
             "actual descendant candidate mount must produce a positive HOLD");
         held.freeze_scope_devices(deadline()).unwrap();
-        assert!(held.recheck_matches(&directory, &task, ReferenceKind::Fd,
-            Some(&positive), deadline()).is_err());
+        held.recheck_matches(&directory, &task, ReferenceKind::Fd,
+            Some(&positive), deadline()).unwrap().require_native_negative().unwrap();
         positive.recheck(&held, deadline()).unwrap();
         held.recheck(deadline()).unwrap();
         assert!(set.recheck(deadline()).is_err(), "mount generation change must veto the old proof");
