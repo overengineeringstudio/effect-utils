@@ -432,7 +432,6 @@ codec generator described in `nix/devenv-modules/tasks/README.md`, not hand-edit
 Expired v1 live proofs are disposable and regenerated from `/proc`, with explicit
 approval for no reader arm; durable histories and intents are not migrated.
 
-
 The request-bound `decodeWorktreeHolderEvidence` accepts only bounded stdout from
 the fixed trusted Rust client. It validates the complete wire schema and exact
 nonce, producer, policy, ordered unique roots and domain-separated path digest;
