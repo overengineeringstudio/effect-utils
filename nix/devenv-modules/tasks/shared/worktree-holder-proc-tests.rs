@@ -693,7 +693,7 @@ fn actual_missing_descriptor_worker() {
                 drop(unsafe { std::fs::File::from_raw_fd(fds[1]) });
             }
             "open-memfd" => {
-                unsafe extern "C" { fn memfd_create(name: *const i8, flags: u32) -> i32; }
+                unsafe extern "C" { fn memfd_create(name: *const std::ffi::c_char, flags: u32) -> i32; }
                 slot.take();
                 // SAFETY: a static terminated name; successful FD ownership
                 // transfers exactly once into the target's replacement slot.

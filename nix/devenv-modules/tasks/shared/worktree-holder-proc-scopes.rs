@@ -3036,7 +3036,7 @@ mod nonpath_descriptor_pair_tests {
     fn actual_candidate_filesystem_fifo_socket_and_namespace_are_not_nonpath() {
         use std::os::unix::net::UnixListener;
         use std::ffi::CString;
-        unsafe extern "C" { fn mkfifo(path: *const i8, mode: u32) -> i32; }
+        unsafe extern "C" { fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32; }
         let root = std::env::temp_dir().join(format!("holder-path-object-{}-{}",
             std::process::id(), linux::boot_time_ns().unwrap()));
         fs::create_dir(&root).unwrap();
