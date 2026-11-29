@@ -1271,6 +1271,23 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             return Err(error);
         }
         census.scope_frozen = true;
+        let origins = candidates.scope_device_origins(deadline)?;
+        let mut origin_count = 0;
+        for (device, sources) in &origins {
+            deadline_check(deadline)?;
+            if sources.is_empty() {
+                eprintln!("worktree-holder-evidence: census-scope-device nonce={} producer={} device={device} candidate_device={} namespace=unknown mount=unknown",
+                    request.nonce, super::PRODUCER, candidates.devices().contains(device));
+            }
+            for &(namespace, mount) in sources {
+                eprintln!("worktree-holder-evidence: census-scope-device nonce={} producer={} device={device} candidate_device={} namespace={namespace} mount={mount}",
+                    request.nonce, super::PRODUCER, candidates.devices().contains(device));
+                origin_count += 1;
+            }
+        }
+        eprintln!("worktree-holder-evidence: census-scope-ledger nonce={} producer={} devices={} origins={origin_count} truncated=false",
+            request.nonce, super::PRODUCER, origins.len());
+        drop(origins);
         census.recheck(candidates, store_client, deadline)?;
         census.observation.receipt = format!(
             "all-uid-all-task-root-scoped-census-v1 processes={} tasks={} self_role=immutable-server-bootstrap self_tgid={} self_start={} peer_tgid={} peer_start={}\n",

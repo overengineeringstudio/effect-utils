@@ -201,7 +201,7 @@ struct NativeObjectProof {
 }
 
 #[derive(Debug)]
-enum NativeExclusionScope { DisjointLedger, AncestorOnly, NamespaceDisjointLedger }
+enum NativeExclusionScope { FixedObjectDevice, NamespaceDisjointLedger }
 struct IndependentNative {
     view: Rc<CandidateView>,
     mount_id: u64,
@@ -408,8 +408,10 @@ impl CandidateSet {
             view.recheck_retained(deadline)?;
             let current = view.view.location(location.object(), deadline)?;
             let disjoint = match scope {
-                NativeExclusionScope::DisjointLedger => !self.scope_ledger.borrow().contains(location.device),
-                NativeExclusionScope::AncestorOnly => self.nontraversing_device_disjoint(location.device, deadline)?,
+                // Covering-only devices can enter the conservative directory
+                // ledger later without becoming candidate inode hazards.
+                NativeExclusionScope::FixedObjectDevice =>
+                    self.nontraversing_device_disjoint(location.device, deadline)?,
                 NativeExclusionScope::NamespaceDisjointLedger => {
                     let mut ledger = self.scope_ledger.borrow_mut();
                     !ledger.contains(location.device) && ledger.namespace_disjoint(&view.view, deadline)?
@@ -530,6 +532,23 @@ impl CandidateSet {
     pub fn freeze_scope_devices(&self, deadline: Instant) -> io::Result<()> {
         bound(deadline)?;
         self.scope_ledger.borrow_mut().freeze(self.native_view.borrow().is_none())
+    }
+
+    pub fn scope_device_origins(&self, deadline: Instant)
+        -> io::Result<BTreeMap<u64, BTreeSet<(u64, u64)>>> {
+        let mut origins: BTreeMap<_, BTreeSet<_>> = self.scope_ledger.borrow().devices()
+            .iter().map(|device| (*device, BTreeSet::new())).collect();
+        let views = self.retained_views.borrow();
+        for view in std::iter::once(&self.enrolled_view).chain(views.iter().map(Rc::as_ref)) {
+            bound(deadline)?;
+            for &(device, mount_id) in &view.ledger_origins {
+                origins.get_mut(&device)
+                    .ok_or_else(|| io::Error::other("native scope origin absent from ledger"))?
+                    .insert((view.view.namespace_id(), mount_id));
+            }
+        }
+        bound(deadline)?;
+        Ok(origins)
     }
 
     pub fn matches(&self, file: &File, task_scope: &File, kind: ReferenceKind,
@@ -922,12 +941,9 @@ impl CandidateSet {
                     if location.device != identity.dev || location.filesystem != filesystem {
                         return Err(io::Error::other("fixed native backing changed"));
                     }
-                    let scope = if self.scope_ledger.borrow().contains(identity.dev) {
-                        NativeExclusionScope::AncestorOnly
-                    } else { NativeExclusionScope::DisjointLedger };
                     self.independent_native.borrow_mut().push(IndependentNative {
                         view: Rc::clone(view), mount_id: identity.mount_id, location,
-                        scope });
+                        scope: NativeExclusionScope::FixedObjectDevice });
                     self.fixed_native_mounts.borrow_mut().insert(key);
                     return Ok(MatchOutcome::Native(NativeMatches::Empty));
                 }
@@ -969,10 +985,8 @@ impl CandidateSet {
                 if !retained.iter().any(|proof|
                     proof.view.view.namespace_id() == view.view.namespace_id() && proof.mount_id == mount.id)
                 {
-                    let scope = if self.scope_ledger.borrow().contains(identity.dev) {
-                        NativeExclusionScope::AncestorOnly
-                    } else { NativeExclusionScope::DisjointLedger };
-                    retained.push(IndependentNative { view: Rc::clone(view), mount_id: mount.id, location, scope });
+                    retained.push(IndependentNative { view: Rc::clone(view), mount_id: mount.id,
+                        location, scope: NativeExclusionScope::FixedObjectDevice });
                 }
                 bound(deadline)?;
                 return Ok(MatchOutcome::Native(NativeMatches::Empty));
@@ -1414,6 +1428,69 @@ assert status == 0
             .unwrap().require_native_negative().unwrap();
         assert!(set.object_proofs.borrow().is_empty());
         coverage.recheck(&set, deadline()).unwrap();
+        set.recheck(deadline()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires isolated root Linux with CAP_SYS_ADMIN and mount tooling"]
+    fn actual_fixed_object_closure_survives_covering_only_ledger_growth() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Child, Command, Stdio};
+        struct Mounted(PathBuf);
+        impl Drop for Mounted {
+            fn drop(&mut self) { let _ = Command::new("umount").arg(&self.0).status(); }
+        }
+        struct NamespaceChild(Child);
+        impl Drop for NamespaceChild {
+            fn drop(&mut self) {
+                self.0.stdin.take();
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        let outside = fixture.0.join("outside");
+        std::fs::create_dir(&candidate).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        assert!(Command::new("mount").args(["-t", "tmpfs", "-o", "size=4m", "tmpfs"])
+            .arg(&outside).status().unwrap().success());
+        let _outside = Mounted(outside.clone());
+        std::fs::write(outside.join("payload"), b"noncandidate inode").unwrap();
+        let file = File::open(outside.join("payload")).unwrap();
+        let device = file.metadata().unwrap().dev();
+        let task = objects::pin_magic("/proc/self").unwrap();
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        assert!(!set.scope_ledger.borrow().contains(device));
+        set.matches(&file, &task, ReferenceKind::Map, deadline()).unwrap()
+            .require_native_negative().unwrap();
+        let coverage = set.capture_mounts(&task, deadline()).unwrap();
+        let script = r#"
+set -eu
+mount --bind "$1" "$2"
+printf 'READY\n'
+read -r _ || :
+"#;
+        let child = Command::new("unshare").args(["--mount", "--propagation", "private", "sh", "-c", script, "--"])
+            .args([&outside, &fixture.0]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = NamespaceChild(child);
+        let mut ready = String::new();
+        BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+        assert_eq!(ready, "READY\n");
+        let foreign_task = objects::pin_magic(format!("/proc/{}", child.0.id())).unwrap();
+        let foreign = set.pin_task_view(&foreign_task, deadline()).unwrap();
+        let covering = foreign.view.mounts().find(|mount| mount.point == fixture.0).unwrap();
+        assert_eq!((covering.device_major, covering.device_minor), mounts::device_pair(device));
+        assert!(set.scope_ledger.borrow().contains(device),
+            "a covering-only native mount contributes to the conservative directory ledger");
+        assert!(set.nontraversing_device_disjoint(device, deadline()).unwrap(),
+            "covering-only growth does not place this fixed inode below a candidate");
+        let origins = set.scope_device_origins(deadline()).unwrap();
+        assert!(origins[&device].contains(&(foreign.view.namespace_id(), covering.id)),
+            "the receipt must name the actual namespace and selected covering mount");
+        set.freeze_scope_devices(deadline()).unwrap();
+        set.recheck_matches(&file, &task, ReferenceKind::Map, Some(&coverage), deadline())
+            .unwrap().require_native_negative().unwrap();
         set.recheck(deadline()).unwrap();
     }
 

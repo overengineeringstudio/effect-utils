@@ -160,6 +160,10 @@ task-view cache before freezing. After freeze a genuine newly discovered task
 may contribute a freshly captured view only if its devices are a subset of the
 immutable frozen set; its captured/retained ownership is still charged. Device
 expansion or an unretained contribution remains UNKNOWN.
+The frozen-ledger diagnostic receipt names every device and its actual selected
+mount contributions by retained namespace and mount ID. Covering-only growth is
+therefore distinguishable from a candidate-descendant device; an absent native
+origin is explicitly unknown rather than invented.
 The census independently recloses every retained mount contribution, including
 those belonging to a subsequently proven departed task. Departed contributions
 close through their pinned namespace, root and mount objects without reopening
@@ -190,9 +194,11 @@ device at or below every candidate alias, including covered kernel mount
 records. An unlinked directory cannot gain entries; only its own inode membership
 is discharged. A candidate bind alias retains the candidate device and stays
 positive; a different-device descendant mount, even covered, vetoes exclusion.
-Final closure repeats the appropriate ledger or alias-graph proof; later
-descendant mounts veto an earlier negative. Conservative dircap/shmem ledgers
-remain unchanged, and directories never use fixed-descriptor exclusion. Exact store
+Final fixed-object closure rechecks native backing identity and repeats the
+candidate-root/descendant alias-graph proof, even if its device was absent from
+the directory ledger at opening. A later covering-only contribution is not a
+backing change; a later descendant still vetoes the earlier negative.
+Conservative dircap/shmem ledgers remain unchanged, and directories never use fixed-descriptor exclusion. Exact store
 positives, same-filesystem candidate protection, overlay/FUSE protection and the EROFS block-device
 requirement remain unchanged; this is not a generic deleted-object exemption.
 The fixed-object proof derives an append-only positive descendant-device hazard

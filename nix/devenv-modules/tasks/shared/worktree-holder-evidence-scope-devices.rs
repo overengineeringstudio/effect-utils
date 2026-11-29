@@ -10,6 +10,9 @@ pub(super) struct CandidateView {
     pub view: mounts::NativeView,
     locations: Vec<mounts::NativeLocation>,
     pub devices: BTreeSet<u64>,
+    // Actual selected (device, mount-ID) contributions, not all same-device
+    // records. The enclosing native view retains their namespace identity.
+    pub ledger_origins: Vec<(u64, u64)>,
     unlinked_roots: BTreeMap<u64, mounts::UnlinkedDirectoryRoot>,
 }
 
@@ -61,6 +64,7 @@ impl CandidateView {
         }
         let mut locations = Vec::new();
         let mut devices = BTreeSet::new();
+        let mut ledger_origins = Vec::new();
         for mount in view.mounts() {
             bound(deadline)?;
             let mut selected = false;
@@ -78,6 +82,7 @@ impl CandidateView {
                 // Preserve mountpoint/parent/child hazards and the device.
                 // Only this record's own physical-root subtree was discharged.
                 devices.insert(mounts::device_number(mount.device_major, mount.device_minor));
+                ledger_origins.push((mounts::device_number(mount.device_major, mount.device_minor), mount.id));
                 continue;
             }
             let location = match view.pin_mount_root(mount, deadline) {
@@ -88,13 +93,15 @@ impl CandidateView {
                     // physical device and complete, rechecked kernel record;
                     // do not invent a NativeLocation or discard its coverage.
                     devices.insert(mounts::device_number(mount.device_major, mount.device_minor));
+                    ledger_origins.push((mounts::device_number(mount.device_major, mount.device_minor), mount.id));
                     continue;
                 }
             };
             devices.insert(location.device);
+            ledger_origins.push((location.device, mount.id));
             locations.push(location);
         }
-        let result = Self { view, locations, devices, unlinked_roots };
+        let result = Self { view, locations, devices, ledger_origins, unlinked_roots };
         result.recheck(deadline)?;
         Ok(result)
     }
@@ -187,6 +194,8 @@ impl ScopeLedger {
     }
 
     pub fn contains(&self, device: u64) -> bool { self.devices.contains(&device) }
+
+    pub fn devices(&self) -> &BTreeSet<u64> { &self.devices }
 
     pub fn namespace_disjoint(&mut self, view: &mounts::NativeView, deadline: Instant) -> io::Result<bool> {
         if !self.namespace_devices.contains_key(&view.namespace_id()) {
