@@ -1720,12 +1720,15 @@ mod tests {
 
         // The absence proof supplies no retained generation. A later live PID
         // must be rejected by both the selection and final emission boundary.
+        let baseline = numbers("/proc", deadline).unwrap().into_iter()
+            .filter_map(|pid| ProcessWitness::capture(pid, deadline).unwrap()).collect::<Vec<_>>();
+        require_final_process_coverage(&baseline, deadline).unwrap();
         let live = Owned(Command::new("sleep").arg("60").stdin(Stdio::null())
             .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
         let error = PendingSelection::capture(&retained, [live.0.id()], &mut clean, deadline)
             .and_then(|selection| selection.seal(&mut clean, &mut retained, deadline)).err().unwrap();
         assert_eq!(error.to_string(), "new live process not captured");
-        let error = require_final_process_coverage(&retained, deadline).err().unwrap();
+        let error = require_final_process_coverage(&baseline, deadline).err().unwrap();
         assert_eq!(error.to_string(), "new process after final census seal");
     }
 
@@ -1733,9 +1736,13 @@ mod tests {
     #[ignore = "owned private PID namespace with HOLDER_OWNED_PID_NAMESPACE=1; root; serial"]
     fn actual_esrch_departure_cannot_cover_reused_live_pid() {
         use std::process::{Child, Command, Stdio};
+        use std::os::unix::fs::MetadataExt;
         assert_eq!(std::env::var("HOLDER_OWNED_PID_NAMESPACE").as_deref(), Ok("1"));
         let namespace = File::open("/proc/self/ns/pid").unwrap();
-        assert!(linux::pid_namespace_parent(&namespace).unwrap().is_some(),
+        // PROC_PID_INIT_INO is the kernel's reserved genuine initial namespace
+        // identity, also used by linux::pid_namespace_parent. NS_GET_PARENT on
+        // our own non-initial namespace cannot see its ancestor and EPERMs.
+        assert_ne!(namespace.metadata().unwrap().ino(), 0xeffffffc,
             "never modify the host's initial PID allocator");
         struct Owned(Child);
         impl Drop for Owned {
@@ -1751,8 +1758,8 @@ mod tests {
         let mut survey = ProcessSurvey::new("00000000000000000000000000000000");
         let selected = PendingSelection::capture(&baseline, [pid], &mut survey, deadline).unwrap();
         assert!(matches!(selected.witnesses[0], SelectionWitness::EsrchAbsent(value) if value == pid));
-        // This sysctl is per PID namespace. The native parent check above and
-        // the isolated fixture marker are mandatory before touching it.
+        // This sysctl is per PID namespace. The native non-initial identity
+        // check above and isolated fixture marker are mandatory before writing.
         std::fs::write("/proc/sys/kernel/ns_last_pid", pid.checked_sub(1).unwrap().to_string()).unwrap();
         let replacement = Owned(Command::new("sleep").arg("60").stdin(Stdio::null())
             .stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());

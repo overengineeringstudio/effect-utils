@@ -180,18 +180,19 @@ protective; matching only the candidate root's device is insufficient.
 A separate listed-native-mount proof may qualify an unlinked regular FD,
 regular mapping, FIFO FD or directory FD only through its actual pinned native
 mount root. Device/filesystem/mount identity and the existing filesystem
-allowlist still apply. A directory requires complete conservative scope-ledger
-disjointness, including all candidate aliases and their covering/descendant
-mounts, even covered kernel records. A different-device candidate mounted below
-the directory therefore vetoes exclusion. Directory traversal/parent authority
-still requires the independent dircap qualification.
-A fixed, nontraversing regular inode or FIFO may instead use an object-specific
-ancestor-only proof: its device differs from every actual candidate root, and
-every enrolled and retained native graph excludes that device at or below every
-candidate alias, including covered kernel mount records. Final closure repeats
-the appropriate ledger or alias-graph proof; later descendant mounts veto an
-earlier negative. The conservative dircap/shmem ledger is never relaxed, and
-directories never use ancestor-only or fixed-descriptor exclusion. Exact store
+allowlist still apply. Directory traversal/parent authority requires the
+independent conservative dircap qualification; inode exclusion never discharges
+`..` or directory capability authority.
+A fixed regular inode, FIFO, or unlinked native directory FD may use an
+inode-specific ancestor-only proof: its device differs from every actual
+candidate root, and every enrolled and retained native graph excludes that
+device at or below every candidate alias, including covered kernel mount
+records. An unlinked directory cannot gain entries; only its own inode membership
+is discharged. A candidate bind alias retains the candidate device and stays
+positive; a different-device descendant mount, even covered, vetoes exclusion.
+Final closure repeats the appropriate ledger or alias-graph proof; later
+descendant mounts veto an earlier negative. Conservative dircap/shmem ledgers
+remain unchanged, and directories never use fixed-descriptor exclusion. Exact store
 positives, same-filesystem candidate protection, overlay/FUSE protection and the EROFS block-device
 requirement remain unchanged; this is not a generic deleted-object exemption.
 The fixed-object proof derives an append-only positive descendant-device hazard
