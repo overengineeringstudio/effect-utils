@@ -518,9 +518,13 @@ diagnostics share the existing 64-process record cap and do not affect UNKNOWN.
 Failure records include first-observed `comm_hex`, start and proc identity only
 when sealed against the retained first-sighting pidfd. Failure-time exit does not
 substitute a later numeric PID's name. Descriptor and mapping-closing context
-retain their typed native causes: ENOENT/ESRCH may enroll native departure
-reconciliation, but outer errors stay non-retryable and retained capabilities
-still require qualification. Permission, unsupported and opaque failures remain
+retain their typed native causes: ENOENT/ESRCH and native mapping-generation
+churn may enroll retained-pidfd departure reconciliation. Mapping membership,
+object, incomplete-capture and closing changes remain UNKNOWN while the owner
+lives; exhaustion still preserves every old/replacement pin and the same budget.
+Arbitrary interruptions or matching error text are not native lifecycle evidence.
+Outer errors stay non-retryable and retained capabilities require qualification.
+Permission, unsupported and opaque failures remain
 UNKNOWN; no budget is refunded. Departures are reconciled after the final
 admission batch as well as before it.
 Closing captures retain their lifetime limit of three: successful retained
@@ -718,7 +722,7 @@ a later reconciliation. Only readiness of that generation's native process
 pidfd and successful qualification of every retained capability discharge the
 failure. The consumed departure cannot clear a later failure after numeric PID
 reuse; new live generations still require admission. Permission, unsupported,
-positive, resource-instability and deadline failures stay sticky. Positive root
+positive, untyped resource-instability and deadline failures stay sticky. Positive root
 references and all retained pins remain intact; no missing-PID or dead-leader
 shortcut grants absence.
 

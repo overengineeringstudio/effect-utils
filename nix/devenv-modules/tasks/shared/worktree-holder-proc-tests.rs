@@ -1386,7 +1386,8 @@ fn actual_mapping_reuse_worker() {
     }
 }
 
-fn mapping_reuse_case(initial: &str, replacement: &'static str, expect_hold: bool) {
+fn mapping_reuse_case(initial: &'static str, replacement: &'static str,
+    expect_hold: bool, exhaust_closing: bool) {
     use std::io::{BufRead, Write};
     use std::os::unix::fs::MetadataExt;
     use std::{cell::{Cell, RefCell}, rc::Rc};
@@ -1447,6 +1448,7 @@ fn mapping_reuse_case(initial: &str, replacement: &'static str, expect_hold: boo
     worker.borrow_mut().ack();
     let pid = worker.borrow().child.id();
     let deadline = Instant::now() + Duration::from_secs(30);
+    let witness = scopes::ProcessWitness::capture(pid, deadline).unwrap().unwrap();
     let charged = Rc::new(Cell::new(0usize));
     let mut process = scopes::ProcessScope::discover(pid, deadline).unwrap();
     process.use_memory_classes(scopes::MemoryClasses::with_budget(Rc::clone(&charged), 1048576)).unwrap();
@@ -1456,8 +1458,13 @@ fn mapping_reuse_case(initial: &str, replacement: &'static str, expect_hold: boo
     let hook_worker = Rc::clone(&worker);
     scopes::descriptor_capture_hook(Some(Box::new(move |stage| {
         if matches!(stage, scopes::DescriptorCaptureStage::MapPinned(tid, identity)
-            if tid == pid && identity == old) && !hook_fired.replace(true) {
-            hook_worker.borrow_mut().replace(replacement);
+            if tid == pid && (identity == old || (exhaust_closing && identity == replacement_identity)))
+            && (exhaust_closing || !hook_fired.get()) {
+            hook_fired.set(true);
+            let target = if exhaust_closing && matches!(stage,
+                scopes::DescriptorCaptureStage::MapPinned(_, identity) if identity == replacement_identity)
+            { initial } else { replacement };
+            hook_worker.borrow_mut().replace(target);
         }
     })));
     let _hook = Hook;
@@ -1477,9 +1484,26 @@ fn mapping_reuse_case(initial: &str, replacement: &'static str, expect_hold: boo
     if !expect_hold || initial == "candidate" {
         assert!(seen.borrow().contains(&old), "old pinned mapping must be proved before recapture");
     }
+    if exhaust_closing {
+        let error = captured.err().expect("persistent real map replacement must exhaust closing");
+        assert!(error.to_string().contains("process mapping closing passes exhausted"));
+        assert!(scopes::process_lifecycle_error(&error),
+            "typed native churn may enroll a retained whole-group departure witness");
+        assert!(!witness.terminated().unwrap(),
+            "mapping churn alone must not claim that the live owner departed");
+        assert!(seen.borrow().contains(&old) && seen.borrow().contains(&replacement_identity),
+            "every retained old/replacement object must undergo native negative proof");
+        worker.borrow_mut().child.kill().unwrap();
+        worker.borrow_mut().child.wait().unwrap();
+        assert!(witness.departed_without_replacement(deadline).unwrap(),
+            "only actual retained-pidfd exit can discharge this generation");
+        return;
+    }
     if expect_hold {
         assert!(captured.is_err(), "old or newly captured holder-positive must never become negative");
         assert!(seen.borrow().contains(&candidate), "the native mapped candidate must cause the veto");
+        assert!(!scopes::process_lifecycle_error(captured.as_ref().err().unwrap()),
+            "a candidate-positive repair failure never becomes lifecycle evidence");
     } else {
         let references = captured.unwrap().unwrap();
         assert!(references.mappings.iter().any(|(_, held)| held.identity == old),
@@ -1498,19 +1522,20 @@ fn mapping_reuse_case(initial: &str, replacement: &'static str, expect_hold: boo
 #[test]
 #[ignore = "requires isolated Linux root with native map_files visibility"]
 fn actual_same_mapping_range_reuse_closes_and_retains_both_objects() {
-    mapping_reuse_case("outside", "replacement", false);
+    mapping_reuse_case("outside", "replacement", false, false);
+    mapping_reuse_case("outside", "replacement", false, true);
 }
 
 #[test]
 #[ignore = "requires isolated Linux root with native map_files visibility"]
 fn actual_replaced_mapping_keeps_old_holder_positive() {
-    mapping_reuse_case("candidate", "replacement", true);
+    mapping_reuse_case("candidate", "replacement", true, false);
 }
 
 #[test]
 #[ignore = "requires isolated Linux root with native map_files visibility"]
 fn actual_mapping_range_reuse_cannot_hide_new_holder_positive() {
-    mapping_reuse_case("outside", "candidate", true);
+    mapping_reuse_case("outside", "candidate", true, false);
 }
 
 /// Privileged lane: isolated host-root Linux, KCMP_VM/KCMP_FILES, pidfs,

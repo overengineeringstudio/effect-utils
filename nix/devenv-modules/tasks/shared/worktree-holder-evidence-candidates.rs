@@ -200,6 +200,7 @@ struct NativeObjectProof {
     outcomes: [Option<NativeMatches>; 6],
 }
 
+#[derive(Debug)]
 enum NativeExclusionScope { DisjointLedger, AncestorOnly, NamespaceDisjointLedger }
 struct IndependentNative {
     view: Rc<CandidateView>,
@@ -401,7 +402,7 @@ impl CandidateSet {
         // reopen a departed task's proc entries.
         for view in self.retained_views.borrow().iter() { view.recheck_retained(deadline)?; }
         for coverage in self.failed_coverages.borrow().iter() { coverage.recheck_retained(self, deadline)?; }
-        for proof in self.independent_native.borrow().iter() {
+        for (index, proof) in self.independent_native.borrow().iter().enumerate() {
             let IndependentNative { view, mount_id, location, scope } = proof;
             bound(deadline)?;
             view.recheck_retained(deadline)?;
@@ -414,12 +415,23 @@ impl CandidateSet {
                     !ledger.contains(location.device) && ledger.namespace_disjoint(&view.view, deadline)?
                 }
             };
+            let current_mount = objects::mount_id(location.object())?;
             if !disjoint
-                || objects::mount_id(location.object())? != *mount_id
+                || current_mount != *mount_id
                 || current.device != location.device
                 || !objects::native_filesystem_type(current.filesystem, current.device)
                 || current.filesystem != location.filesystem || current.path != location.path
-            { return Err(io::Error::other("independent native backing changed")); }
+            {
+                let old_path = location.path.as_os_str().as_bytes();
+                let new_path = current.path.as_os_str().as_bytes();
+                return Err(io::Error::other(format!(
+                    "independent native backing changed proof={index} ns={} scope={scope:?} disjoint={disjoint} mount={mount_id}:{current_mount} dev={}:{} fs={:#x}:{:#x} native={} path_equal={} path_len={}:{} path_prefix={:02x?}:{:02x?}",
+                    view.view.namespace_id(), location.device, current.device,
+                    location.filesystem, current.filesystem,
+                    objects::native_filesystem_type(current.filesystem, current.device),
+                    current.path == location.path, old_path.len(), new_path.len(),
+                    &old_path[..old_path.len().min(16)], &new_path[..new_path.len().min(16)])));
+            }
             view.recheck_retained(deadline)?;
         }
         for origin in self.inherited_origins.borrow().iter() {

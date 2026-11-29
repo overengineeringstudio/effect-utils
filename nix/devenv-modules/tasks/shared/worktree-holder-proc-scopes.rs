@@ -296,6 +296,25 @@ pub fn task_membership_changed(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|cause| cause.is::<TaskMembershipChanged>())
 }
 
+#[derive(Clone, Copy, Debug)]
+enum MappingGenerationChanged {
+    IncompleteCapture,
+    Membership,
+    Object,
+    Closing,
+}
+impl std::fmt::Display for MappingGenerationChanged {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::IncompleteCapture => "incomplete mapping capture",
+            Self::Membership => "task mapping membership changed",
+            Self::Object => "process mapping object changed",
+            Self::Closing => "task mappings changed during closing seal",
+        })
+    }
+}
+impl std::error::Error for MappingGenerationChanged {}
+
 #[derive(Debug)]
 struct ProcessGenerationChanged;
 impl std::fmt::Display for ProcessGenerationChanged {
@@ -334,6 +353,7 @@ impl std::error::Error for ResourceProofFailure {
 pub fn process_lifecycle_error(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(3)
         || error.get_ref().is_some_and(|cause| cause.is::<ProcessGenerationChanged>())
+        || error.get_ref().is_some_and(|cause| cause.is::<MappingGenerationChanged>())
         || error.get_ref().and_then(|cause| cause.downcast_ref::<ResourceProofFailure>())
             .is_some_and(|failure| process_lifecycle_error(failure.cause()))
 }
@@ -969,7 +989,7 @@ fn check_mappings(pins: &[(String, Held)], task: &TaskScope, deadline: Instant,
     if names.windows(2).any(|pair| pair[0] == pair[1])
         || !names.iter().map(String::as_str).eq(pins.iter().map(|(name, _)| name.as_str()))
     {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "task mapping membership changed"));
+        return Err(io::Error::new(io::ErrorKind::Interrupted, MappingGenerationChanged::Membership));
     }
     let base = scope_path(&task.mapping_scope);
     for (name, held) in pins {
@@ -979,7 +999,7 @@ fn check_mappings(pins: &[(String, Held)], task: &TaskScope, deadline: Instant,
             // A closing read can itself pin a new holder. Retain and prove
             // that object before recapture, even if it vanishes immediately.
             changed.push((name.clone(), actual));
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "process mapping object changed"));
+            return Err(io::Error::new(io::ErrorKind::Interrupted, MappingGenerationChanged::Object));
         }
         if objects::identity(&held.file)? != held.identity
             || objects::mount_id(&held.file)? != held.mount {
@@ -987,7 +1007,7 @@ fn check_mappings(pins: &[(String, Held)], task: &TaskScope, deadline: Instant,
         }
     }
     if mapping_observations(&task.mapping_scope, deadline)? != names {
-        return Err(io::Error::new(io::ErrorKind::Interrupted, "task mappings changed during closing seal"));
+        return Err(io::Error::new(io::ErrorKind::Interrupted, MappingGenerationChanged::Closing));
     }
     task.recheck(deadline)
 }
@@ -2207,7 +2227,7 @@ impl References {
                 let snapshots = self.memory.repairs.borrow();
                 let latest = snapshots.last().unwrap_or(&self.mappings);
                 if self.memory.incomplete.get() {
-                    Err(io::Error::new(io::ErrorKind::Interrupted, "incomplete mapping capture"))
+                    Err(io::Error::new(io::ErrorKind::Interrupted, MappingGenerationChanged::IncompleteCapture))
                 } else { check_mappings(latest, task, deadline, &mut changed) }
             };
             if !changed.is_empty() {
@@ -2335,6 +2355,19 @@ mod descriptor_failure_tests {
             cause: std::io::Error::other("unqualified mapping"),
         });
         assert!(!super::process_lifecycle_error(&error));
+        for change in [super::MappingGenerationChanged::IncompleteCapture,
+            super::MappingGenerationChanged::Membership, super::MappingGenerationChanged::Object,
+            super::MappingGenerationChanged::Closing] {
+            let error = std::io::Error::other(super::ResourceProofFailure::MappingClosing {
+                passes: super::PROCESS_CLOSING_PASSES,
+                cause: std::io::Error::new(std::io::ErrorKind::Interrupted, change),
+            });
+            assert!(super::process_lifecycle_error(&error),
+                "native mapping churn is eligible only for later retained-pidfd exit proof");
+        }
+        assert!(!super::process_lifecycle_error(&std::io::Error::new(
+            std::io::ErrorKind::Interrupted, "process mapping object changed")),
+            "a matching string or arbitrary interruption is not typed native evidence");
     }
 
     #[test]
