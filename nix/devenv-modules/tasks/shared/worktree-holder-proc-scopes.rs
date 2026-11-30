@@ -3343,6 +3343,9 @@ mod nonpath_descriptor_pair_tests {
         let mut resources = Vec::new();
         for index in 0..process.tasks.len() {
             if let Some(references) = process.collect_resources(index, deadline, Some(&mut proof)).unwrap() {
+                // Match the production collector's initial physical-table
+                // reservation; sharing claims it once, before later witnesses.
+                proof.reserve(references.uncharged_descriptor_pin_count()).unwrap();
                 resources.push((index, references));
             }
         }
