@@ -669,10 +669,17 @@ An unavailable discovery scope reports `scope_available=false`, not zero usage.
 The budget event retains `start`, `epoch`, `pair_used`, `pair_limit`,
 `closing_used` and `closing_limit`. `membership_diagnostics_hex` is hex-encoded
 Debug text of the exact recorded tuple `(ordinary_used, ordinary_limit,
-exempt_used, exempt_limit, round_records)`; `closing_events_hex` similarly
-retains the bounded closing/class-seal causes and descriptor-pair round
-observations. These are single whitespace-free journal fields, not raw paths,
-and preserve the recorded native trace rather than rerunning membership tests.
+exempt_used, exempt_limit, round_records)`. `closing_events_retained` and
+`closing_events_omitted` report the bounded closing ledger's counts. Each retained
+record is emitted separately as `census-closing-event`, with the same validated
+`nonce`, compiled `producer`, `phase`, `pid`, `start`, zero-based `index` and
+hex-encoded Debug `record_hex`. At most 64 records with 256-byte causes are
+retained; every retained closing/class-seal cause and descriptor-pair round
+observation is emitted without additional truncation. Splitting the records
+keeps individual events below journald's 48 KiB line limit instead of packing
+the entire ledger into one oversized field. Hex fields are whitespace-free,
+contain no raw paths, and preserve the recorded native trace rather than
+rerunning membership tests.
 The records remain in nonce/producer-authenticated journal exports; they do not
 extend the response wire format, grant proof, change classification or checks,
 refund budgets, or alter the original deadline or any proof policy.

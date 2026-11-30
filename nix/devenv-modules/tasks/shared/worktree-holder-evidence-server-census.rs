@@ -79,10 +79,14 @@ fn report_scope_failure(nonce: &str, pid: u32, process: Option<&ProcessScope>,
     if let Some(process) = process {
         let (epoch, pair_used, pair_limit, closing_used, closing_limit) =
             process.descriptor_budget_counts();
-        eprintln!("worktree-holder-evidence: census-descriptor-budget nonce={nonce} producer={} phase={phase} pid={pid} start={} epoch={epoch} pair_used={pair_used} pair_limit={pair_limit} closing_used={closing_used} closing_limit={closing_limit} membership_diagnostics_hex={} closing_events_hex={}",
+        let (closing_events, closing_events_omitted) = process.closing_diagnostics();
+        eprintln!("worktree-holder-evidence: census-descriptor-budget nonce={nonce} producer={} phase={phase} pid={pid} start={} epoch={epoch} pair_used={pair_used} pair_limit={pair_limit} closing_used={closing_used} closing_limit={closing_limit} membership_diagnostics_hex={} closing_events_retained={} closing_events_omitted={closing_events_omitted}",
             super::PRODUCER, process.identity.start,
-            DiagnosticDebugHex(process.membership_diagnostics()),
-            DiagnosticDebugHex(process.closing_diagnostics()));
+            DiagnosticDebugHex(process.membership_diagnostics()), closing_events.len());
+        for (index, record) in closing_events.iter().enumerate() {
+            eprintln!("worktree-holder-evidence: census-closing-event nonce={nonce} producer={} phase={phase} pid={pid} start={} index={index} record_hex={}",
+                super::PRODUCER, process.identity.start, DiagnosticDebugHex(record));
+        }
     }
 }
 

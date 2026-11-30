@@ -1735,7 +1735,7 @@ impl ProcessScope {
             self.shared_membership_passes, SHARED_MEMBERSHIP_PASSES, &self.membership_diagnostics)
     }
 
-    pub fn closing_diagnostics(&self) -> impl std::fmt::Debug + '_ {
+    pub fn closing_diagnostics(&self) -> (std::cell::Ref<'_, Vec<ClosingDiagnostic>>, usize) {
         (self.closing_diagnostics.borrow(), self.closing_diagnostics_omitted.get())
     }
 
