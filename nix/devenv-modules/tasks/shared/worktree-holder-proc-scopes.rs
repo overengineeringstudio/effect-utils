@@ -1496,7 +1496,8 @@ impl ProcessScope {
             let old_repairs = references.table.repairs.borrow().len();
             match check_descriptors(&references.table, &self.tasks[index], deadline, &mut proof, &self.fd_repair_passes) {
                 Ok(()) => (),
-                Err(error) if matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
+                Err(error) if descriptor_instability(&error).is_some()
+                    || matches!(error.kind(), io::ErrorKind::Interrupted | io::ErrorKind::NotFound) => {
                     self.close_missing_descriptors(index, references, deadline, &mut proof)
                         .map_err(descriptor_proof_error)?;
                 }
@@ -1571,6 +1572,11 @@ impl ProcessScope {
     }
 
     pub fn descriptor_class_count(&self) -> usize { self.file_classes.len() }
+    /// Diagnostics only: never begins an epoch or refunds either allowance.
+    pub fn descriptor_budget_counts(&self) -> (u64, usize, usize, usize, usize) {
+        (self.resource_epoch.get(), self.fd_repair_passes.get(), FD_SNAPSHOT_PASSES,
+            self.closing_passes.get(), PROCESS_CLOSING_PASSES)
+    }
     #[cfg(test)]
     pub(crate) fn closing_pass_counts(&self) -> [usize; 5] {
         let counts = self.closing_counts.get();
@@ -2878,7 +2884,7 @@ mod nonpath_descriptor_pair_tests {
     use std::time::Duration;
 
     #[derive(Clone, Copy)]
-    enum Case { Pipe, Candidate, Vanished, Memfd, NewCandidate, EndlessNumbers }
+    enum Case { Pipe, FinalClassBudget, Candidate, Vanished, Memfd, NewCandidate, EndlessNumbers }
 
     struct Worker {
         child: Child, input: Option<ChildStdin>, output: io::BufReader<ChildStdout>,
@@ -2957,10 +2963,17 @@ mod nonpath_descriptor_pair_tests {
         let original_pins = references.descriptor_pin_count();
         let original_charge = charged.get();
         let fixture = Rc::clone(&worker);
+        let seal_count = Rc::new(Cell::new(0));
+        let observed_seals = Rc::clone(&seal_count);
         descriptor_capture_hook(Some(Box::new(move |stage| {
             match stage {
                 DescriptorCaptureStage::BeforeSeal(target) if target == pid => {
-                    fixture.borrow_mut().command(if matches!(case, Case::Memfd) { "open-memfd" } else { "open-pipe" });
+                    observed_seals.set(observed_seals.get() + 1);
+                    if !matches!(case, Case::FinalClassBudget)
+                        || observed_seals.get() <= FD_SNAPSHOT_PASSES
+                        || observed_seals.get() == FD_SNAPSHOT_PASSES + 2 {
+                        fixture.borrow_mut().command(if matches!(case, Case::Memfd) { "open-memfd" } else { "open-pipe" });
+                    }
                 }
                 DescriptorCaptureStage::NonpathBeforePin(target, number) if target == pid && number == slot => {
                     match case {
@@ -2991,6 +3004,24 @@ mod nonpath_descriptor_pair_tests {
                 assert!(charged.get() > original_charge, "new pins consume the cumulative budget");
                 process.finish_resource_phase(resources.iter().map(|(index, references)| (*index, references)),
                     deadline, Some(&mut **proof.as_mut().unwrap())).unwrap();
+            }
+            Case::FinalClassBudget => {
+                for _ in 0..FD_SNAPSHOT_PASSES {
+                    check_descriptors(&references.table, &process.tasks[*index], deadline,
+                        &mut proof, &process.fd_repair_passes).unwrap();
+                }
+                assert_eq!(process.fd_repair_passes.get(), FD_SNAPSHOT_PASSES,
+                    "consume real retained native-negative pipe repairs, never inject budget state");
+                process.finish_resource_phase(resources.iter().map(|(index, references)| (*index, references)),
+                    deadline, Some(&mut **proof.as_mut().unwrap())).unwrap();
+                assert!(seal_count.get() >= FD_SNAPSHOT_PASSES + 2,
+                    "drive the final physical class seal after real pair-budget exhaustion");
+                assert_eq!(process.closing_pass_counts(), [1, 1, 0, 0, 0],
+                    "the exhausted final pair enters exactly one existing successful process witness");
+                assert_eq!(process.descriptor_budget_counts().1, FD_SNAPSHOT_PASSES,
+                    "the process witness cannot refund the phase's exhausted pair allowance");
+                assert_eq!(process.descriptor_budget_counts().4, PROCESS_CLOSING_PASSES);
+                assert_eq!(budget.get(), 0, "no independent test allowance was used");
             }
             Case::Candidate => {
                 assert!(check_descriptors(&references.table, &process.tasks[*index], deadline, &mut proof, &budget).is_err());
@@ -3068,6 +3099,9 @@ mod nonpath_descriptor_pair_tests {
         assert!(!nonpath_descriptor(&namespace).unwrap(), "namespace custody stays strict");
     }
 
+    #[test]
+    #[ignore = "requires root native pidfd/KCMP task visibility"]
+    fn actual_final_class_pair_exhaustion_uses_existing_closing_witness() { run(Case::FinalClassBudget); }
     #[test]
     #[ignore = "requires root native pidfd/KCMP task visibility"]
     fn actual_pipe_churn_closes_with_retained_charged_shared_table() { run(Case::Pipe); }

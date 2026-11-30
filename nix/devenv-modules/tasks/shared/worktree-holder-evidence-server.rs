@@ -151,7 +151,12 @@ fn serve_once(deadline: Instant) -> io::Result<()> {
     };
     let expires=started.checked_add(protocol::TTL_NS).ok_or_else(||io::Error::other("boot clock overflow"))?;
     let mut response=Response {nonce:request.nonce.clone(),kind:request.kind,producer_id:PRODUCER.into(),policy_id:POLICY.into(),host_id,boot_id,capture:Capture {started_boot_ns:started,finished_boot_ns:started,expires_boot_ns:expires},scope:Scope {complete:false,process_count:0,task_count:0,namespaces,requested_paths_digest:paths_digest,digest:String::new()},roots:Vec::new()};
+    let mut response_round = 0u64;
     let output=response_fixed_point(deadline,|| {
+        response_round = response_round.saturating_add(1);
+        let elapsed_ns = linux::boot_time_ns().ok().map(|now| now.saturating_sub(started));
+        eprintln!("worktree-holder-evidence: census-response-round nonce={} producer={} round={} elapsed_ns={:?}",
+            request.nonce, PRODUCER, response_round, elapsed_ns);
         closing_seal = "pre-response-alias";
         if let Some(census)=&census { census.recheck_aliases(deadline)?; }
         let observation=match &mut census {

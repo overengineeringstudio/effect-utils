@@ -1549,7 +1549,15 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                         seal = "departed-process-mounts";
                         process.recheck_retained(candidates, deadline)?;
                     }
-                    result => result?,
+                    Err(error) => {
+                        let (epoch, pair_used, pair_limit, closing_used, closing_limit) =
+                            process.scope.descriptor_budget_counts();
+                        eprintln!("worktree-holder-evidence: census-descriptor-budget nonce={} producer={} phase=response-closing pid={} start={} epoch={} pair_used={} pair_limit={} closing_used={} closing_limit={}",
+                            self.request.nonce, super::PRODUCER, process.scope.identity.pid,
+                            process.scope.identity.start, epoch, pair_used, pair_limit, closing_used, closing_limit);
+                        return Err(error);
+                    }
+                    Ok(()) => (),
                 }
             }
             pid = None;

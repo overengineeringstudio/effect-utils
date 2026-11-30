@@ -375,6 +375,14 @@ Missing-before-pin uncertainty or exhaustion of the pair-repair budget invokes
 the bounded process-local closing witness: at most three follow-up process
 passes capture every live task's root/cwd/executable and mappings, and each
 kernel-qualified FD class once, using all actual task/native mount views.
+The final physical-class seal uses that same witness for typed pair exhaustion,
+not just raw missing/interrupted errors. The five pair repairs reset per resource
+phase, including response closure; the three process-closing passes remain
+lifetime-cumulative and neither fallback nor diagnostics refunds either allowance.
+The native final-class control spends all five repairs on real retained,
+native-negative pipe snapshots before requiring that existing closing witness.
+Response-round and failing-process budget diagnostics expose convergence and
+exhaustion without changing the original deadline or any seal.
 Every retained object, including all earlier incomplete passes, must prove
 native-negative; the successful complete pass must reclose every resource table,
 task generation, credentials, namespaces and whole-process membership. No
