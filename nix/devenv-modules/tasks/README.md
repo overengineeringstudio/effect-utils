@@ -211,6 +211,29 @@ mount root. Device/filesystem/mount identity and the existing filesystem
 allowlist still apply. Directory traversal/parent authority requires the
 independent conservative dircap qualification; inode exclusion never discharges
 `..` or directory capability authority.
+
+A regular unlinked FD or file-backed mapping can also be native **Empty** on
+the candidate's own filesystem when its actual listed mount is a covering
+ancestor, not inside a candidate. This requires stable live dev/ino/mount ID,
+zero links at opening and closing, the existing native-filesystem allowlist,
+and a pinned matching mount root. Opaque/deleted or absent roots, roots inside
+candidate native paths, and mountpoints under any candidate alias stay HOLD;
+overlay/FUSE/proxy rules, store positives and directory authority are unchanged.
+There is no invented root-relative reference or retained-byte attribution.
+The root-only numeric observation counter is not a unique-inode or byte count.
+Neither this proof nor an FD/mapping batch containing it is memoized:
+`O_TMPFILE` can acquire a link, so every later phase must read the live pin.
+After relinking, its old anonymous dentry may lack a coordinate and become
+UNKNOWN rather than positive, even for a new non-candidate link. That is a
+deliberate availability cost; it must never replay its former Empty. A fresh
+FD through a candidate link remains ordinary RetainedBytes evidence, and the
+candidate directory FD independently remains InUse.
+
+Mapping repair diagnostics report numeric old/fresh ranges and added/removed
+ranges plus seen/new `(dev, ino, mount ID)` identities from already captured,
+charged pins. `/proc/PID/map_files` contains file-backed mappings, not anonymous
+heap/stack/VDSo ranges. The diagnostics neither exempt map churn nor recapture
+extra pins; the original three repair passes and all closing seals remain.
 A fixed regular inode, FIFO, or unlinked native directory FD may use an
 inode-specific ancestor-only proof: its device differs from every actual
 candidate root, and every enrolled and retained native graph excludes that

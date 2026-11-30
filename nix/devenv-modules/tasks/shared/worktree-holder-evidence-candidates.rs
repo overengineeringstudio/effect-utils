@@ -178,6 +178,9 @@ pub struct CandidateSet {
     empty_outcomes: Rc<Vec<MatchOutcome>>,
     object_proofs: RefCell<BTreeMap<NativeObjectKey, NativeObjectProof>>,
     fixed_native_mounts: RefCell<BTreeSet<(usize, u64)>>,
+    // Also invalidates aggregate reuse for a proof containing mutable nlink-0
+    // membership. This is unattributed root-side observation accounting only.
+    unlinked_regular_observations: Cell<u64>,
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -201,7 +204,7 @@ struct NativeObjectProof {
 }
 
 #[derive(Debug)]
-enum NativeExclusionScope { FixedObjectDevice, NamespaceDisjointLedger }
+enum NativeExclusionScope { FixedObjectDevice, NamespaceDisjointLedger, UnlinkedRegular }
 struct IndependentNative {
     view: Rc<CandidateView>,
     mount_id: u64,
@@ -371,6 +374,7 @@ impl CandidateSet {
             descendant_devices: RefCell::new(NativeDescendants::default()),
             object_proofs: RefCell::new(BTreeMap::new()),
             fixed_native_mounts: RefCell::new(BTreeSet::new()),
+            unlinked_regular_observations: Cell::new(0),
             descriptor_proofs: RefCell::new(BTreeMap::new()),
             proof_contexts: Cell::new(0), empty_outcomes: Rc::new(Vec::new()) })
     }
@@ -412,6 +416,8 @@ impl CandidateSet {
                 // ledger later without becoming candidate inode hazards.
                 NativeExclusionScope::FixedObjectDevice =>
                     self.nontraversing_device_disjoint(location.device, deadline)?,
+                NativeExclusionScope::UnlinkedRegular =>
+                    self.unlinked_regular_mount_safe(view, *mount_id, deadline)?,
                 NativeExclusionScope::NamespaceDisjointLedger => {
                     let mut ledger = self.scope_ledger.borrow_mut();
                     !ledger.contains(location.device) && ledger.namespace_disjoint(&view.view, deadline)?
@@ -609,6 +615,7 @@ impl CandidateSet {
             return Ok(Rc::clone(&entry.outcomes));
         }
         let context = resources.mapping_context(task, deadline)?;
+        let unlinked_epoch = self.unlinked_regular_observations.get();
         let mut outcomes = Vec::with_capacity(snapshot.len());
         #[cfg(any(test, holder_owned_kernel_tests))]
         MAPPING_PROOF_WORK.with(|work| { let (misses, pins) = work.get(); work.set((misses + 1, pins)); });
@@ -628,7 +635,8 @@ impl CandidateSet {
         }
         view.recheck(deadline)?;
         let outcomes = Rc::new(outcomes);
-        if revision == self.scope_ledger.borrow().mapping_proof_revision() {
+        if revision == self.scope_ledger.borrow().mapping_proof_revision()
+            && unlinked_epoch == self.unlinked_regular_observations.get() {
             if self.proof_contexts.get() >= 262144 {
                 return Err(io::Error::other("mapping proof context capacity"));
             }
@@ -672,6 +680,7 @@ impl CandidateSet {
             return Ok(Rc::clone(&entry.outcomes));
         }
         let context = resources.mapping_context(task, deadline)?;
+        let unlinked_epoch = self.unlinked_regular_observations.get();
         let mut outcomes = Vec::with_capacity(snapshot.len());
         #[cfg(any(test, holder_owned_kernel_tests))]
         DESCRIPTOR_PROOF_WORK.with(|work| { let (vectors, pins) = work.get(); work.set((vectors + 1, pins)); });
@@ -687,7 +696,8 @@ impl CandidateSet {
         let outcomes = Rc::new(outcomes);
         if !context.covers(task, resources, deadline)? { return Ok(outcomes); }
         view.recheck(deadline)?;
-        if revision == self.scope_ledger.borrow().mapping_proof_revision() {
+        if revision == self.scope_ledger.borrow().mapping_proof_revision()
+            && unlinked_epoch == self.unlinked_regular_observations.get() {
             if self.proof_contexts.get() >= 262144 {
                 return Err(io::Error::other("resource proof context capacity"));
             }
@@ -803,10 +813,8 @@ impl CandidateSet {
         Ok(disjoint)
     }
 
-    fn index_descendant_devices(&self, view: &CandidateView, index: &mut NativeDescendants,
-        deadline: Instant) -> io::Result<()> {
-        // These loops only derive paths/sets from immutable native records.
-        // Bound every 64 work items, never reset/extend the original deadline.
+    fn native_candidate_aliases(&self, view: &CandidateView, deadline: Instant)
+        -> io::Result<BTreeSet<PathBuf>> {
         let mut remaining = 0u8;
         let mut checkpoint = || -> io::Result<()> {
             if remaining == 0 {
@@ -818,8 +826,6 @@ impl CandidateSet {
         let mut aliases = BTreeSet::new();
         for mount in view.view.mounts() {
             checkpoint()?;
-            #[cfg(test)]
-            { index.scanned_records += 1; }
             if view.has_unlinked_directory_root(mount.id) { continue; }
             for scope in &self.scopes {
                 checkpoint()?;
@@ -840,6 +846,43 @@ impl CandidateSet {
                 }
             }
         }
+        Ok(aliases)
+    }
+
+    fn unlinked_regular_mount_safe(&self, view: &CandidateView, mount_id: u64,
+        deadline: Instant) -> io::Result<bool> {
+        let mount = view.view.mount(mount_id)
+            .ok_or_else(|| io::Error::other("unlinked regular mount absent from retained view"))?;
+        // Deleted/opaque roots cannot be used as coordinates. A shared covering
+        // ancestor is allowed; a root at/below a candidate is not.
+        let root = mount.root.path()?;
+        for scope in &self.scopes {
+            bound(deadline)?;
+            if mounts::device_pair(scope.location.device) == (mount.device_major, mount.device_minor)
+                && root.starts_with(&scope.location.path) { return Ok(false); }
+        }
+        for alias in self.native_candidate_aliases(view, deadline)? {
+            bound(deadline)?;
+            if mount.point.starts_with(alias) { return Ok(false); }
+        }
+        Ok(true)
+    }
+
+    fn index_descendant_devices(&self, view: &CandidateView, index: &mut NativeDescendants,
+        deadline: Instant) -> io::Result<()> {
+        // These loops only derive paths/sets from immutable native records.
+        // Bound every 64 work items, never reset/extend the original deadline.
+        let mut remaining = 0u8;
+        let mut checkpoint = || -> io::Result<()> {
+            if remaining == 0 {
+                bound(deadline)?;
+                remaining = 63;
+            } else { remaining -= 1; }
+            Ok(())
+        };
+        let aliases = self.native_candidate_aliases(view, deadline)?;
+        #[cfg(test)]
+        { index.scanned_records += view.view.mounts().count(); }
         for mount in view.view.mounts() {
             checkpoint()?;
             #[cfg(test)]
@@ -886,6 +929,11 @@ impl CandidateSet {
     {
         bound(deadline)?;
         let NativeMatch { metadata, identity, effect, filesystem } = native;
+        #[cfg(test)]
+        tests::UNLINK_AFTER_MATCH_METADATA.with(|pending| -> io::Result<()> {
+            if let Some(path) = pending.borrow_mut().take() { std::fs::remove_file(path)?; }
+            Ok(())
+        })?;
         // A directory can cross mounts and walk parents, unlike a fixed inode.
         // Only a complete namespace with NO ledger device closes that route.
         // Its own listed, visible native backing remains mandatory; inherited
@@ -962,6 +1010,40 @@ impl CandidateSet {
                 return Ok(MatchOutcome::Native(NativeMatches::Empty));
             }
         }
+        if matches!(kind, ReferenceKind::Fd | ReferenceKind::Map)
+            && metadata.is_file() && metadata.nlink() == 0
+            && objects::native_filesystem_type(filesystem, identity.dev)
+            && self.unlinked_regular_mount_safe(view, identity.mount_id, deadline)?
+        {
+            let mount = view.view.mount(identity.mount_id)
+                .ok_or_else(|| io::Error::other("unlinked regular mount vanished"))?;
+            let location = view.view.pin_mount_root(mount, deadline)?;
+            let after = file.metadata()?;
+            if location.device != identity.dev || location.filesystem != filesystem
+                || !same_identity(&object_identity(file)?, &identity)
+                || !after.is_file() || after.nlink() != 0
+            { return Err(io::Error::other("unlinked regular membership changed")); }
+            let mut retained = self.independent_native.borrow_mut();
+            if !retained.iter().any(|proof| Rc::ptr_eq(&proof.view, view)
+                && proof.mount_id == mount.id && matches!(proof.scope, NativeExclusionScope::UnlinkedRegular))
+            {
+                if retained.len() >= protocol::MAX_REFERENCES {
+                    return Err(io::Error::other("independent native backing capacity"));
+                }
+                retained.push(IndependentNative { view: Rc::clone(view), mount_id: mount.id,
+                    location, scope: NativeExclusionScope::UnlinkedRegular });
+            }
+            let observations = self.unlinked_regular_observations.get().checked_add(1)
+                .ok_or_else(|| io::Error::other("unlinked regular observation overflow"))?;
+            self.unlinked_regular_observations.set(observations);
+            if observations <= 16 || observations.is_power_of_two() {
+                eprintln!("worktree-holder-evidence: unlinked-regular-native-empty observations={observations} unattributed=true");
+            }
+            bound(deadline)?;
+            // Never memoize this per inode, mount or aggregate batch: O_TMPFILE
+            // can acquire a name, so every later phase must read live nlink.
+            return Ok(MatchOutcome::Native(NativeMatches::Empty));
+        }
         // Current unlinked inode membership, including a directory inode, is
         // disjoint when neither a candidate nor any candidate-descendant mount
         // uses its device. A covering-only ancestor cannot place that inode
@@ -983,7 +1065,8 @@ impl CandidateSet {
                 { return Err(io::Error::other("independent native object changed")); }
                 let mut retained = self.independent_native.borrow_mut();
                 if !retained.iter().any(|proof|
-                    proof.view.view.namespace_id() == view.view.namespace_id() && proof.mount_id == mount.id)
+                    proof.view.view.namespace_id() == view.view.namespace_id() && proof.mount_id == mount.id
+                        && matches!(proof.scope, NativeExclusionScope::FixedObjectDevice))
                 {
                     retained.push(IndependentNative { view: Rc::clone(view), mount_id: mount.id,
                         location, scope: NativeExclusionScope::FixedObjectDevice });
@@ -1143,6 +1226,7 @@ pub mod owned_kernel_test_support {
             descendant_devices: RefCell::new(NativeDescendants::default()),
             object_proofs: RefCell::new(BTreeMap::new()),
             fixed_native_mounts: RefCell::new(BTreeSet::new()),
+            unlinked_regular_observations: Cell::new(0),
             descriptor_proofs: RefCell::new(BTreeMap::new()),
             proof_contexts: Cell::new(0), empty_outcomes: Rc::new(Vec::new()) }
     }
@@ -1153,6 +1237,12 @@ pub mod owned_kernel_test_support {
 mod tests {
     use super::*;
     use super::owned_kernel_test_support::{fixture_set, mapping_proof_work};
+
+    thread_local! {
+        // Deterministic native unlink between the opening metadata observation
+        // and membership resolution. Absent from production builds.
+        pub(super) static UNLINK_AFTER_MATCH_METADATA: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    }
 
     #[test]
     fn membership_is_component_scoped_not_a_string_prefix() {
@@ -2951,5 +3041,188 @@ read -r _ || :
         assert!(absent.matches(&detached, &task, ReferenceKind::Fd, deadline()).is_err());
         advance.send(()).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "isolated Linux root, ext4 TMPDIR and native mount queries; serial"]
+    fn actual_unlinked_regular_covering_ext4_mount_is_native_empty() {
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        std::fs::create_dir(&candidate).unwrap();
+        let path = candidate.join("removed");
+        std::fs::write(&path, b"retained").unwrap();
+        let file = File::open(&path).unwrap();
+        assert_eq!(linux::filesystem_type(&file).unwrap(), 0xef53, "native ext4 coverage");
+        std::fs::remove_file(&path).unwrap();
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        let task = objects::pin_magic("/proc/self").unwrap();
+        set.matches(&file, &task, ReferenceKind::Fd, deadline()).unwrap()
+            .require_native_negative().unwrap();
+        assert!(set.unlinked_regular_observations.get() > 0);
+        assert!(set.fixed_native_mounts.borrow().is_empty());
+        assert!(set.object_proofs.borrow().is_empty());
+        let coverage = set.capture_mounts(&task, deadline()).unwrap();
+        set.freeze_scope_devices(deadline()).unwrap();
+        for _ in 0..2 {
+            set.recheck(deadline()).unwrap();
+            set.recheck_matches(&file, &task, ReferenceKind::Fd, Some(&coverage), deadline()).unwrap()
+                .require_native_negative().unwrap();
+        }
+        assert!(set.unlinked_regular_observations.get() >= 3);
+    }
+
+    struct OwnedMount(PathBuf);
+    impl Drop for OwnedMount {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("umount").arg("-l").arg(&self.0).status();
+        }
+    }
+
+    #[test]
+    #[ignore = "isolated Linux root, private mount namespace and native tmpfs; serial"]
+    fn actual_unlinked_regular_covering_tmpfs_mount_is_native_empty() {
+        let fixture = Fixture::new();
+        assert!(std::process::Command::new("mount").args(["-t", "tmpfs", "tmpfs"])
+            .arg(&fixture.0).status().unwrap().success());
+        let _mounted = OwnedMount(fixture.0.clone());
+        let candidate = fixture.0.join("candidate");
+        std::fs::create_dir(&candidate).unwrap();
+        let path = candidate.join("removed");
+        std::fs::write(&path, b"retained").unwrap();
+        let file = File::open(&path).unwrap();
+        assert_eq!(linux::filesystem_type(&file).unwrap(), shmem::TMPFS);
+        std::fs::remove_file(&path).unwrap();
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        set.matches(&file, &objects::pin_magic("/proc/self").unwrap(),
+            ReferenceKind::Fd, deadline()).unwrap().require_native_negative().unwrap();
+        assert!(set.unlinked_regular_observations.get() > 0,
+            "same candidate filesystem must use the listed native proof, not internal shmem");
+    }
+
+    #[test]
+    #[ignore = "isolated Linux root, private mount namespace and native bind mount; serial"]
+    fn actual_unlinked_regular_bind_inside_candidate_stays_unknown() {
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        let outside = fixture.0.join("outside");
+        let alias = candidate.join("alias");
+        std::fs::create_dir(&candidate).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir(&alias).unwrap();
+        std::fs::write(outside.join("removed"), b"retained").unwrap();
+        assert!(std::process::Command::new("mount").arg("--bind")
+            .arg(&outside).arg(&alias).status().unwrap().success());
+        let _mounted = OwnedMount(alias.clone());
+        let file = File::open(alias.join("removed")).unwrap();
+        std::fs::remove_file(outside.join("removed")).unwrap();
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        assert!(set.matches(&file, &objects::pin_magic("/proc/self").unwrap(),
+            ReferenceKind::Fd, deadline()).is_err());
+        assert_eq!(set.unlinked_regular_observations.get(), 0);
+    }
+
+    #[test]
+    #[ignore = "isolated Linux root and native filesystem; deterministic native unlink boundary; serial"]
+    fn actual_linked_to_unlinked_regular_during_proof_stays_unknown() {
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        std::fs::create_dir(&candidate).unwrap();
+        let path = candidate.join("removed");
+        std::fs::write(&path, b"retained").unwrap();
+        let file = File::open(&path).unwrap();
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        UNLINK_AFTER_MATCH_METADATA.with(|pending| *pending.borrow_mut() = Some(path.clone()));
+        let result = set.matches(&file, &objects::pin_magic("/proc/self").unwrap(),
+            ReferenceKind::Fd, deadline());
+        UNLINK_AFTER_MATCH_METADATA.with(|pending| assert!(pending.borrow().is_none()));
+        assert!(!path.exists() && file.metadata().unwrap().nlink() == 0);
+        assert!(result.is_err());
+        assert_eq!(set.unlinked_regular_observations.get(), 0);
+    }
+
+    #[test]
+    #[ignore = "isolated Linux root, ext4 TMPDIR, KCMP and packaged HOLDER_MEMORY_FIXTURE; serial"]
+    fn actual_otmpfile_relink_never_reuses_empty_descriptor_or_mapping_proof() {
+        use std::io::{BufRead, Write};
+        use std::process::{Child, ChildStdin, Command, Stdio};
+        use worktree_holder_proc::scopes::ProcessScope;
+        struct Worker { child: Child, input: Option<ChildStdin> }
+        impl Drop for Worker {
+            fn drop(&mut self) { self.input.take(); let _ = self.child.wait(); }
+        }
+        let fixture = Fixture::new();
+        let candidate = fixture.0.join("candidate");
+        std::fs::create_dir(&candidate).unwrap();
+        std::fs::create_dir(fixture.0.join("outside")).unwrap();
+        assert_eq!(linux::filesystem_type(&File::open(&candidate).unwrap()).unwrap(), 0xef53);
+        let executable = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .or_else(|| option_env!("HOLDER_MEMORY_FIXTURE").map(std::ffi::OsString::from)).unwrap();
+        let mut child = Command::new(executable).arg("unlinked-regular").arg(&fixture.0)
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let input = child.stdin.take();
+        let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut worker = Worker { child, input };
+        let mut ready = String::new();
+        assert_ne!(output.read_line(&mut ready).unwrap(), 0);
+        let fields = ready.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(fields[0], "READY");
+        assert_eq!(fields[1].parse::<u32>().unwrap(), worker.child.id());
+        let fd = fields[2].parse::<u32>().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        let process = ProcessScope::discover(worker.child.id(), deadline).unwrap();
+        let _phase = process.resource_phase(deadline).unwrap();
+        let index = process.tasks.iter().position(|task| task.identity.pid == worker.child.id()).unwrap();
+        let task = &process.tasks[index];
+        let resources = process.collect_resources(index, deadline, None).unwrap().unwrap();
+        let held = &resources.descriptors.iter().find(|(number, _)| *number == fd).unwrap().1;
+        assert_eq!(held.file.metadata().unwrap().nlink(), 0);
+        let set = fixture_set(std::slice::from_ref(&candidate));
+        let descriptors = set.descriptor_matches(&resources, &resources.descriptors, task, None, false, deadline).unwrap();
+        let position = resources.descriptors.iter().position(|(number, _)| *number == fd).unwrap();
+        descriptors[position].require_native_negative().unwrap();
+        let mappings = set.mapping_matches(&resources, &resources.mappings, task, None, false, deadline).unwrap();
+        assert!(mappings.iter().all(|outcome| outcome.require_native_negative().is_ok()));
+        assert!(set.unlinked_regular_observations.get() >= 2, "real FD and real mmap were qualified");
+        assert!(set.descriptor_proofs.borrow().is_empty());
+        assert!(set.mapping_proofs.borrow().is_empty());
+        let coverage = set.capture_mounts(&task.scope, deadline).unwrap();
+        set.freeze_scope_devices(deadline).unwrap();
+        set.begin_mapping_proof_phase();
+        set.descriptor_matches(&resources, &resources.descriptors, task, Some(&coverage), true, deadline).unwrap();
+        set.mapping_matches(&resources, &resources.mappings, task, Some(&coverage), true, deadline).unwrap();
+        assert!(set.descriptor_proofs.borrow().is_empty() && set.mapping_proofs.borrow().is_empty());
+        worker.input.as_mut().unwrap().write_all(b"l").unwrap();
+        let mut linked = String::new();
+        assert_ne!(output.read_line(&mut linked).unwrap(), 0);
+        assert_eq!(linked, "LINKED\n");
+        assert_eq!(held.file.metadata().unwrap().nlink(), 1);
+        // Same phase and then a new phase: neither batch may replay its old
+        // Empty. Anonymous dentry coordinates may instead fail closed.
+        for phase in 0..2 {
+            if phase != 0 { set.begin_mapping_proof_phase(); }
+            let assert_protective = |result: io::Result<MatchOutcome>| {
+                if let Ok(outcome) = result {
+                    assert!(matches!(outcome, MatchOutcome::Native(matches) if !matches.is_empty()));
+                }
+            };
+            assert_protective(set.recheck_matches(&held.file, &task.scope,
+                ReferenceKind::Fd, Some(&coverage), deadline));
+            assert!(set.descriptor_matches(&resources, &resources.descriptors,
+                task, Some(&coverage), true, deadline).is_err());
+            assert!(set.mapping_matches(&resources, &resources.mappings,
+                task, Some(&coverage), true, deadline).is_err());
+            set.recheck(deadline).unwrap();
+        }
+        let fresh = File::open(candidate.join("relinked")).unwrap();
+        let MatchOutcome::Native(matches) = set.recheck_matches(&fresh, &task.scope,
+            ReferenceKind::Fd, Some(&coverage), deadline).unwrap() else { panic!("native named positive lost") };
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].root_index, 0);
+        assert_eq!(matches[0].relative_path, "relinked");
+        assert_eq!(matches[0].effect, ReferenceEffect::RetainedBytes);
+        let directory = File::open(&candidate).unwrap();
+        let MatchOutcome::Native(matches) = set.recheck_matches(&directory, &task.scope,
+            ReferenceKind::Fd, Some(&coverage), deadline).unwrap() else { panic!("native dirfd lost") };
+        assert!(matches.iter().any(|matched| matched.effect == ReferenceEffect::InUse));
     }
 }

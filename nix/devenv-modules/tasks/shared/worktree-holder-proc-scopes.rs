@@ -2530,6 +2530,25 @@ impl References {
             task.recheck(deadline)?;
             let (pins, incomplete) = capture_mappings(task, deadline)?;
             let snapshot = MappingSnapshot::new(pins, &self.memory.budget, deadline)?;
+            // Diagnostics only: map_files already excludes no-file anonymous
+            // VMAs. Distinguish range splits from genuinely new backing objects
+            // using only the pins already charged by this ordinary repair.
+            {
+                let prior = self.memory.repairs.borrow();
+                let latest = prior.last().unwrap_or(&self.mappings);
+                let seen: BTreeSet<_> = std::iter::once(&self.mappings).chain(prior.iter())
+                    .flat_map(|pins| pins.iter().map(|(_, held)| (held.identity, held.mount))).collect();
+                let fresh: BTreeSet<_> = snapshot.iter()
+                    .map(|(_, held)| (held.identity, held.mount)).collect();
+                let added = snapshot.iter().filter(|(name, _)|
+                    latest.binary_search_by(|(old, _)| old.cmp(name)).is_err()).count();
+                let removed = latest.iter().filter(|(name, _)|
+                    snapshot.binary_search_by(|(new, _)| new.cmp(name)).is_err()).count();
+                eprintln!("worktree-holder-evidence: mapping-repair-delta pid={} pass={} old_ranges={} fresh_ranges={} added_ranges={} removed_ranges={} seen_identities={} fresh_identities={} new_identities={} known_identities={} incomplete={}",
+                    task.identity.pid, self.memory.passes.get(), latest.len(), snapshot.len(),
+                    added, removed, seen.len(), fresh.len(), fresh.difference(&seen).count(),
+                    fresh.intersection(&seen).count(), incomplete);
+            }
             self.memory.repairs.borrow_mut().push(Rc::clone(&snapshot));
             self.memory.incomplete.set(incomplete);
             self.prove_mapping_snapshot(&snapshot, task, repair)?;

@@ -468,11 +468,40 @@ static int late_threads_fixture(int holder) {
     return 0;
 }
 
+/* Owned O_TMPFILE fixture: keep the same FD and mmap across a real linkat.
+ * Each command ACK follows the completed syscall; EOF closes all references. */
+static int unlinked_regular_fixture(const char *directory) {
+    char outside[4096], linked[4096];
+    int length = snprintf(outside, sizeof outside, "%s/outside", directory);
+    if (length < 0 || (size_t)length >= sizeof outside) return 64;
+    length = snprintf(linked, sizeof linked, "%s/candidate/relinked", directory);
+    if (length < 0 || (size_t)length >= sizeof linked) return 64;
+    int descriptor = open(outside, O_TMPFILE | O_RDWR | O_CLOEXEC, 0600);
+    if (descriptor < 0) fail("owned O_TMPFILE");
+    if (ftruncate(descriptor, 4096)) fail("owned O_TMPFILE length");
+    void *mapping = mmap(NULL, 4096, PROT_READ, MAP_SHARED, descriptor, 0);
+    if (mapping == MAP_FAILED) fail("owned O_TMPFILE mmap");
+    printf("READY %ld %d\n", (long)getpid(), descriptor);
+    if (fflush(stdout)) fail("owned O_TMPFILE readiness");
+    for (;;) {
+        char command;
+        ssize_t count;
+        do { count = read(STDIN_FILENO, &command, 1); } while (count < 0 && errno == EINTR);
+        if (!count) break;
+        if (count != 1 || command != 'l') return 65;
+        if (linkat(descriptor, "", AT_FDCWD, linked, AT_EMPTY_PATH)) fail("owned O_TMPFILE linkat");
+        if (write(STDOUT_FILENO, "LINKED\n", 7) != 7) fail("owned O_TMPFILE acknowledgement");
+    }
+    if (munmap(mapping, 4096) || close(descriptor)) fail("owned O_TMPFILE release");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 3) return 64;
     alarm(40);
     program_path = argv[0];
     candidate_path = argv[2];
+    if (!strcmp(argv[1], "unlinked-regular")) return unlinked_regular_fixture(argv[2]);
     if (!strcmp(argv[1], "late-threads")) return late_threads_fixture(0);
     if (!strcmp(argv[1], "late-holder-threads")) return late_threads_fixture(LATE_FILES | LATE_FS | LATE_HOLDER);
     if (!strcmp(argv[1], "late-files-threads")) return late_threads_fixture(LATE_FILES);
