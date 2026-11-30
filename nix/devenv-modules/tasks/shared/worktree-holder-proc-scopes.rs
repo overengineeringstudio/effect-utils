@@ -1460,7 +1460,7 @@ impl ProcessScope {
                     && task.shares_membership_context(&self.tasks[index], deadline));
                 shared_only &= shared;
                 #[cfg(test)]
-                descriptor_capture_step(DescriptorCaptureStage::MembershipClassified(tid, shared));
+                descriptor_capture_step(DescriptorCaptureStage::MembershipClassified(shared));
                 let index = self.tasks.len();
                 self.tasks.push(task);
                 self.task_indices.insert(tid, index);
@@ -2124,8 +2124,7 @@ impl TaskScope {
                 if objects::identity(left)? != objects::identity(right)? { return Ok(false); }
             }
             #[cfg(test)]
-            descriptor_capture_step(DescriptorCaptureStage::MembershipComparison(
-                self.identity.pid, earlier.identity.pid));
+            descriptor_capture_step(DescriptorCaptureStage::MembershipComparison(earlier.identity.pid));
             let same = linux::same_files(self.identity.pid, earlier.identity.pid)?
                 && linux::same_filesystem_context(self.identity.pid, earlier.identity.pid)?
                 && linux::same_memory_space(self.identity.pid, earlier.identity.pid)?;
@@ -2637,7 +2636,7 @@ pub(crate) enum DescriptorCaptureStage {
     MemoryComparison(u32, u32),
     NonpathBeforePin(u32, u32), NonpathAfterReadlink(u32, u32),
     NonpathAfterOpen(u32, u32), NonpathComplete(u32),
-    MembershipComparison(u32, u32), MembershipClassified(u32, bool),
+    MembershipComparison(u32), MembershipClassified(bool),
 }
 #[cfg(test)]
 thread_local! {
@@ -3783,9 +3782,9 @@ mod membership_charge_tests {
             let earlier_tid = scope.tasks[representative].identity.pid;
             descriptor_capture_hook(Some(Box::new(move |stage| {
                 let trigger = match stage {
-                    DescriptorCaptureStage::MembershipComparison(_, earlier)
+                    DescriptorCaptureStage::MembershipComparison(earlier)
                         if case == Case::RepresentativeDeparture => earlier == earlier_tid,
-                    DescriptorCaptureStage::MembershipClassified(_, shared)
+                    DescriptorCaptureStage::MembershipClassified(shared)
                         if case == Case::PostClassificationHolder => shared,
                     _ => false,
                 };
