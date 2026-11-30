@@ -66,6 +66,11 @@ pub trait NativeProof {
     /// References/view cache. Every pin still needs the actual task's proof.
     fn descriptor_witness(&mut self, task: &TaskScope,
         snapshot: &Rc<DescriptorSnapshot>, fresh: bool) -> io::Result<()> {
+        // The generic callback has no cumulative reservation for non-pin
+        // observations. Only an explicit bounded batch proof may accept them.
+        if !snapshot.closed.is_empty() || !snapshot.unqualified.is_empty() {
+            return Err(io::Error::other("descriptor observation reservation unavailable"));
+        }
         for (_, held) in snapshot.iter() {
             qualify_object(held)?;
             self.object(task, held, ResourceKind::Fd, fresh).map_err(descriptor_proof_error)?;
@@ -133,6 +138,38 @@ fn anonymous_kernel_object(name: &Path) -> AnonymousKernelObject {
         Some("anon_inode:[fanotify]" | "anon_inode:fanotify") => AnonymousKernelObject::Fanotify,
         _ => AnonymousKernelObject::Unrecognized,
     }
+}
+
+/// Only these kernel-generated names may witness a slot closed before its
+/// native open. Pinned-object classification is deliberately broader and must
+/// never be reused here (pidfs, BPF, perf, inotify and userfaultfd stay strict).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ObservedClosedKind { Socket, Pipe, EventFd, TimerFd, SignalFd, Epoll }
+
+fn observed_closed_kind(name: &Path) -> Option<ObservedClosedKind> {
+    let name = name.to_str()?;
+    // The longest kernel spelling is socket:[<20 decimal u64 digits>].
+    if name.len() > 29 { return None; }
+    let numbered = |prefix| name.strip_prefix(prefix).and_then(|rest| rest.strip_suffix(']'))
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+            && number.parse::<u64>().is_ok());
+    if numbered("socket:[") { return Some(ObservedClosedKind::Socket); }
+    if numbered("pipe:[") { return Some(ObservedClosedKind::Pipe); }
+    match name {
+        "anon_inode:[eventfd]" => Some(ObservedClosedKind::EventFd),
+        "anon_inode:[timerfd]" => Some(ObservedClosedKind::TimerFd),
+        "anon_inode:[signalfd]" => Some(ObservedClosedKind::SignalFd),
+        "anon_inode:[eventpoll]" => Some(ObservedClosedKind::Epoll),
+        _ => None,
+    }
+}
+
+#[derive(Debug)]
+struct ClosedDescriptorObservation {
+    number: u32,
+    kind: ObservedClosedKind,
+    task: u32,
+    start: u64,
 }
 
 #[cfg(test)]
@@ -487,6 +524,8 @@ fn recheck_mapping_context_resources(task: &TaskScope, resources: &[Option<Held>
 /// A physical set of O_PATH pins. Rc copies ownership, never kernel FDs.
 pub struct DescriptorSnapshot {
     pins: Vec<(u32, Held)>,
+    closed: Vec<ClosedDescriptorObservation>,
+    unqualified: Vec<File>,
     charged: Cell<bool>,
     qualified: Cell<bool>,
 }
@@ -496,13 +535,20 @@ impl Deref for DescriptorSnapshot {
 }
 impl DescriptorSnapshot {
     fn new(pins: Vec<(u32, Held)>) -> Rc<Self> {
-        Rc::new(Self { pins, charged: Cell::new(false), qualified: Cell::new(false) })
+        Rc::new(Self { pins, closed: Vec::new(), unqualified: Vec::new(),
+            charged: Cell::new(false), qualified: Cell::new(false) })
     }
     fn claim_charge(&self) -> bool { !self.charged.replace(true) }
+    /// Closed-slot observations and unsuccessfully qualified native pins are
+    /// retained work too; reserve them before any classification can fail.
+    pub fn object_count(&self) -> usize { self.pins.len() + self.closed.len() + self.unqualified.len() }
     /// Kernel object type/filesystem are immutable for these retained pins.
     /// Candidate membership and every task/slot seal remain phase-specific.
     pub fn qualify(&self, deadline: Instant) -> io::Result<()> {
         if self.qualified.get() { return Ok(()); }
+        if !self.unqualified.is_empty() {
+            return Err(io::Error::other("unqualified retained descriptor pin"));
+        }
         for (_, held) in self.iter() {
             deadline_check(deadline)?;
             qualify_object(held)?;
@@ -1029,9 +1075,25 @@ fn check_mappings(pins: &[(String, Held)], task: &TaskScope, deadline: Instant,
 impl Held {
     pub fn pin(path: impl AsRef<Path>, deadline: Instant) -> io::Result<Self> {
         deadline_check(deadline)?;
-        let file = objects::pin_magic(path)?;
-        let metadata = file.metadata()?;
-        Ok(Self { identity: (metadata.dev(), metadata.ino()), mount: objects::mount_id(&file)?,
+        Self::from_pin(objects::pin_magic(path)?).map_err(|(_, error)| error)
+    }
+
+    /// Keep a successfully opened object available even if its metadata fails.
+    /// Such a failure can never borrow an earlier readlink's non-path label.
+    fn from_pin(file: File) -> Result<Self, (File, io::Error)> {
+        #[cfg(test)]
+        if DESCRIPTOR_METADATA_FAILURE.with(|failure| failure.replace(false)) {
+            return Err((file, io::Error::from_raw_os_error(2)));
+        }
+        let metadata = match file.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) => return Err((file, error)),
+        };
+        let mount = match objects::mount_id(&file) {
+            Ok(mount) => mount,
+            Err(error) => return Err((file, error)),
+        };
+        Ok(Self { identity: (metadata.dev(), metadata.ino()), mount,
             directory: metadata.is_dir(), file })
     }
 
@@ -2209,6 +2271,9 @@ impl References {
             snapshot.qualify()?;
         }
         for snapshot in std::iter::once(&self.table.initial).chain(self.table.repairs.borrow().iter()) {
+            if !snapshot.unqualified.is_empty() {
+                return Err(io::Error::other("unqualified retained descriptor pin"));
+            }
             for (_, held) in snapshot.iter() {
                 deadline_check(deadline)?;
                 qualify_object(held)?;
@@ -2225,7 +2290,9 @@ impl References {
     pub fn unique_descriptor_pin_count(&self, seen: &mut BTreeSet<usize>) -> usize {
         let mut total = 0;
         for snapshot in std::iter::once(&self.table.initial).chain(self.table.repairs.borrow().iter()) {
-            if seen.insert(Rc::as_ptr(snapshot) as usize) { total += snapshot.len(); }
+            if seen.insert(Rc::as_ptr(snapshot) as usize) {
+                total += snapshot.len() + snapshot.unqualified.len();
+            }
         }
         for (_, witness) in self.closing_witness.borrow().iter() {
             total += witness.unique_descriptor_pin_count(seen);
@@ -2450,7 +2517,8 @@ mod descriptor_failure_tests {
     }
 }
 
-/// Deterministic real-kernel races: tests mutate the owned target, not pin results.
+/// Deterministic owned-target races; the separate metadata-failure switch is
+/// an explicitly injected classifier-boundary negative, not a native stat error.
 #[cfg(test)]
 pub(crate) enum DescriptorCaptureStage {
     BeforePin(u32, u32), Missing(u32, u32), Complete(u32), BeforeSeal(u32),
@@ -2458,10 +2526,12 @@ pub(crate) enum DescriptorCaptureStage {
     MapPinned(u32, Identity),
     MappingRetained(u32),
     MemoryComparison(u32, u32),
-    NonpathBeforePin(u32, u32), NonpathComplete(u32),
+    NonpathBeforePin(u32, u32), NonpathAfterReadlink(u32, u32),
+    NonpathAfterOpen(u32, u32), NonpathComplete(u32),
 }
 #[cfg(test)]
 thread_local! {
+    static DESCRIPTOR_METADATA_FAILURE: Cell<bool> = const { Cell::new(false) };
     static DESCRIPTOR_CAPTURE_HOOK:
         RefCell<Option<Box<dyn FnMut(DescriptorCaptureStage)>>> = RefCell::new(None);
 }
@@ -2540,25 +2610,55 @@ fn check_nonpath_descriptor_pair(table: &DescriptorTable, previous: &Rc<Descript
     repair: &mut Option<&mut NativeNegativeProof<'_>>) -> io::Result<()> {
     let base = scope_path(&task.scope);
     let mut pins = Vec::new();
+    let mut closed = Vec::new();
+    let mut unqualified = Vec::new();
+    let mut capture_error = None;
     let mut missing = false;
-    // E1: pin EVERY current occupant, even when its old slot was non-path.
-    for number in numbers(format!("{base}/fd"), deadline)? {
-        if pins.len() >= OBJECT_LIMIT { return Err(io::Error::other("descriptor capacity")); }
+    // E1: attempt a fresh native open for EVERY current occupant. A label is
+    // evidence only when that open itself returns ENOENT, never after opening.
+    for (visited, number) in numbers(format!("{base}/fd"), deadline)?.into_iter().enumerate() {
+        if visited >= OBJECT_LIMIT { return Err(io::Error::other("descriptor capacity")); }
+        deadline_check(deadline)?;
+        let path = format!("{base}/fd/{number}");
         #[cfg(test)]
         descriptor_capture_step(DescriptorCaptureStage::NonpathBeforePin(task.identity.pid, number));
-        match Held::pin(format!("{base}/fd/{number}"), deadline) {
-            Ok(held) => pins.push((number, held)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => missing = true,
-            Err(error) => return Err(descriptor_proof_error(error)),
+        let observed = match fs::read_link(&path) {
+            Ok(name) => Some(name),
+            Err(_) => { missing = true; None },
+        };
+        #[cfg(test)]
+        descriptor_capture_step(DescriptorCaptureStage::NonpathAfterReadlink(task.identity.pid, number));
+        deadline_check(deadline)?;
+        match objects::pin_magic(&path) {
+            Ok(file) => {
+                #[cfg(test)]
+                descriptor_capture_step(DescriptorCaptureStage::NonpathAfterOpen(task.identity.pid, number));
+                match Held::from_pin(file) {
+                    Ok(held) => pins.push((number, held)),
+                    Err((file, error)) => {
+                        unqualified.push(file);
+                        capture_error.get_or_insert_with(|| descriptor_proof_error(error));
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if let Some(kind) = observed.as_deref().and_then(observed_closed_kind) {
+                    closed.push(ClosedDescriptorObservation { number, kind,
+                        task: task.identity.pid, start: task.identity.start });
+                } else { missing = true; }
+            }
+            Err(error) => { capture_error.get_or_insert_with(|| descriptor_proof_error(error)); }
         }
     }
-    let snapshot = DescriptorSnapshot::new(pins);
-    // Retain before proof, including failed/positive observations. This is a
-    // full physical table, so later member proofs also recheck these pins.
+    let snapshot = Rc::new(DescriptorSnapshot { pins, closed, unqualified,
+        charged: Cell::new(false), qualified: Cell::new(false) });
+    // Retain before proof, including closed observations and failed/positive
+    // native opens. Each epoch must observe anew; old labels grant no authority.
     table.repairs.borrow_mut().push(Rc::clone(&snapshot));
-    if missing { table.missing.set(true); }
+    if missing || capture_error.is_some() { table.missing.set(true); }
     snapshot.prove_witness(task, repair)?;
     previous.prove_witness(task, repair)?;
+    if let Some(error) = capture_error { return Err(error); }
     if missing {
         return Err(io::Error::other("non-path descriptor slot vanished unobserved"));
     }
@@ -2913,12 +3013,17 @@ mod nonpath_descriptor_pair_tests {
         fn drop(&mut self) {
             let _ = fs::remove_file(self.0.join("outside"));
             let _ = fs::remove_file(self.0.join("candidate"));
+            let _ = fs::remove_file(self.0.join("candidate-fifo"));
+            let _ = fs::remove_file(self.0.join("candidate-socket"));
             let _ = fs::remove_dir(&self.0);
         }
     }
     struct Hook;
     impl Drop for Hook {
-        fn drop(&mut self) { descriptor_capture_hook(None); }
+        fn drop(&mut self) {
+            descriptor_capture_hook(None);
+            DESCRIPTOR_METADATA_FAILURE.with(|failure| failure.set(false));
+        }
     }
 
     fn run(case: Case) {
@@ -3120,4 +3225,248 @@ mod nonpath_descriptor_pair_tests {
     #[test]
     #[ignore = "requires root native pidfd/KCMP task visibility"]
     fn actual_endless_nonpath_numbers_hold_at_original_budget() { run(Case::EndlessNumbers); }
+
+    #[test]
+    fn observed_close_label_policy_is_closed_and_bounded() {
+        use std::os::unix::ffi::OsStrExt;
+        for label in ["socket:[1]", "socket:[18446744073709551615]", "pipe:[42]",
+            "anon_inode:[eventfd]", "anon_inode:[timerfd]", "anon_inode:[signalfd]",
+            "anon_inode:[eventpoll]"] {
+            assert!(observed_closed_kind(Path::new(label)).is_some(), "{label}");
+        }
+        for label in ["socket:[]", "socket:[-1]", "socket:[+1]", "socket:[1]x",
+            "socket:[1] (deleted)", "socket:[18446744073709551616]",
+            "pipe:[1/2]", "pipe:[１２]", "anon_inode:[pidfd]", "anon_inode:pidfd",
+            "anon_inode:bpf-map", "anon_inode:bpf-prog", "anon_inode:bpf-link",
+            "anon_inode:btf", "anon_inode:bpf-stats", "anon_inode:[perf_event]",
+            "anon_inode:inotify", "anon_inode:[userfaultfd]", "anon_inode:[io_uring]",
+            "anon_inode:[fanotify]", "mnt:[42]", "/memfd:test (deleted)",
+            "/candidate/socket:[1]", "/candidate/pipe:[1]", "anon_inode:dmabuf",
+            "anon_inode:[eventfd]suffix", "anon_inode:[unknown]", ""] {
+            assert_eq!(observed_closed_kind(Path::new(label)), None, "{label}");
+        }
+        assert_eq!(observed_closed_kind(Path::new(std::ffi::OsStr::from_bytes(
+            b"socket:[1]\xff"))), None);
+        assert_eq!(observed_closed_kind(Path::new(&format!("socket:[{}]", "1".repeat(128)))), None);
+    }
+
+    #[derive(Clone, Copy)]
+    enum ClosedCase {
+        Accept(&'static str), Exclude(&'static str), Candidate, EscapedCandidate,
+        MetadataFailure, ChargeLimit, Endless,
+    }
+    struct ClosedProof {
+        candidate: Identity,
+        charged: usize,
+        limit: usize,
+        positive: bool,
+        deadline: Instant,
+    }
+    impl ClosedProof {
+        fn reserve(&mut self, additional: usize) -> io::Result<()> {
+            let next = self.charged.checked_add(additional)
+                .filter(|next| *next <= self.limit)
+                .ok_or_else(|| io::Error::other("owned cumulative object capacity"))?;
+            self.charged = next;
+            Ok(())
+        }
+    }
+    impl NativeProof for ClosedProof {
+        fn object(&mut self, _: &TaskScope, held: &Held, _: ResourceKind, fresh: bool)
+            -> io::Result<()> {
+            if fresh { self.reserve(1)?; }
+            if held.identity == self.candidate {
+                self.positive = true;
+                return Err(io::Error::other("owned candidate pin veto"));
+            }
+            Ok(())
+        }
+        fn descriptor_witness(&mut self, task: &TaskScope,
+            snapshot: &Rc<DescriptorSnapshot>, fresh: bool) -> io::Result<()> {
+            // Same whole-table reservation-before-classification contract as
+            // production, including closed observations and unqualified pins.
+            if fresh { self.reserve(snapshot.object_count())?; }
+            snapshot.qualify(self.deadline)?;
+            for (_, held) in snapshot.iter() { self.object(task, held, ResourceKind::Fd, false)?; }
+            Ok(())
+        }
+    }
+
+    fn observed_run(case: ClosedCase) {
+        let root = Root(std::env::temp_dir().join(format!("holder-observed-close-{}-{}",
+            std::process::id(), linux::boot_time_ns().unwrap())));
+        fs::create_dir(&root.0).unwrap();
+        fs::write(root.0.join("outside"), b"outside").unwrap();
+        fs::write(root.0.join("candidate"), b"candidate").unwrap();
+        let candidate = objects::identity(&File::open(root.0.join("candidate")).unwrap()).unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "tests::actual_missing_descriptor_worker",
+                "--nocapture", "--test-threads=1"])
+            .env("HOLDER_MISSING_FD_ROOT", &root.0).stdin(Stdio::piped()).stdout(Stdio::piped())
+            .spawn().unwrap();
+        let input = child.stdin.take();
+        let output = io::BufReader::new(child.stdout.take().unwrap());
+        let worker = Rc::new(RefCell::new(Worker { child, input, output }));
+        let slot = worker.borrow_mut().ack();
+        worker.borrow_mut().command("open-pipe");
+        let pid = worker.borrow().child.id();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let process = ProcessScope::discover(pid, deadline).unwrap();
+        let _phase = process.resource_phase(deadline).unwrap();
+        let mut proof = ClosedProof { candidate, charged: 0, limit: OBJECT_LIMIT,
+            positive: false, deadline };
+        let mut resources = Vec::new();
+        for index in 0..process.tasks.len() {
+            if let Some(references) = process.collect_resources(index, deadline, Some(&mut proof)).unwrap() {
+                resources.push((index, references));
+            }
+        }
+        let (index, references) = resources.iter()
+            .find(|(index, _)| process.tasks[*index].identity.pid == pid).unwrap();
+        assert!(process.tasks.len() >= 2);
+        assert_eq!(process.descriptor_class_count(), 1, "real KCMP_FILES shared table");
+        let initial_charge = proof.charged;
+        let initial_pins = references.table.latest().len();
+        if matches!(case, ClosedCase::ChargeLimit) {
+            // Fresh pins alone fit; its one closed observation must overflow.
+            proof.limit = initial_charge + initial_pins - 1;
+        }
+        let fixture = Rc::clone(&worker);
+        descriptor_capture_hook(Some(Box::new(move |stage| {
+            match stage {
+                DescriptorCaptureStage::BeforeSeal(target) if target == pid =>
+                    fixture.borrow_mut().command("open-pipe"),
+                DescriptorCaptureStage::NonpathBeforePin(target, number)
+                    if target == pid && number == slot => {
+                    if let ClosedCase::Accept(command) | ClosedCase::Exclude(command) = case {
+                        if command == "open-candidate" { fixture.borrow_mut().command("close"); }
+                        fixture.borrow_mut().command(command);
+                    }
+                }
+                DescriptorCaptureStage::NonpathAfterReadlink(target, number)
+                    if target == pid && number == slot => {
+                    if matches!(case, ClosedCase::Candidate | ClosedCase::EscapedCandidate
+                        | ClosedCase::MetadataFailure) {
+                        fixture.borrow_mut().command("close");
+                        fixture.borrow_mut().command("open-candidate");
+                        if matches!(case, ClosedCase::EscapedCandidate) {
+                            fixture.borrow_mut().command("duplicate-slot");
+                            fixture.borrow_mut().command("close");
+                        }
+                    } else { fixture.borrow_mut().command("close"); }
+                }
+                DescriptorCaptureStage::NonpathAfterOpen(target, number)
+                    if target == pid && number == slot && matches!(case, ClosedCase::MetadataFailure) =>
+                    DESCRIPTOR_METADATA_FAILURE.with(|failure| failure.set(true)),
+                _ => (),
+            }
+        })));
+        let hook = Hook;
+        let budget = Cell::new(0);
+        let mut native: Option<&mut NativeNegativeProof<'_>> = Some(&mut proof);
+        if matches!(case, ClosedCase::Endless) {
+            for _ in 0..FD_SNAPSHOT_PASSES {
+                check_descriptors(&references.table, &process.tasks[*index],
+                    deadline, &mut native, &budget).unwrap();
+            }
+            let retained = references.table.repairs.borrow().len();
+            let error = check_descriptors(&references.table, &process.tasks[*index],
+                deadline, &mut native, &budget).unwrap_err();
+            assert!(matches!(descriptor_instability(&error), Some(DescriptorInstability::StablePair)));
+            assert_eq!(budget.get(), FD_SNAPSHOT_PASSES);
+            assert_eq!(references.table.repairs.borrow().len(), retained);
+            drop(native);
+            assert!(proof.charged > initial_charge);
+            assert!(Instant::now() < deadline);
+            return;
+        }
+        let result = check_descriptors(&references.table, &process.tasks[*index],
+            deadline, &mut native, &budget);
+        drop(native);
+        assert_eq!(budget.get(), 1);
+        match case {
+            ClosedCase::Accept(_) => {
+                result.unwrap();
+                let snapshot = references.table.latest();
+                assert_eq!(snapshot.closed.len(), 1);
+                let observed = &snapshot.closed[0];
+                assert_eq!((observed.number, observed.task, observed.start),
+                    (slot, pid, process.tasks[*index].identity.start));
+                assert!(matches!(observed.kind, ObservedClosedKind::Socket | ObservedClosedKind::Pipe
+                    | ObservedClosedKind::EventFd | ObservedClosedKind::TimerFd
+                    | ObservedClosedKind::SignalFd | ObservedClosedKind::Epoll));
+                assert_eq!(proof.charged, initial_charge + snapshot.object_count());
+                assert!(snapshot.binary_search_by_key(&slot, |(number, _)| *number).is_err());
+                drop(hook);
+                process.finish_resource_phase(resources.iter().map(|(index, references)| (*index, references)),
+                    deadline, Some(&mut proof)).unwrap();
+            }
+            ClosedCase::Candidate => {
+                assert!(result.is_err());
+                assert!(proof.positive, "successful native candidate pin wins over old pipe label");
+                drop(hook);
+                worker.borrow_mut().command("close");
+                assert!(references.table.prove(&process.tasks[*index], references,
+                    &mut Some(&mut proof), false).is_err(), "retained positive stays sticky");
+            }
+            ClosedCase::EscapedCandidate => {
+                let error = result.unwrap_err();
+                assert_eq!(error.to_string(), "descriptor subset pair did not close");
+                assert!(references.table.latest().closed.iter().any(|observed| observed.number == slot));
+                drop(hook);
+                assert!(process.finish_resource_phase(resources.iter().map(|(index, references)| (*index, references)),
+                    deadline, Some(&mut proof)).is_err());
+                assert!(proof.positive, "next full witness finds escaped candidate FD");
+            }
+            ClosedCase::MetadataFailure => {
+                assert_eq!(result.unwrap_err().to_string(), "unqualified retained descriptor pin");
+                let snapshot = references.table.latest();
+                assert!(snapshot.closed.is_empty());
+                assert_eq!(snapshot.unqualified.len(), 1);
+                assert_eq!(objects::identity(&snapshot.unqualified[0]).unwrap(), candidate);
+                assert_eq!(proof.charged, initial_charge + snapshot.object_count());
+            }
+            ClosedCase::ChargeLimit => {
+                assert_eq!(result.unwrap_err().to_string(), "owned cumulative object capacity");
+                assert_eq!(proof.charged, initial_charge, "failed reservation cannot erase old work");
+                assert_eq!(references.table.latest().closed.len(), 1, "failed observation stays retained");
+            }
+            ClosedCase::Exclude(_) => {
+                assert!(result.unwrap_err().to_string().contains("vanished unobserved"));
+                assert!(references.table.missing.get());
+                assert!(references.table.latest().closed.is_empty());
+            }
+            ClosedCase::Endless => unreachable!(),
+        }
+    }
+
+    macro_rules! observed_controls {
+        ($($name:ident => $case:expr),+ $(,)?) => {$(
+            #[test]
+            #[ignore = "requires root native pidfd/KCMP task visibility"]
+            fn $name() { observed_run($case); }
+        )+};
+    }
+    observed_controls! {
+        actual_observed_socket_close_is_retained_and_charged => ClosedCase::Accept("open-socket"),
+        actual_observed_pipe_close_is_retained_and_charged => ClosedCase::Accept("open-pipe"),
+        actual_observed_eventfd_close_is_retained_and_charged => ClosedCase::Accept("open-eventfd"),
+        actual_observed_timerfd_close_is_retained_and_charged => ClosedCase::Accept("open-timerfd"),
+        actual_observed_signalfd_close_is_retained_and_charged => ClosedCase::Accept("open-signalfd"),
+        actual_observed_epoll_close_is_retained_and_charged => ClosedCase::Accept("open-epoll"),
+        actual_observed_pipe_label_cannot_waive_candidate_reuse => ClosedCase::Candidate,
+        actual_observed_close_escape_to_new_fd_holds => ClosedCase::EscapedCandidate,
+        actual_opened_candidate_metadata_fault_is_retained_and_holds => ClosedCase::MetadataFailure,
+        actual_closed_observation_consumes_cumulative_capacity => ClosedCase::ChargeLimit,
+        actual_endless_observed_close_churn_keeps_pair_budget => ClosedCase::Endless,
+        actual_observed_memfd_close_stays_unknown => ClosedCase::Exclude("open-memfd"),
+        actual_observed_pidfd_close_stays_unknown => ClosedCase::Exclude("open-pidfd"),
+        actual_observed_namespace_close_stays_unknown => ClosedCase::Exclude("open-namespace"),
+        actual_observed_inotify_close_stays_unknown => ClosedCase::Exclude("open-inotify"),
+        actual_observed_perf_close_stays_unknown => ClosedCase::Exclude("open-perf"),
+        actual_observed_bpf_close_stays_unknown => ClosedCase::Exclude("open-bpf"),
+        actual_observed_regular_path_close_stays_unknown => ClosedCase::Exclude("open-candidate"),
+        actual_observed_filesystem_fifo_close_stays_unknown => ClosedCase::Exclude("open-fifo"),
+        actual_observed_filesystem_socket_close_stays_unknown => ClosedCase::Exclude("open-path-socket"),
+    }
 }

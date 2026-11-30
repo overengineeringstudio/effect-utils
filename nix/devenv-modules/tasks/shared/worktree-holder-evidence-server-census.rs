@@ -754,7 +754,7 @@ impl NativeProof for CandidateNegativeProof<'_> {
         // Reserve the whole retained table before any classification can fail.
         // This exceptional class seal has no other member's References/view
         // cache to borrow; use the same actual-task native per-object proof.
-        if fresh { charge_objects(self.object_count, snapshot.len())?; }
+        if fresh { charge_objects(self.object_count, snapshot.object_count())?; }
         snapshot.qualify(self.deadline)?;
         for (_, held) in snapshot.iter() {
             self.object(task, held, ResourceKind::Fd, false)?;
@@ -781,7 +781,7 @@ impl NativeProof for CandidateNegativeProof<'_> {
         fresh: bool) -> io::Result<()> {
         #[cfg(test)]
         NATIVE_DESCRIPTOR_BATCHES.with(|batches| batches.set(batches.get() + 1));
-        if fresh { charge_objects(self.object_count, snapshot.len())?; }
+        if fresh { charge_objects(self.object_count, snapshot.object_count())?; }
         snapshot.qualify(self.deadline)?;
         let index = self.process.task_index(task.identity.pid)?;
         let departed = self.process.terminated()? || !self.process.task_present(index, self.deadline)?;

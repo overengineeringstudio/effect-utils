@@ -416,6 +416,35 @@ witness. The receipt separately reports physical retained objects/ordinary FD
 pins and logical per-task authenticated table slots; shared tables do not merge
 task references or candidate effects.
 
+An E1 slot can also be **observed non-path and then closed**: immediately before
+its native open, read its link through the same pinned task scope. Only if that
+open itself returns ENOENT may an exact bounded kernel spelling discharge the
+closure: `socket:[decimal]`, `pipe:[decimal]`, or precisely
+`anon_inode:[eventfd]`, `[timerfd]`, `[signalfd]`, `[eventpoll]`. The full string
+must match, with ASCII u64 decimal socket/pipe IDs and no suffix or invalid UTF-8.
+This closed-label list is deliberately narrower than pinned-object classification:
+pidfd/pidfs, BPF, perf, inotify, userfaultfd, io_uring, fanotify, memfd, namespace,
+unknown and filesystem-path labels stay HOLD. Failed/unobserved readlink stays
+HOLD. A successful open always wins over its old label; metadata or mount-ID
+failure after opening retains and charges the native pin and stays HOLD.
+The retained physical snapshot records and cumulatively charges each discharged
+slot's kind and task generation. It grants no authority to another epoch.
+Closed slots are **not** added to E2's pinned-number set: reappearance still
+requires another existing bounded pass. Task/member/view/selection/final seals
+and all budgets remain unchanged.
+
+A candidate opened and closed between the readlink and failed open is the same
+accepted between-read/last-read residual as before. An escaped new-number FD is
+caught by E2 or the next full capture; receivers and forked children still need
+ordinary global admission. In-flight SCM_RIGHTS remains explicitly outside the
+sequential observation model, not a new credential or holder exemption.
+Native controls cover all six admitted classes, successful candidate reuse,
+new-number escape, excluded live kernel/path objects, object-budget charging and
+pair exhaustion. The post-open metadata-error control injects an error at its
+classifier boundary after a genuine native open; it does not claim a naturally
+occurring kernel stat failure. The full exclusion spelling matrix is pure policy
+coverage; notably io_uring creation stays fleet-disabled, not enabled for testing.
+
 Mappings use a separate transaction-owned, bounded native memory-class registry.
 Only generation-sealed `kcmp(KCMP_VM)==0` admits sharing, including an actual
 CLONE_VM task outside its owner's thread group; a thread-group ID alone is

@@ -683,6 +683,82 @@ fn actual_missing_descriptor_worker() {
                 slot = Some(unsafe { std::fs::File::from_raw_fd(fds[0]) });
                 drop(unsafe { std::fs::File::from_raw_fd(fds[1]) });
             }
+            "open-socket" => {
+                slot.take();
+                let (socket, peer) = std::os::unix::net::UnixStream::pair().unwrap();
+                let socket: std::os::fd::OwnedFd = socket.into();
+                slot = Some(std::fs::File::from(socket));
+                drop(peer);
+                assert_eq!(slot.as_ref().unwrap().as_raw_fd(), number);
+            }
+            command @ ("open-eventfd" | "open-timerfd" | "open-signalfd" | "open-epoll"
+                | "open-inotify" | "open-pidfd" | "open-perf" | "open-bpf") => {
+                slot.take();
+                unsafe extern "C" {
+                    fn eventfd(value: u32, flags: i32) -> i32;
+                    fn timerfd_create(clock: i32, flags: i32) -> i32;
+                    fn signalfd(fd: i32, mask: *const u64, flags: i32) -> i32;
+                    fn epoll_create1(flags: i32) -> i32;
+                    fn inotify_init1(flags: i32) -> i32;
+                    fn syscall(number: std::os::raw::c_long, ...) -> std::os::raw::c_long;
+                }
+                #[cfg(target_arch = "x86_64")]
+                const PERF: std::os::raw::c_long = 298;
+                #[cfg(target_arch = "aarch64")]
+                const PERF: std::os::raw::c_long = 241;
+                #[cfg(target_arch = "x86_64")]
+                const BPF: std::os::raw::c_long = 321;
+                #[cfg(target_arch = "aarch64")]
+                const BPF: std::os::raw::c_long = 280;
+                // Empty signal mask, disabled self CPU-clock perf event, or
+                // one unattached array map: no foreign process/file is targeted.
+                let mask = [0u64; 16];
+                let mut perf = [0u64; 16];
+                perf[0] = (128u64 << 32) | 1;
+                perf[5] = 1;
+                #[repr(C)]
+                struct Map { kind: u32, key: u32, value: u32, entries: u32, flags: u32 }
+                let map = Map { kind: 2, key: 4, value: 8, entries: 1, flags: 0 };
+                // SAFETY: these initialized Linux UAPI buffers are live for
+                // each call; every successful owned FD is transferred once.
+                let fd = unsafe { match command {
+                    "open-eventfd" => i64::from(eventfd(0, 0x80000)),
+                    "open-timerfd" => i64::from(timerfd_create(1, 0x80000)),
+                    "open-signalfd" => i64::from(signalfd(-1, mask.as_ptr(), 0x80000)),
+                    "open-epoll" => i64::from(epoll_create1(0x80000)),
+                    "open-inotify" => i64::from(inotify_init1(0x80000)),
+                    "open-pidfd" => syscall(434, std::process::id(), 0u32),
+                    "open-perf" => syscall(PERF, perf.as_ptr(), 0i32, -1i32, -1i32, 8u64),
+                    "open-bpf" => syscall(BPF, 0u32, &map, std::mem::size_of::<Map>()),
+                    _ => unreachable!(),
+                }};
+                assert_eq!(fd, i64::from(number), "{command}: {}", std::io::Error::last_os_error());
+                slot = Some(unsafe { std::fs::File::from_raw_fd(number) });
+            }
+            "open-namespace" => {
+                slot.take();
+                slot = Some(std::fs::File::open("/proc/self/ns/mnt").unwrap());
+                assert_eq!(slot.as_ref().unwrap().as_raw_fd(), number);
+            }
+            "open-fifo" => {
+                slot.take();
+                use std::os::unix::ffi::OsStrExt;
+                unsafe extern "C" { fn mkfifo(path: *const std::ffi::c_char, mode: u32) -> i32; }
+                let path = root.join("candidate-fifo");
+                let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+                // SAFETY: a fresh name inside the exclusively owned fixture.
+                assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
+                slot = Some(objects::pin_magic(&path).unwrap());
+                assert_eq!(slot.as_ref().unwrap().as_raw_fd(), number);
+            }
+            "open-path-socket" => {
+                let path = root.join("candidate-socket");
+                let socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+                slot.take();
+                slot = Some(objects::pin_magic(&path).unwrap());
+                drop(socket);
+                assert_eq!(slot.as_ref().unwrap().as_raw_fd(), number);
+            }
             "grow-pipe" => {
                 unsafe extern "C" { fn pipe(fds: *mut i32) -> i32; }
                 let mut fds = [-1; 2];
@@ -703,6 +779,7 @@ fn actual_missing_descriptor_worker() {
             }
             "duplicate" => { duplicate = Some(std::fs::File::open(root.join("candidate")).unwrap()); }
             "drop-duplicate" => { duplicate.take(); }
+            "duplicate-slot" => { duplicate = Some(slot.as_ref().unwrap().try_clone().unwrap()); }
             "birth" => {
                 let (ready, receive) = std::sync::mpsc::sync_channel(0);
                 let (stop, wait) = std::sync::mpsc::channel();
