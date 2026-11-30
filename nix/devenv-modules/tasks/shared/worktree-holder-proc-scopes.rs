@@ -341,6 +341,15 @@ pub fn task_membership_changed(error: &io::Error) -> bool {
     error.get_ref().is_some_and(|cause| cause.is::<TaskMembershipChanged>())
 }
 
+#[derive(Debug)]
+struct TaskGenerationReused;
+impl std::fmt::Display for TaskGenerationReused {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("retained task number now names a different generation")
+    }
+}
+impl std::error::Error for TaskGenerationReused {}
+
 #[derive(Clone, Copy, Debug)]
 enum MappingGenerationChanged {
     IncompleteCapture,
@@ -1751,7 +1760,15 @@ impl ProcessScope {
     fn task_departed_by_id(&self, tid: u32, deadline: Instant) -> io::Result<bool> {
         deadline_check(deadline)?;
         if let Some(index) = self.task_indices.get(&tid) {
-            if self.tasks[*index].thread_terminated()? { return Ok(true); }
+            let task = &self.tasks[*index];
+            // A pidfd retains struct pid, not its numeric allocator slot. Even
+            // readiness must not discharge a replacement with private resources.
+            match task.recheck_current_generation(deadline) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+            if task.thread_terminated()? { return Ok(true); }
         }
         proven_task_departure(&self.identity, &self.pidfd, &self.scope, tid, deadline)
     }
@@ -1766,9 +1783,14 @@ impl ProcessScope {
         descriptor_capture_step(DescriptorCaptureStage::TaskMembership(self.identity.pid));
         let current = numbers(format!("{}/task", scope_path(&self.scope)), deadline)?;
         for tid in current {
-            if !self.task_indices.contains_key(&tid)
-                && !self.task_departed_by_id(tid, deadline)?
-            {
+            if let Some(index) = self.task_indices.get(&tid) {
+                match self.tasks[*index].recheck_current_generation(deadline) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound
+                        && self.task_departed_by_id(tid, deadline)? => (),
+                    Err(error) => return Err(error),
+                }
+            } else if !self.task_departed_by_id(tid, deadline)? {
                 return Err(io::Error::other(TaskMembershipChanged));
             }
         }
@@ -2110,6 +2132,22 @@ fn pin_task_liveness(tgid: u32, identity: &Process, scope: &File, mapping: &File
 }
 
 impl TaskScope {
+    /// Unlike recheck(), this never stops at an OLD thread pidfd's readiness.
+    /// Pinned proc-directory identities also distinguish reuse in one clock tick.
+    fn recheck_current_generation(&self, deadline: Instant) -> io::Result<()> {
+        deadline_check(deadline)?;
+        if !process::process(self.identity.pid)?.same_identity(&self.identity) {
+            return Err(io::Error::other(TaskGenerationReused));
+        }
+        let scope = objects::pin_magic(format!("/proc/{}/task/{}", self.tgid, self.identity.pid))?;
+        let mapping = objects::pin_magic(format!("/proc/{}", self.identity.pid))?;
+        if objects::identity(&scope)? != objects::identity(&self.scope)?
+            || objects::identity(&mapping)? != objects::identity(&self.mapping_scope)?
+            || !process::process(self.identity.pid)?.same_identity(&self.identity)
+        { return Err(io::Error::other(TaskGenerationReused)); }
+        Ok(())
+    }
+
     /// No authority is shared: the caller still captures this task independently.
     /// A failed or unavailable native witness only charges an ordinary round.
     fn shares_membership_context(&self, earlier: &Self, deadline: Instant) -> bool {
@@ -3857,4 +3895,83 @@ mod membership_charge_tests {
     #[test]
     #[ignore = "isolated root Linux baseline; missing pin/UID/namespace/TGID classifier inputs explicitly injected"]
     fn actual_membership_policy_input_boundaries_are_conservative() { native_case(Case::PolicyInputs); }
+}
+
+#[cfg(test)]
+mod task_reuse_tests {
+    use super::*;
+    use std::io::{BufRead, Write};
+    use std::process::{Command, Stdio};
+
+    #[test]
+    #[ignore = "owned single-UID user+PID+mount namespace ONLY: real ns_last_pid chosen-TID reuse, old live pidfd, private candidate files/fs"]
+    fn actual_reused_tid_with_private_candidate_never_discharges_old_pidfd() {
+        assert_eq!(std::env::var("HOLDER_OWNED_TID_NAMESPACE").as_deref(), Ok("1"),
+            "invoke only via unshare --user --map-root-user --pid --fork --mount --mount-proc");
+        let map = std::fs::read_to_string("/proc/self/uid_map").unwrap();
+        let fields: Vec<_> = map.split_whitespace().collect();
+        assert_eq!(fields.len(), 3);
+        assert_eq!(fields[0], "0");
+        assert_eq!(fields[2], "1", "never write the initial PID namespace allocator");
+        let init = std::fs::read_to_string("/proc/1/comm").unwrap();
+        assert!(!init.trim().is_empty());
+        let root = std::env::temp_dir().join(format!("holder-reused-tid-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        struct Directory(std::path::PathBuf);
+        impl Drop for Directory { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+        let root = Directory(root);
+        let candidate = root.0.join("candidate");
+        std::fs::create_dir(&candidate).unwrap();
+        let identity = objects::identity(&File::open(&candidate).unwrap()).unwrap();
+        let executable = std::env::var_os("HOLDER_MEMORY_FIXTURE")
+            .or_else(|| option_env!("HOLDER_MEMORY_FIXTURE").map(std::ffi::OsString::from)).unwrap();
+        let mut child = Command::new(executable).args(["late-threads"]).arg(&candidate)
+            .current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+        struct Owned(std::process::Child);
+        impl Drop for Owned { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+        let owned = Owned(child);
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        assert_eq!(line, "EXECUTED\n");
+        input.write_all(b"b").unwrap();
+        line.clear(); output.read_line(&mut line).unwrap(); assert_eq!(line, "THREAD\n");
+        let deadline = Instant::now() + std::time::Duration::from_secs(15);
+        let scope = ProcessScope::discover(owned.0.id(), deadline).unwrap();
+        let index = scope.tasks.iter().position(|task| task.identity.pid != owned.0.id()).unwrap();
+        let old_tid = scope.tasks[index].identity.pid;
+        let before = scope.collect_resources(index, deadline, None).unwrap().unwrap();
+        assert!(before.descriptors.iter().all(|(_, held)| held.identity != identity));
+        input.write_all(b"d").unwrap();
+        line.clear(); output.read_line(&mut line).unwrap(); assert_eq!(line, "DEPARTED\n");
+        assert!(scope.tasks[index].thread_terminated().unwrap(), "keep the actual old pidfd ready");
+        assert!(scope.task_departed(index, deadline).unwrap(), "genuine departure still discharges");
+        // Avoid depending on start-time granularity; proc-directory seals must
+        // independently protect same-tick reuse as well.
+        input.write_all(b"r").unwrap();
+        line.clear(); output.read_line(&mut line).unwrap(); assert_eq!(line, "THREAD\n");
+        assert!(numbers(format!("{}/task", scope_path(&scope.scope)), deadline).unwrap().contains(&old_tid));
+        assert!(scope.tasks[index].thread_terminated().unwrap(), "old pidfd never becomes the replacement's");
+        let replacement = TaskScope::capture(owned.0.id(), old_tid, &scope.scope, deadline).unwrap();
+        assert_ne!(objects::identity(&replacement.scope).unwrap(), objects::identity(&scope.tasks[index].scope).unwrap());
+        let new_scope = ProcessScope::discover(owned.0.id(), deadline).unwrap();
+        let new_index = new_scope.task_index(old_tid).unwrap();
+        let held = new_scope.collect_resources(new_index, deadline, None).unwrap().unwrap();
+        assert!(held.descriptors.iter().any(|(_, pin)| pin.identity == identity));
+        assert_eq!(held.cwd.as_ref().unwrap().identity, identity);
+        for error in [scope.recheck_membership(deadline).unwrap_err(),
+            scope.task_departed(index, deadline).unwrap_err(), scope.recheck(deadline).unwrap_err()] {
+            assert!(error.get_ref().is_some_and(|cause| cause.is::<TaskGenerationReused>()));
+            assert!(!task_membership_changed(&error));
+            assert!(!process_lifecycle_error(&error), "reuse is sticky HOLD, never a departure");
+        }
+        // Explicit same-tick classifier boundary: start-time equality does not
+        // weaken retained proc-directory identity, unlike numeric TID membership.
+        let mut same_tick = TaskScope::capture(owned.0.id(), old_tid, &scope.scope, deadline).unwrap();
+        same_tick.scope = scope.tasks[index].scope.try_clone().unwrap();
+        assert!(same_tick.recheck_current_generation(deadline).unwrap_err().get_ref()
+            .is_some_and(|cause| cause.is::<TaskGenerationReused>()));
+        drop(input);
+    }
 }

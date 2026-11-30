@@ -839,6 +839,16 @@ quiet all-host PID list. Previously covered generations are not resource-
 recaptured; old pins, positive references and uncertainty remain retained.
 Reused generations or exhausted deadlines/budgets remain UNKNOWN. No
 whole-request ENOENT restart discards the evidence graph.
+Every known current TID is generation-sealed, including when its retained old
+thread pidfd is already readable. Departure cannot discharge a replacement on
+old pidfd readiness alone. Retained task and top-level proc-directory identities
+also reject reuse within one start-time clock tick. Reuse is a sticky typed HOLD,
+not a birth-admission retry or a dischargeable lifecycle error. The chosen-TID
+control retains the old ready pidfd, reuses its number for a private FILES/FS
+candidate holder, and requires HOLD. It writes `ns_last_pid` only inside an owned
+single-UID user+PID namespace; both the harness and fixture reject the initial
+namespace. Same-tick directory-identity input substitution is explicitly injected,
+not a claim that the native reuse occurred in one tick.
 
 A typed lifecycle failure may defer exactly its retained process generation to
 a later reconciliation. Only readiness of that generation's native process

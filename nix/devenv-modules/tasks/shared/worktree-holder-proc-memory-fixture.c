@@ -16,6 +16,7 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -324,6 +325,7 @@ static pthread_mutex_t late_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t late_condition = PTHREAD_COND_INITIALIZER;
 static int late_stop, late_holder, late_open;
 static int late_depart[32], late_joined[32];
+static _Atomic pid_t late_tid[32];
 struct late_argument { size_t index; int mode; };
 static struct late_argument late_arguments[32];
 enum { LATE_FILES = 1, LATE_FS = 2, LATE_AFTER = 4, LATE_HOLDER = 8 };
@@ -331,6 +333,7 @@ static void *late_thread(void *argument) {
     const struct late_argument *input = argument;
     size_t index = input->index;
     int mode = input->mode;
+    atomic_store(&late_tid[index], (pid_t)syscall(SYS_gettid));
     int fd = -1;
     int flags = ((mode & LATE_FILES) ? CLONE_FILES : 0)
         | ((mode & LATE_FS) ? CLONE_FS : 0);
@@ -371,6 +374,33 @@ static int late_threads_fixture(int holder) {
         do { result = read(STDIN_FILENO, &command, 1); } while (result < 0 && errno == EINTR);
         if (result == 0) break;
         if (result != 1) fail("late fixture command");
+        if (command == 'r') {
+            // Only the separately owned user+PID namespace may select a TID.
+            // Refuse the host/ancestor PID namespace even when invoked as root.
+            char namespace_text[4096];
+            FILE *status = fopen("/proc/self/status", "re");
+            int inner_init = 0;
+            if (!status) fail("owned PID namespace status");
+            while (fgets(namespace_text, sizeof(namespace_text), status))
+                if (!strncmp(namespace_text, "PPid:", 5) && atoi(namespace_text + 5) == 1) inner_init = 1;
+            if (fclose(status) || !inner_init || count != 1 || !late_joined[0])
+                fail("chosen TID requires owned namespace and departed first task");
+            struct stat own_user, init_user;
+            if (stat("/proc/self/ns/user", &own_user) || stat("/proc/1/ns/user", &init_user)
+                || own_user.st_ino != init_user.st_ino) fail("owned user namespace identity");
+            unsigned inner, outer, length;
+            FILE *mapping = fopen("/proc/self/uid_map", "re");
+            if (!mapping || fscanf(mapping, "%u %u %u", &inner, &outer, &length) != 3
+                || inner != 0 || length != 1 || fclose(mapping))
+                fail("chosen TID requires a single-UID owned user namespace");
+            // The harness binds this fixture to its private namespace before
+            // sending r. ns_last_pid is namespaced and never changed by default.
+            FILE *last = fopen("/proc/sys/kernel/ns_last_pid", "we");
+            pid_t wanted = atomic_load(&late_tid[0]);
+            if (!last || fprintf(last, "%d\n", wanted - 1) < 0 || fclose(last))
+                fail("owned namespace last PID");
+            command = 'g';
+        }
         if (command == 'd') {
             size_t index = 0;
             while (index < count && late_joined[index]) ++index;
@@ -395,12 +425,17 @@ static int late_threads_fixture(int holder) {
             if (write(STDOUT_FILENO, "HELD\n", 5) != 5) fail("late holder report");
             continue;
         }
-        if ((command != 'b' && command != 'f') || count == 32) fail("late fixture birth command");
-        late_arguments[count] = (struct late_argument){count, command == 'f' ? LATE_FILES : late_holder};
+        if ((command != 'b' && command != 'f' && command != 'g') || count == 32)
+            fail("late fixture birth command");
+        int mode = command == 'f' ? LATE_FILES
+            : command == 'g' ? (LATE_FILES | LATE_FS | LATE_HOLDER) : late_holder;
+        late_arguments[count] = (struct late_argument){count, mode};
         if (pthread_create(&threads[count], NULL, late_thread, &late_arguments[count])) fail("late task birth");
         ++count;
         do { result = read(thread_ready[0], &ready, 1); } while (result < 0 && errno == EINTR);
         if (result != 1 || ready != 'r') fail("late readiness witness");
+        if (command == 'g' && atomic_load(&late_tid[count - 1]) != atomic_load(&late_tid[0]))
+            fail("chosen TID was not reused");
         if (write(STDOUT_FILENO, "THREAD\n", 7) != 7) fail("late task report");
     }
     if (pthread_mutex_lock(&late_lock)) fail("late shutdown lock");
