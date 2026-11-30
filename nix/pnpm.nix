@@ -28,7 +28,7 @@
 # matching executable in the wrapper's own optional-dependency locations.
 let
   lib = pkgs.lib;
-  version = "12.24.0";
+  version = "12.25.1";
 
   platform = pkgs.stdenv.hostPlatform;
 
@@ -46,17 +46,17 @@ let
       unsupportedPlatform;
 
   exeHashes = {
-    "linux-x64" = "sha256-pKcxrZqQbDZ2Qoelek+IkfE7d1d4lqYSD8e/9NHkbT4=";
-    "linux-arm64" = "sha256-WY6VTH9pN2pg+XNb18rfC+2Cd5cjvAKKU3AXnGB7DfM=";
-    "linux-x64-musl" = "sha256-v8w4Ld/i8B7B9wVi0Jg5fiQ51P1c/oQ7YG62zz1hpEE=";
-    "linux-arm64-musl" = "sha256-tzloHTnIuPyFgOE+tGgQLPgXAO8MPAJDMpJJoMhT1J8=";
-    "darwin-x64" = "sha256-NmkJjQ8ROzg6NhlE7Ju6sMpqkpnrReoVekXlPivK8lI=";
-    "darwin-arm64" = "sha256-fCbR42oBukq7zTdcUNPl+UNwadnDxkFYyz5i4JRpcKw=";
+    "linux-x64" = "sha256-2HpPJoJ+j7jn8/Ms5ngXmAsIga5xbMyUgg5l7XxGZps=";
+    "linux-arm64" = "sha256-Wvk7dNXPu0yM4k3jmPO/9rJEcTIqVHqcKtg4AQjG6RQ=";
+    "linux-x64-musl" = "sha256-iwGgO43xRFlYWwfSRr9ekyNFeaa5MffWZplIJe8E6mc=";
+    "linux-arm64-musl" = "sha256-g7n9vN6MGXDiHhvpRDgssQPBpSMVx7waf9P8Ri8GMlY=";
+    "darwin-x64" = "sha256-ZuHUtmi7LsoOBB/OP5Zky9VWUz5yON9ydajGyBmkjHU=";
+    "darwin-arm64" = "sha256-4kPJX2vdFhRp6QTYT4CiAjPDT36faKkSk9KtVLG+PTA=";
   };
 
   wrapperSrc = pkgs.fetchurl {
     url = "https://registry.npmjs.org/pnpm/-/pnpm-${version}.tgz";
-    hash = "sha256-klAAEMxgb4MVEOi3NMFsuZ/TKO/zO3Bj6npPLw7ijB0=";
+    hash = "sha256-r74cj8OcgN9m1q6S+3RU70hJtROW29wNIf2cCWgNY2k=";
   };
 
   exeSrc = pkgs.fetchurl {

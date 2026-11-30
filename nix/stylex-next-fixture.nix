@@ -54,7 +54,7 @@ let
     '';
   };
 in
-assert lib.assertMsg (pnpm.version == "12.24.0") "stylex-next-fixture requires pnpm 12.24.0";
+assert lib.assertMsg (pnpm.version == "12.25.1") "stylex-next-fixture requires pnpm 12.25.1";
 pkgs.runCommand "stylex-next-fixture"
   {
     nativeBuildInputs = [
