@@ -1472,8 +1472,11 @@ assert status == 0
         let coverage = set.capture_mounts(&task, deadline()).unwrap();
         set.freeze_scope_devices(deadline()).unwrap();
         set.begin_mapping_proof_phase();
-        assert!(set.recheck_matches(&retained, &task, ReferenceKind::Fd,
-            Some(&coverage), deadline()).is_err(), "deleted candidate must remain HOLD");
+        assert_eq!(retained.metadata().unwrap().nlink(), 0);
+        set.recheck_matches(&retained, &task, ReferenceKind::Fd,
+            Some(&coverage), deadline()).unwrap().require_native_negative().unwrap();
+        assert_eq!(set.unlinked_regular_observations.get(), 1,
+            "the old orphan is native empty, never a cached positive for its replacement");
         let MatchOutcome::Native(positive) = set.recheck_matches(&replacement, &task,
             ReferenceKind::Fd, Some(&coverage), deadline()).unwrap()
             else { panic!("replacement requested proxy") };
