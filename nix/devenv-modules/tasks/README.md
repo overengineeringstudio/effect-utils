@@ -817,9 +817,21 @@ without PIDFD_THREAD repeats the full proc proof. Exited members cannot consume 
 hot memo. No seal escapes its retained native witnesses or resource pass.
 
 
-New live tasks are reconciled append-only in at most three task passes. Each
-receives actual task/mapping/namespace scopes and independent files-class proof;
-old indices, pins, positive references and uncertainty are not discarded.
+New live tasks are reconciled append-only. The cumulative ordinary allowance
+remains three task passes; a separate cumulative allowance of sixteen covers
+successful shared-only batches. Sharing changes **only round charging**, never
+capture, class assignment, caches, authority or seals. Each new task still receives
+actual task/mapping/namespace scopes and independent files-class proof; old
+indices, pins, positive references and uncertainty are not discarded.
+An exempt batch must add at least one task, with every new task proven through
+live thread pidfds and native `KCMP_FILES`, `KCMP_FS` and `KCMP_VM` equality to
+an earlier same-TGID task whose references were successfully retained. Both
+identities, generations, UID quartets and namespace inodes are sealed before
+and after comparison. Discovery has no eligible representative. Missing pins,
+failed comparisons, departures, mixed batches, empty batches and errors charge
+the ordinary allowance. Conservatively, even a previously witnessed retained
+departure prevents exemption. Neither allowance resets between response rounds;
+exhaustion remains UNKNOWN. Root-only numeric diagnostics report both counters.
 Global coverage admits only newly observed native process generations until
 the first empty pending set, under the original deadline and cumulative
 task/object/reference budgets, not a fixed PID-batch count or simultaneous
@@ -846,10 +858,15 @@ admission as ordinary census closure, followed by a full census recheck and anot
 serialization/final-seal attempt. Existing native FILES/VM classes may share physical
 captures, but every actual task's root/cwd/executable and native view are proved;
 TGID or shared credentials never substitute for capture. Original cumulative
-task/object/reference and per-process admission limits, retained histories and the
-original deadline remain in force. Owned native controls add a clean late pthread,
-a late private files/fs-context candidate holder, and perpetual births exhausting
-the retained process's original three-admission allowance.
+task/object/reference limits, the ordinary three-pass allowance, retained histories
+and original deadline remain in force, alongside the separate sixteen-pass
+shared-only cap. Owned native controls exercise five shared birth batches with
+growing task/object charges and retained resources; separate FILES/FS unshares,
+candidate holders, mixed/departing batches, representative departure, empty/no-proof
+batches, a candidate opened after classification, and both hard caps. Separate
+execs exercise distinct TGID/mm rejection. KCMP failure and missing-pidfd/UID/
+namespace/TGID boundary negatives are explicitly injected classifier inputs,
+not claims of native kernel errors or credential/namespace changes.
 Late tasks may conservatively receive separate files classes; controls assert
 their actual retained resources, not class cardinality. The private holder
 retains a candidate directory FD and enters it in its private FS context, so its

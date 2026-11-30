@@ -318,24 +318,40 @@ static int reparent_fixture(void) {
     return 0;
 }
 
-/* Command-driven births after the parent was already captured. A holder uses
- * private files/fs contexts so a captured sibling cannot stand in for it. */
+/* Command-driven births after capture. Context sharing and reference capture
+ * remain separately observable; only these owned fixture tasks are changed. */
 static pthread_mutex_t late_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t late_condition = PTHREAD_COND_INITIALIZER;
-static int late_stop;
-static int late_holder;
-static void *late_thread(void *unused) {
-    (void)unused;
+static int late_stop, late_holder, late_open;
+static int late_depart[32], late_joined[32];
+struct late_argument { size_t index; int mode; };
+static struct late_argument late_arguments[32];
+enum { LATE_FILES = 1, LATE_FS = 2, LATE_AFTER = 4, LATE_HOLDER = 8 };
+static void *late_thread(void *argument) {
+    const struct late_argument *input = argument;
+    size_t index = input->index;
+    int mode = input->mode;
     int fd = -1;
-    if (late_holder) {
-        if (unshare(CLONE_FILES | CLONE_FS)) fail("late private task contexts");
+    int flags = ((mode & LATE_FILES) ? CLONE_FILES : 0)
+        | ((mode & LATE_FS) ? CLONE_FS : 0);
+    if (flags && unshare(flags)) fail("late private task contexts");
+    if (mode & LATE_HOLDER) {
         fd = open(candidate_path, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
         if (fd < 0) fail("late candidate directory");
-        if (fchdir(fd)) fail("late private candidate cwd");
+        if ((mode & LATE_FS) && fchdir(fd)) fail("late private candidate cwd");
+        if ((mode & LATE_FS) && !(mode & LATE_FILES)) {
+            if (close(fd)) fail("late private cwd descriptor close");
+            fd = -1;
+        }
     }
     if (pthread_mutex_lock(&late_lock)) fail("late task lock");
     if (write(thread_ready[1], "r", 1) != 1) fail("late task ready");
-    while (!late_stop) {
+    while (!late_stop && !late_depart[index]) {
+        if ((mode & LATE_AFTER) && late_open && fd < 0) {
+            fd = open(candidate_path, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+            if (fd < 0) fail("post-classification candidate directory");
+            if (write(thread_ready[1], "h", 1) != 1) fail("late holder ready");
+        }
         if (pthread_cond_wait(&late_condition, &late_lock)) fail("late task wait");
     }
     if (pthread_mutex_unlock(&late_lock)) fail("late task unlock");
@@ -346,17 +362,43 @@ static void *late_thread(void *unused) {
 static int late_threads_fixture(int holder) {
     late_holder = holder;
     if (pipe2(thread_ready, O_CLOEXEC)) fail("late readiness pipe");
-    pthread_t threads[8];
+    pthread_t threads[32];
     size_t count = 0;
     if (write(STDOUT_FILENO, "EXECUTED\n", 9) != 9) fail("late fixture ready");
     for (;;) {
-        char command;
+        char command, ready;
         ssize_t result;
         do { result = read(STDIN_FILENO, &command, 1); } while (result < 0 && errno == EINTR);
         if (result == 0) break;
-        if (result != 1 || command != 'b' || count == 8) fail("late fixture command");
-        if (pthread_create(&threads[count++], NULL, late_thread, NULL)) fail("late task birth");
-        char ready;
+        if (result != 1) fail("late fixture command");
+        if (command == 'd') {
+            size_t index = 0;
+            while (index < count && late_joined[index]) ++index;
+            if (index == count) fail("no owned late task to depart");
+            if (pthread_mutex_lock(&late_lock)) fail("late departure lock");
+            late_depart[index] = 1;
+            if (pthread_cond_broadcast(&late_condition)) fail("late departure signal");
+            if (pthread_mutex_unlock(&late_lock)) fail("late departure unlock");
+            if (pthread_join(threads[index], NULL)) fail("late departure join");
+            late_joined[index] = 1;
+            if (write(STDOUT_FILENO, "DEPARTED\n", 9) != 9) fail("late departure report");
+            continue;
+        }
+        if (command == 'h') {
+            if (!(late_holder & LATE_AFTER) || count != 1) fail("late holder command");
+            if (pthread_mutex_lock(&late_lock)) fail("late holder lock");
+            late_open = 1;
+            if (pthread_cond_broadcast(&late_condition)) fail("late holder signal");
+            if (pthread_mutex_unlock(&late_lock)) fail("late holder unlock");
+            do { result = read(thread_ready[0], &ready, 1); } while (result < 0 && errno == EINTR);
+            if (result != 1 || ready != 'h') fail("late holder witness");
+            if (write(STDOUT_FILENO, "HELD\n", 5) != 5) fail("late holder report");
+            continue;
+        }
+        if ((command != 'b' && command != 'f') || count == 32) fail("late fixture birth command");
+        late_arguments[count] = (struct late_argument){count, command == 'f' ? LATE_FILES : late_holder};
+        if (pthread_create(&threads[count], NULL, late_thread, &late_arguments[count])) fail("late task birth");
+        ++count;
         do { result = read(thread_ready[0], &ready, 1); } while (result < 0 && errno == EINTR);
         if (result != 1 || ready != 'r') fail("late readiness witness");
         if (write(STDOUT_FILENO, "THREAD\n", 7) != 7) fail("late task report");
@@ -366,7 +408,7 @@ static int late_threads_fixture(int holder) {
     if (pthread_cond_broadcast(&late_condition)) fail("late task release");
     if (pthread_mutex_unlock(&late_lock)) fail("late shutdown unlock");
     for (size_t index = 0; index < count; ++index)
-        if (pthread_join(threads[index], NULL)) fail("late task join");
+        if (!late_joined[index] && pthread_join(threads[index], NULL)) fail("late task join");
     return 0;
 }
 
@@ -376,7 +418,12 @@ int main(int argc, char **argv) {
     program_path = argv[0];
     candidate_path = argv[2];
     if (!strcmp(argv[1], "late-threads")) return late_threads_fixture(0);
-    if (!strcmp(argv[1], "late-holder-threads")) return late_threads_fixture(1);
+    if (!strcmp(argv[1], "late-holder-threads")) return late_threads_fixture(LATE_FILES | LATE_FS | LATE_HOLDER);
+    if (!strcmp(argv[1], "late-files-threads")) return late_threads_fixture(LATE_FILES);
+    if (!strcmp(argv[1], "late-fs-threads")) return late_threads_fixture(LATE_FS);
+    if (!strcmp(argv[1], "late-files-holder-threads")) return late_threads_fixture(LATE_FILES | LATE_HOLDER);
+    if (!strcmp(argv[1], "late-fs-holder-threads")) return late_threads_fixture(LATE_FS | LATE_HOLDER);
+    if (!strcmp(argv[1], "late-post-holder-threads")) return late_threads_fixture(LATE_AFTER);
     if (!strcmp(argv[1], "foreign-exec")) {
         map_candidate(argv[2]);
         if (write(STDOUT_FILENO, "EXECUTED\n", 9) != 9) return 18;

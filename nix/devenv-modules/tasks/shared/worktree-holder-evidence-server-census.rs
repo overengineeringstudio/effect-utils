@@ -1127,7 +1127,9 @@ impl ObservedProcess {
             })();
             match captured {
                 Err(error) if task_membership_changed(&error) => {
-                    let added = self.scope.reconcile_tasks(deadline)?;
+                    let proven = self.references.iter().enumerate()
+                        .filter_map(|(index, references)| references.as_ref().map(|_| index));
+                    let added = self.scope.reconcile_tasks(proven, deadline)?;
                     *total_tasks = total_tasks.checked_add(added)
                         .ok_or_else(|| io::Error::other("task count overflow"))?;
                     if *total_tasks > TASK_LIMIT { return Err(io::Error::other("task census capacity")); }
@@ -1446,7 +1448,9 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 match closed {
                     Err(error) if task_membership_changed(&error) => {
                         let repaired = (|| {
-                            let added = process.scope.reconcile_tasks(deadline)?;
+                            let proven = process.references.iter().enumerate()
+                                .filter_map(|(index, references)| references.as_ref().map(|_| index));
+                            let added = process.scope.reconcile_tasks(proven, deadline)?;
                             self.total_tasks = self.total_tasks.checked_add(added)
                                 .ok_or_else(|| io::Error::other("task count overflow"))?;
                             if self.total_tasks > TASK_LIMIT { return Err(io::Error::other("task census capacity")); }
@@ -1677,10 +1681,29 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
 mod tests {
     use super::*;
 
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ResponseCase {
+        CleanProcess, HolderProcess, ProcessChurn,
+        CleanTask, PrivateTaskHolder, SharedTaskChurn, FiveSharedBatches,
+        PrivateFiles, PrivateFs, PrivateFilesHolder, PrivateFsHolder,
+        PrivateFilesChurn, PrivateFsChurn, BirthAndDeparture,
+    }
+
     /// Real owned-process cohort, not a replacement for the host bootstrap or
     /// all-host integration window. The exact production admission/capture and
     /// fixed-point driver run here; no process state or resource is mocked.
-    fn native_response_fixed_point(positive: bool, churn: bool, threads: bool) {
+    fn native_response_fixed_point(case: ResponseCase) {
+        let positive = matches!(case, ResponseCase::HolderProcess | ResponseCase::PrivateTaskHolder
+            | ResponseCase::PrivateFilesHolder | ResponseCase::PrivateFsHolder);
+        let churn = matches!(case, ResponseCase::ProcessChurn | ResponseCase::SharedTaskChurn
+            | ResponseCase::PrivateFilesChurn | ResponseCase::PrivateFsChurn);
+        let threads = !matches!(case, ResponseCase::CleanProcess | ResponseCase::HolderProcess | ResponseCase::ProcessChurn);
+        let birth_batches = if case == ResponseCase::FiveSharedBatches { 5 } else { 1 };
+        let ordinary = matches!(case, ResponseCase::PrivateTaskHolder
+            | ResponseCase::PrivateFiles | ResponseCase::PrivateFs
+            | ResponseCase::PrivateFilesHolder | ResponseCase::PrivateFsHolder
+            | ResponseCase::PrivateFilesChurn | ResponseCase::PrivateFsChurn
+            | ResponseCase::BirthAndDeparture);
         use std::io::{BufRead, Write};
         use std::process::{Child, ChildStdin, Command, Stdio};
         use super::super::candidates::owned_kernel_test_support::fixture_set;
@@ -1695,7 +1718,7 @@ mod tests {
         impl Drop for Directory {
             fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
         }
-        let root_path = std::env::temp_dir().join(format!("holder-response-fixed-{}-{positive}-{churn}-{threads}",
+        let root_path = std::env::temp_dir().join(format!("holder-response-fixed-{}-{case:?}",
             std::process::id()));
         std::fs::create_dir(&root_path).unwrap();
         let root = Directory(root_path);
@@ -1731,8 +1754,15 @@ mod tests {
         let mut prior_objects = 0;
         let mut thread_output = None;
         if threads {
-            let mut child = Command::new(&executable)
-                .arg(if positive { "late-holder-threads" } else { "late-threads" })
+            let mode = match case {
+                ResponseCase::PrivateTaskHolder => "late-holder-threads",
+                ResponseCase::PrivateFiles | ResponseCase::PrivateFilesChurn => "late-files-threads",
+                ResponseCase::PrivateFs | ResponseCase::PrivateFsChurn => "late-fs-threads",
+                ResponseCase::PrivateFilesHolder => "late-files-holder-threads",
+                ResponseCase::PrivateFsHolder => "late-fs-holder-threads",
+                _ => "late-threads",
+            };
+            let mut child = Command::new(&executable).arg(mode)
                 .arg(if positive { request.paths[0].as_path() } else { payload.as_path() })
                 .current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
             let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
@@ -1747,9 +1777,21 @@ mod tests {
             assert_eq!(census.processes[0].scope.tasks.len(), 1, "capture before the genuine task birth");
             candidates.freeze_scope_devices(deadline).unwrap();
             census.scope_frozen = true;
+            if case == ResponseCase::BirthAndDeparture {
+                owners[0].input.as_mut().unwrap().write_all(b"b").unwrap();
+                let mut ready = String::new();
+                thread_output.as_mut().unwrap().read_line(&mut ready).unwrap();
+                assert_eq!(ready, "THREAD\n");
+                census.capture_response_tasks(0, &candidates, None, deadline).unwrap();
+                assert_eq!(census.processes[0].scope.membership_round_counts(), (0, 1));
+                owners[0].input.as_mut().unwrap().write_all(b"d").unwrap();
+                ready.clear();
+                thread_output.as_mut().unwrap().read_line(&mut ready).unwrap();
+                assert_eq!(ready, "DEPARTED\n");
+            }
         }
         let outcome = super::super::response_fixed_point(deadline, || {
-            if rounds == 0 || churn {
+            if rounds < birth_batches || churn {
                 if threads {
                     owners[0].input.as_mut().unwrap().write_all(b"b")?;
                     let mut ready = String::new();
@@ -1818,7 +1860,7 @@ mod tests {
                 rounds += 1;
                 return Ok(None);
             }
-            assert_eq!(rounds, 1);
+            assert_eq!(rounds, birth_batches);
             assert_eq!(census.processes.len(), owners.len());
             assert_eq!(census.observation.process_count as usize, owners.len());
             assert!(census.observation.complete && !survey.borrow().incomplete());
@@ -1831,12 +1873,20 @@ mod tests {
                     "the mapped file must independently remain retained-byte evidence");
             }
             assert_eq!(census.reference_count != 0, positive);
+            if threads {
+                assert_eq!(census.processes[0].scope.membership_round_counts(),
+                    if ordinary { (birth_batches, usize::from(case == ResponseCase::BirthAndDeparture)) }
+                    else { (0, birth_batches) });
+            }
             Ok(Some(!held))
         });
         if churn && threads {
             assert!(task_membership_changed(&outcome.unwrap_err()),
-                "endless task births must exhaust the retained process's original membership allowance");
-            assert_eq!(rounds, 3, "do not replace the process or reset its admission budget");
+                "endless task births must HOLD at an explicitly bounded cumulative allowance");
+            let cap = if ordinary { 3 } else { 16 };
+            assert_eq!(rounds, cap, "neither allowance restarts between response rounds");
+            assert_eq!(census.processes[0].scope.membership_round_counts(),
+                if ordinary { (3, 0) } else { (0, 16) });
             assert_eq!(owners.len(), 1, "one already captured TGID throughout");
         } else if churn {
             assert!(outcome.is_err(), "endless births must HOLD rather than return an absence");
@@ -1852,37 +1902,85 @@ mod tests {
     #[test]
     #[ignore = "isolated root Linux with native process scope visibility; owned cohort only"]
     fn actual_response_fixed_point_captures_late_clean_process() {
-        native_response_fixed_point(false, false, false);
+        native_response_fixed_point(ResponseCase::CleanProcess);
     }
 
     #[test]
     #[ignore = "isolated root Linux with native process scope visibility; owned cohort only"]
     fn actual_response_fixed_point_captures_late_holder() {
-        native_response_fixed_point(true, false, false);
+        native_response_fixed_point(ResponseCase::HolderProcess);
     }
 
     #[test]
     #[ignore = "isolated root Linux with native process scope visibility; bounded owned churn"]
     fn actual_response_fixed_point_churn_keeps_original_budget() {
-        native_response_fixed_point(false, true, false);
+        native_response_fixed_point(ResponseCase::ProcessChurn);
     }
 
     #[test]
     #[ignore = "isolated root Linux with real late pthread and native shared-table proofs"]
     fn actual_response_fixed_point_captures_late_clean_task() {
-        native_response_fixed_point(false, false, true);
+        native_response_fixed_point(ResponseCase::CleanTask);
     }
 
     #[test]
     #[ignore = "isolated root Linux with a real late task's private candidate files/fs contexts"]
     fn actual_response_fixed_point_captures_late_private_task_holder() {
-        native_response_fixed_point(true, false, true);
+        native_response_fixed_point(ResponseCase::PrivateTaskHolder);
     }
 
     #[test]
     #[ignore = "isolated root Linux with bounded real late-task churn"]
     fn actual_response_fixed_point_task_churn_keeps_original_budget() {
-        native_response_fixed_point(false, true, true);
+        native_response_fixed_point(ResponseCase::SharedTaskChurn);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux: five genuinely shared births, full native captures and original task/object charging"]
+    fn actual_shared_membership_five_batches_converge_with_full_capture() {
+        native_response_fixed_point(ResponseCase::FiveSharedBatches);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux: actual unshare(CLONE_FILES), independent capture and ordinary charge"]
+    fn actual_shared_membership_private_files_charge_ordinary_round() {
+        native_response_fixed_point(ResponseCase::PrivateFiles);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux: actual unshare(CLONE_FS), independent capture and ordinary charge"]
+    fn actual_shared_membership_private_fs_charge_ordinary_round() {
+        native_response_fixed_point(ResponseCase::PrivateFs);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux: private files_struct holds a real candidate directory"]
+    fn actual_shared_membership_private_files_holder_remains_positive() {
+        native_response_fixed_point(ResponseCase::PrivateFilesHolder);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux: private fs_struct cwd holds a real candidate directory"]
+    fn actual_shared_membership_private_fs_holder_remains_positive() {
+        native_response_fixed_point(ResponseCase::PrivateFsHolder);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux: endless unshared files tables retain the original three-round cap"]
+    fn actual_shared_membership_private_files_churn_holds_at_three() {
+        native_response_fixed_point(ResponseCase::PrivateFilesChurn);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux: endless unshared fs contexts retain the original three-round cap"]
+    fn actual_shared_membership_private_fs_churn_holds_at_three() {
+        native_response_fixed_point(ResponseCase::PrivateFsChurn);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux: actual task departure plus a new shared birth is not an exempt round"]
+    fn actual_shared_membership_departure_and_birth_charge_ordinary_round() {
+        native_response_fixed_point(ResponseCase::BirthAndDeparture);
     }
 
     #[test]

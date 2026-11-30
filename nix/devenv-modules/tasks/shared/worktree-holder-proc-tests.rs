@@ -1029,12 +1029,12 @@ fn missing_fd_case(case: MissingFdCase) {
                 let error = process.recheck(deadline).unwrap_err();
                 assert!(scopes::task_membership_changed(&error));
                 if pass == 3 {
-                    assert!(scopes::task_membership_changed(&process.reconcile_tasks(deadline).unwrap_err()),
+                    assert!(scopes::task_membership_changed(&process.reconcile_tasks(std::iter::empty(), deadline).unwrap_err()),
                         "the membership budget belongs to the retained process, not a new pass");
                     break;
                 }
                 let before = process.tasks.len();
-                assert_eq!(process.reconcile_tasks(deadline).unwrap(), 1);
+                assert_eq!(process.reconcile_tasks(std::iter::empty(), deadline).unwrap(), 1);
                 assert_eq!(process.tasks.len(), original_tasks + pass + 1);
                 assert_eq!(process.descriptor_class_count(), original_classes + pass + 1);
                 let fresh = process.collect_resources(before, deadline, None).unwrap().unwrap();
