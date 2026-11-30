@@ -1527,6 +1527,17 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         self.aliases.recheck(deadline)
     }
 
+    /// Resume the existing full task admission; retained pins and all cumulative
+    /// limits belong to this census, not to the response serialization attempt.
+    fn capture_response_tasks(&mut self, index: usize, candidates: &CandidateSet,
+        store_client: Option<&Client>, deadline: Instant) -> io::Result<()> {
+        let process = &mut self.processes[index];
+        process.capture_pending(self.request, candidates, store_client,
+            process.scope.identity.pid == self.management_pid, &mut self.runtime,
+            &mut self.observation, &mut self.reference_count, &mut self.aliases,
+            &self.object_count, &mut self.total_tasks, self.scope_frozen, deadline)
+    }
+
     /// A response is emitted only at a fixed point. A newly observed PID is
     /// pinned immediately and fully captured, never discharged by credentials
     /// or quarantine mode. The caller must then rebuild and re-seal its response.
@@ -1536,7 +1547,8 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         let mut pid = None;
         let result = (|| {
             candidates.begin_mapping_proof_phase();
-            for process in &self.processes {
+            for index in 0..self.processes.len() {
+                let process = &self.processes[index];
                 seal = "process-resources";
                 pid = Some(process.scope.identity.pid);
                 let checked = process.recheck(candidates, self.runtime.as_ref(), self.request,
@@ -1545,6 +1557,15 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                         process.recheck_mounts(candidates, deadline)
                     });
                 match checked {
+                    Err(error) if task_membership_changed(&error) => {
+                        seal = "response-task-reconciliation";
+                        eprintln!("worktree-holder-evidence: census-response-task-reconcile nonce={} producer={} pid={} objects={} tasks={} references={}",
+                            self.request.nonce, super::PRODUCER, process.scope.identity.pid,
+                            self.object_count.get(), self.total_tasks, self.reference_count);
+                        self.capture_response_tasks(index, candidates, store_client, deadline)?;
+                        self.recheck(candidates, store_client, role, deadline)?;
+                        return Ok(false);
+                    }
                     Err(error) if process_lifecycle_error(&error) && process.scope.terminated()? => {
                         seal = "departed-process-mounts";
                         process.recheck_retained(candidates, deadline)?;
@@ -1641,8 +1662,8 @@ mod tests {
     /// Real owned-process cohort, not a replacement for the host bootstrap or
     /// all-host integration window. The exact production admission/capture and
     /// fixed-point driver run here; no process state or resource is mocked.
-    fn native_response_fixed_point(positive: bool, churn: bool) {
-        use std::io::BufRead;
+    fn native_response_fixed_point(positive: bool, churn: bool, threads: bool) {
+        use std::io::{BufRead, Write};
         use std::process::{Child, ChildStdin, Command, Stdio};
         use super::super::candidates::owned_kernel_test_support::fixture_set;
         struct Owned { child: Child, input: Option<ChildStdin> }
@@ -1656,7 +1677,7 @@ mod tests {
         impl Drop for Directory {
             fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
         }
-        let root_path = std::env::temp_dir().join(format!("holder-response-fixed-{}-{positive}-{churn}",
+        let root_path = std::env::temp_dir().join(format!("holder-response-fixed-{}-{positive}-{churn}-{threads}",
             std::process::id()));
         std::fs::create_dir(&root_path).unwrap();
         let root = Directory(root_path);
@@ -1683,24 +1704,74 @@ mod tests {
         let executable = std::env::var_os("HOLDER_MEMORY_FIXTURE")
             .or_else(|| option_env!("HOLDER_MEMORY_FIXTURE").map(std::ffi::OsString::from))
             .expect("provide the packaged native memory fixture in HOLDER_MEMORY_FIXTURE");
-        let lifetime = if churn { std::time::Duration::from_millis(350) }
+        let lifetime = if churn && !threads { std::time::Duration::from_millis(350) }
             else { std::time::Duration::from_secs(15) };
         let started = Instant::now();
         let deadline = started + lifetime;
         let mut owners = Vec::new();
         let mut rounds = 0;
         let mut prior_objects = 0;
+        let mut thread_output = None;
+        if threads {
+            let mut child = Command::new(&executable)
+                .arg(if positive { "late-holder-threads" } else { "late-threads" }).arg(&payload)
+                .current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+            let mut ready = String::new();
+            output.read_line(&mut ready).unwrap();
+            assert_eq!(ready, "EXECUTED\n");
+            let pid = child.id();
+            owners.push(Owned { input: child.stdin.take(), child });
+            thread_output = Some(output);
+            census.capture_processes(vec![pid], &candidates, None, deadline).unwrap();
+            assert!(survey.borrow().failed.is_empty());
+            assert_eq!(census.processes[0].scope.tasks.len(), 1, "capture before the genuine task birth");
+            candidates.freeze_scope_devices(deadline).unwrap();
+            census.scope_frozen = true;
+        }
         let outcome = super::super::response_fixed_point(deadline, || {
             if rounds == 0 || churn {
-                // This process is genuinely absent from the previous witness
-                // set. Exec has completed before its native admission starts.
-                let mut child = Command::new(&executable).arg("foreign-exec").arg(&payload)
-                    .current_dir(if positive { request.paths[0].as_path() } else { std::path::Path::new("/") })
-                    .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
-                let mut ready = String::new();
-                std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready)?;
-                assert_eq!(ready, "EXECUTED\n");
-                owners.push(Owned { input: child.stdin.take(), child });
+                if threads {
+                    owners[0].input.as_mut().unwrap().write_all(b"b")?;
+                    let mut ready = String::new();
+                    thread_output.as_mut().unwrap().read_line(&mut ready)?;
+                    assert_eq!(ready, "THREAD\n");
+                } else {
+                    // This process is genuinely absent from the previous witness
+                    // set. Exec has completed before its native admission starts.
+                    let mut child = Command::new(&executable).arg("foreign-exec").arg(&payload)
+                        .current_dir(if positive { request.paths[0].as_path() } else { std::path::Path::new("/") })
+                        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+                    let mut ready = String::new();
+                    std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready)?;
+                    assert_eq!(ready, "EXECUTED\n");
+                    owners.push(Owned { input: child.stdin.take(), child });
+                }
+            }
+            if threads {
+                let checked = census.processes[0].recheck(&candidates, census.runtime.as_ref(),
+                    &request, None, &object_count, deadline);
+                match checked {
+                    Err(error) if task_membership_changed(&error) => {
+                        let prior_tasks = census.total_tasks;
+                        let prior_pins = object_count.get();
+                        census.capture_response_tasks(0, &candidates, None, deadline)?;
+                        assert_eq!(census.total_tasks, prior_tasks + 1);
+                        assert_eq!(census.processes[0].references.len(), census.processes[0].scope.tasks.len());
+                        assert!(object_count.get() > prior_pins, "new task roots consume the original budget");
+                        assert!(std::rc::Rc::ptr_eq(&object_count, &census.object_count));
+                        census.processes[0].recheck(&candidates, census.runtime.as_ref(),
+                            &request, None, &object_count, deadline)?;
+                        census.processes[0].recheck_mounts(&candidates, deadline)?;
+                        census.recheck_aliases(deadline)?;
+                        census.memory_classes.recheck(deadline)?;
+                        assert_eq!(census.processes[0].scope.descriptor_class_count() > 1, positive,
+                            "a private candidate files table must never borrow a clean sibling's table");
+                        rounds += 1;
+                        return Ok(None);
+                    }
+                    result => result?,
+                }
             }
             let pending = pending_processes(&census.witnesses, &survey.borrow().failed,
                 owners.iter().map(|owner| owner.child.id()), deadline)?;
@@ -1732,13 +1803,20 @@ mod tests {
             let held = census.observation.roots[0].references.iter()
                 .any(|reference| reference.effect == ReferenceEffect::InUse);
             assert_eq!(held, positive, "late traversable holder must never become an absence");
-            assert_eq!(census.observation.roots[0].references.iter()
-                .any(|reference| reference.effect == ReferenceEffect::RetainedBytes), positive,
-                "the mapped file must independently remain retained-byte evidence");
+            if !threads {
+                assert_eq!(census.observation.roots[0].references.iter()
+                    .any(|reference| reference.effect == ReferenceEffect::RetainedBytes), positive,
+                    "the mapped file must independently remain retained-byte evidence");
+            }
             assert_eq!(census.reference_count != 0, positive);
             Ok(Some(!held))
         });
-        if churn {
+        if churn && threads {
+            assert!(task_membership_changed(&outcome.unwrap_err()),
+                "endless task births must exhaust the retained process's original membership allowance");
+            assert_eq!(rounds, 3, "do not replace the process or reset its admission budget");
+            assert_eq!(owners.len(), 1, "one already captured TGID throughout");
+        } else if churn {
             assert!(outcome.is_err(), "endless births must HOLD rather than return an absence");
             deadline_check(deadline).expect_err("the original budget must actually be exhausted");
             assert!(rounds > 0 && !owners.is_empty());
@@ -1752,19 +1830,37 @@ mod tests {
     #[test]
     #[ignore = "isolated root Linux with native process scope visibility; owned cohort only"]
     fn actual_response_fixed_point_captures_late_clean_process() {
-        native_response_fixed_point(false, false);
+        native_response_fixed_point(false, false, false);
     }
 
     #[test]
     #[ignore = "isolated root Linux with native process scope visibility; owned cohort only"]
     fn actual_response_fixed_point_captures_late_holder() {
-        native_response_fixed_point(true, false);
+        native_response_fixed_point(true, false, false);
     }
 
     #[test]
     #[ignore = "isolated root Linux with native process scope visibility; bounded owned churn"]
     fn actual_response_fixed_point_churn_keeps_original_budget() {
-        native_response_fixed_point(false, true);
+        native_response_fixed_point(false, true, false);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux with real late pthread and native shared-table proofs"]
+    fn actual_response_fixed_point_captures_late_clean_task() {
+        native_response_fixed_point(false, false, true);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux with a real late task's private candidate files/fs contexts"]
+    fn actual_response_fixed_point_captures_late_private_task_holder() {
+        native_response_fixed_point(true, false, true);
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux with bounded real late-task churn"]
+    fn actual_response_fixed_point_task_churn_keeps_original_budget() {
+        native_response_fixed_point(false, true, true);
     }
 
     #[test]

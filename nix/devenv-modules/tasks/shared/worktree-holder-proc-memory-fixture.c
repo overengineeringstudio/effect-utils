@@ -318,11 +318,64 @@ static int reparent_fixture(void) {
     return 0;
 }
 
+/* Command-driven births after the parent was already captured. A holder uses
+ * private files/fs contexts so a captured sibling cannot stand in for it. */
+static pthread_mutex_t late_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t late_condition = PTHREAD_COND_INITIALIZER;
+static int late_stop;
+static int late_holder;
+static void *late_thread(void *unused) {
+    (void)unused;
+    int fd = -1;
+    if (late_holder) {
+        if (unshare(CLONE_FILES | CLONE_FS)) fail("late private task contexts");
+        fd = open(candidate_path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) fail("late candidate descriptor");
+    }
+    if (pthread_mutex_lock(&late_lock)) fail("late task lock");
+    if (write(thread_ready[1], "r", 1) != 1) fail("late task ready");
+    while (!late_stop) {
+        if (pthread_cond_wait(&late_condition, &late_lock)) fail("late task wait");
+    }
+    if (pthread_mutex_unlock(&late_lock)) fail("late task unlock");
+    if (fd >= 0 && close(fd)) fail("late candidate close");
+    return NULL;
+}
+
+static int late_threads_fixture(int holder) {
+    late_holder = holder;
+    if (pipe2(thread_ready, O_CLOEXEC)) fail("late readiness pipe");
+    pthread_t threads[8];
+    size_t count = 0;
+    if (write(STDOUT_FILENO, "EXECUTED\n", 9) != 9) fail("late fixture ready");
+    for (;;) {
+        char command;
+        ssize_t result;
+        do { result = read(STDIN_FILENO, &command, 1); } while (result < 0 && errno == EINTR);
+        if (result == 0) break;
+        if (result != 1 || command != 'b' || count == 8) fail("late fixture command");
+        if (pthread_create(&threads[count++], NULL, late_thread, NULL)) fail("late task birth");
+        char ready;
+        do { result = read(thread_ready[0], &ready, 1); } while (result < 0 && errno == EINTR);
+        if (result != 1 || ready != 'r') fail("late readiness witness");
+        if (write(STDOUT_FILENO, "THREAD\n", 7) != 7) fail("late task report");
+    }
+    if (pthread_mutex_lock(&late_lock)) fail("late shutdown lock");
+    late_stop = 1;
+    if (pthread_cond_broadcast(&late_condition)) fail("late task release");
+    if (pthread_mutex_unlock(&late_lock)) fail("late shutdown unlock");
+    for (size_t index = 0; index < count; ++index)
+        if (pthread_join(threads[index], NULL)) fail("late task join");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc != 3) return 64;
     alarm(40);
     program_path = argv[0];
     candidate_path = argv[2];
+    if (!strcmp(argv[1], "late-threads")) return late_threads_fixture(0);
+    if (!strcmp(argv[1], "late-holder-threads")) return late_threads_fixture(1);
     if (!strcmp(argv[1], "foreign-exec")) {
         map_candidate(argv[2]);
         if (write(STDOUT_FILENO, "EXECUTED\n", 9) != 9) return 18;

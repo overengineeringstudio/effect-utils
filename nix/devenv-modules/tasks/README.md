@@ -800,6 +800,15 @@ The live `Census` owns the complete process/resource/witness and runtime graph
 through emission. Its final response seal recloses generation, resources,
 namespace/classes, mounts, candidates and global membership after EACH
 serialization, including any fixed-point response rebuilt after full admission.
+Typed task births discovered during response closure use the same full pending-task
+admission as ordinary census closure, followed by a full census recheck and another
+serialization/final-seal attempt. Existing native FILES/VM classes may share physical
+captures, but every actual task's root/cwd/executable and native view are proved;
+TGID or shared credentials never substitute for capture. Original cumulative
+task/object/reference and per-process admission limits, retained histories and the
+original deadline remain in force. Owned native controls add a clean late pthread,
+a late private files/fs-context candidate holder, and perpetual births exhausting
+the retained process's original three-admission allowance.
 Owned-kernel regressions cover exit during discovery, retained witnesses after
 reap, a dead leader with a surviving sibling, and newly born private holders.
 The hidden-overlay-lower regression also requires HOLD after a lower bind is
