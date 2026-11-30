@@ -1714,7 +1714,8 @@ mod tests {
         let mut thread_output = None;
         if threads {
             let mut child = Command::new(&executable)
-                .arg(if positive { "late-holder-threads" } else { "late-threads" }).arg(&payload)
+                .arg(if positive { "late-holder-threads" } else { "late-threads" })
+                .arg(if positive { request.paths[0].as_path() } else { payload.as_path() })
                 .current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
             let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
             let mut ready = String::new();
@@ -1765,8 +1766,11 @@ mod tests {
                         census.processes[0].recheck_mounts(&candidates, deadline)?;
                         census.recheck_aliases(deadline)?;
                         census.memory_classes.recheck(deadline)?;
-                        assert_eq!(census.processes[0].scope.descriptor_class_count() > 1, positive,
-                            "a private candidate files table must never borrow a clean sibling's table");
+                        let captured = census.processes[0].references.last().unwrap().as_ref()
+                            .expect("the live newly born task must have actual captured resources");
+                        assert!(captured.pins.root().is_some() && captured.pins.cwd().is_some()
+                            && captured.pins.exe().is_some() && !captured.pins.descriptors().is_empty(),
+                            "prove the new task's actual resources, not an assumed files-class partition");
                         rounds += 1;
                         return Ok(None);
                     }

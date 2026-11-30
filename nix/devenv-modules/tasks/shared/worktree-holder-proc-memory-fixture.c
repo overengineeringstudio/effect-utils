@@ -329,8 +329,9 @@ static void *late_thread(void *unused) {
     int fd = -1;
     if (late_holder) {
         if (unshare(CLONE_FILES | CLONE_FS)) fail("late private task contexts");
-        fd = open(candidate_path, O_RDONLY | O_CLOEXEC);
-        if (fd < 0) fail("late candidate descriptor");
+        fd = open(candidate_path, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+        if (fd < 0) fail("late candidate directory");
+        if (fchdir(fd)) fail("late private candidate cwd");
     }
     if (pthread_mutex_lock(&late_lock)) fail("late task lock");
     if (write(thread_ready[1], "r", 1) != 1) fail("late task ready");
