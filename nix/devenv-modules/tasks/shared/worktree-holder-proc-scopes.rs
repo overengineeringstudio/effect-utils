@@ -1456,7 +1456,7 @@ impl ProcessScope {
                         }
                     Err(error) => return Err(error),
                 };
-                let shared = proven.clone().any(|index| index < before
+                let shared = shared_only && proven.clone().any(|index| index < before
                     && task.shares_membership_context(&self.tasks[index], deadline));
                 shared_only &= shared;
                 #[cfg(test)]
