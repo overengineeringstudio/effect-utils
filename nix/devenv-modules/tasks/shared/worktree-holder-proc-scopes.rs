@@ -3943,6 +3943,12 @@ mod task_reuse_tests {
         assert!(!missing && before.iter().all(|(_, held)| held.identity != identity));
         input.write_all(b"d").unwrap();
         line.clear(); output.read_line(&mut line).unwrap(); assert_eq!(line, "DEPARTED\n");
+        // pthread_join observes clear_child_tid before do_exit necessarily
+        // signals the pidfd. Synchronize on that actual kernel witness.
+        while !scope.tasks[index].thread_terminated().unwrap() {
+            deadline_check(deadline).expect("joined thread's pidfd did not become ready");
+            std::thread::yield_now();
+        }
         assert!(scope.tasks[index].thread_terminated().unwrap(), "keep the actual old pidfd ready");
         assert!(scope.task_departed(index, deadline).unwrap(), "genuine departure still discharges");
         // Avoid depending on start-time granularity; proc-directory seals must
