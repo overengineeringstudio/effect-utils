@@ -424,9 +424,13 @@ closure: `socket:[decimal]`, `pipe:[decimal]`, or precisely
 must match, with ASCII u64 decimal socket/pipe IDs and no suffix or invalid UTF-8.
 This closed-label list is deliberately narrower than pinned-object classification:
 pidfd/pidfs, BPF, perf, inotify, userfaultfd, io_uring, fanotify, memfd, namespace,
-unknown and filesystem-path labels stay HOLD. Failed/unobserved readlink stays
-HOLD. A successful open always wins over its old label; metadata or mount-ID
+unknown and filesystem-path labels cannot discharge an ENOENT open. A failed or
+unobserved readlink also keeps an ENOENT open HOLD. A successful native open wins
+over every readlink outcome, including an earlier failure: qualify and retain
+that actual occupant, never preserve stale label uncertainty. Metadata or mount-ID
 failure after opening retains and charges the native pin and stays HOLD.
+An unresolved failed open reports the first slot, task generation, pin errno/kind,
+readlink success/errno/kind and typed anonymous-object class; no path text is logged.
 The retained physical snapshot records and cumulatively charges each discharged
 slot's kind and task generation. It grants no authority to another epoch.
 The root-local scope-digest receipt commits to at most 64 detail records, with
@@ -445,8 +449,10 @@ caught by E2 or the next full capture; receivers and forked children still need
 ordinary global admission. In-flight SCM_RIGHTS remains explicitly outside the
 sequential observation model, not a new credential or holder exemption.
 Native controls cover all six admitted classes, successful candidate reuse,
-new-number escape, excluded live kernel/path objects, object-budget charging and
-pair exhaustion. The post-open metadata-error control injects an error at its
+an actual readlink-ENOENT gap followed by a successful benign or candidate pin,
+a gap still absent at native open (HOLD), new-number escape, excluded live
+kernel/path objects, object-budget charging and pair exhaustion.
+The post-open metadata-error control injects an error at its
 classifier boundary after a genuine native open; it does not claim a naturally
 occurring kernel stat failure. The full exclusion spelling matrix is pure policy
 coverage; notably io_uring creation stays fleet-disabled, not enabled for testing.

@@ -2638,7 +2638,7 @@ fn check_nonpath_descriptor_pair(table: &DescriptorTable, previous: &Rc<Descript
     let mut closed = Vec::new();
     let mut unqualified = Vec::new();
     let mut capture_error = None;
-    let mut missing = false;
+    let mut missing = None;
     // E1: attempt a fresh native open for EVERY current occupant. A label is
     // evidence only when that open itself returns ENOENT, never after opening.
     for (visited, number) in numbers(format!("{base}/fd"), deadline)?.into_iter().enumerate() {
@@ -2647,10 +2647,7 @@ fn check_nonpath_descriptor_pair(table: &DescriptorTable, previous: &Rc<Descript
         let path = format!("{base}/fd/{number}");
         #[cfg(test)]
         descriptor_capture_step(DescriptorCaptureStage::NonpathBeforePin(task.identity.pid, number));
-        let observed = match fs::read_link(&path) {
-            Ok(name) => Some(name),
-            Err(_) => { missing = true; None },
-        };
+        let observed = fs::read_link(&path);
         #[cfg(test)]
         descriptor_capture_step(DescriptorCaptureStage::NonpathAfterReadlink(task.identity.pid, number));
         deadline_check(deadline)?;
@@ -2667,10 +2664,17 @@ fn check_nonpath_descriptor_pair(table: &DescriptorTable, previous: &Rc<Descript
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if let Some(kind) = observed.as_deref().and_then(observed_closed_kind) {
+                if let Some(kind) = observed.as_deref().ok().and_then(observed_closed_kind) {
                     closed.push(ClosedDescriptorObservation { number, kind,
                         task: task.identity.pid, start: task.identity.start });
-                } else { missing = true; }
+                } else {
+                    missing.get_or_insert_with(|| io::Error::other(format!(
+                        "non-path descriptor slot vanished unobserved task={} start={} slot={} pin_errno={:?} pin_kind={:?} readlink_ok={} readlink_errno={:?} readlink_kind={:?} observed_object={:?}",
+                        task.identity.pid, task.identity.start, number, error.raw_os_error(), error.kind(),
+                        observed.is_ok(), observed.as_ref().err().and_then(io::Error::raw_os_error),
+                        observed.as_ref().err().map(io::Error::kind),
+                        observed.as_ref().ok().map(|name| anonymous_kernel_object(name)))));
+                }
             }
             Err(error) => { capture_error.get_or_insert_with(|| descriptor_proof_error(error)); }
         }
@@ -2680,13 +2684,11 @@ fn check_nonpath_descriptor_pair(table: &DescriptorTable, previous: &Rc<Descript
     // Retain before proof, including closed observations and failed/positive
     // native opens. Each epoch must observe anew; old labels grant no authority.
     table.repairs.borrow_mut().push(Rc::clone(&snapshot));
-    if missing || capture_error.is_some() { table.missing.set(true); }
+    if missing.is_some() || capture_error.is_some() { table.missing.set(true); }
     snapshot.prove_witness(task, repair)?;
     previous.prove_witness(task, repair)?;
     if let Some(error) = capture_error { return Err(error); }
-    if missing {
-        return Err(io::Error::other("non-path descriptor slot vanished unobserved"));
-    }
+    if let Some(error) = missing { return Err(error); }
     #[cfg(test)]
     descriptor_capture_step(DescriptorCaptureStage::NonpathComplete(task.identity.pid));
     for (number, old) in previous.iter() {
@@ -3279,6 +3281,7 @@ mod nonpath_descriptor_pair_tests {
     enum ClosedCase {
         Accept(&'static str), Exclude(&'static str), Candidate, EscapedCandidate,
         MetadataFailure, ChargeLimit, Endless,
+        MissingReadlinkBenign, MissingReadlinkCandidate, MissingReadlinkClosed,
     }
     struct ClosedProof {
         candidate: Identity,
@@ -3370,10 +3373,24 @@ mod nonpath_descriptor_pair_tests {
                         if command == "open-candidate" { fixture.borrow_mut().command("close"); }
                         fixture.borrow_mut().command(command);
                     }
+                    if matches!(case, ClosedCase::MissingReadlinkBenign
+                        | ClosedCase::MissingReadlinkCandidate | ClosedCase::MissingReadlinkClosed) {
+                        fixture.borrow_mut().command("close");
+                    }
                 }
                 DescriptorCaptureStage::NonpathAfterReadlink(target, number)
                     if target == pid && number == slot => {
-                    if matches!(case, ClosedCase::Candidate | ClosedCase::EscapedCandidate
+                    if matches!(case, ClosedCase::MissingReadlinkBenign
+                        | ClosedCase::MissingReadlinkCandidate | ClosedCase::MissingReadlinkClosed) {
+                        assert_eq!(fs::read_link(format!("/proc/{pid}/fd/{slot}")).unwrap_err().kind(),
+                            io::ErrorKind::NotFound, "real slot absent across the actual readlink");
+                        match case {
+                            ClosedCase::MissingReadlinkBenign => fixture.borrow_mut().command("open-pipe"),
+                            ClosedCase::MissingReadlinkCandidate => fixture.borrow_mut().command("open-candidate"),
+                            ClosedCase::MissingReadlinkClosed => (),
+                            _ => unreachable!(),
+                        }
+                    } else if matches!(case, ClosedCase::Candidate | ClosedCase::EscapedCandidate
                         | ClosedCase::MetadataFailure) {
                         fixture.borrow_mut().command("close");
                         fixture.borrow_mut().command("open-candidate");
@@ -3455,7 +3472,20 @@ mod nonpath_descriptor_pair_tests {
                 process.finish_resource_phase(resources.iter().map(|(index, references)| (*index, references)),
                     deadline, Some(&mut proof)).unwrap();
             }
-            ClosedCase::Candidate => {
+            ClosedCase::MissingReadlinkBenign => {
+                result.unwrap();
+                let snapshot = references.table.latest();
+                assert!(snapshot.closed.is_empty() && snapshot.unqualified.is_empty());
+                assert!(!references.table.missing.get());
+                let current = snapshot.binary_search_by_key(&slot, |(number, _)| *number).unwrap();
+                assert!(nonpath_descriptor(&snapshot[current].1).unwrap());
+                assert!(!proof.positive);
+                assert_eq!(proof.charged, initial_charge + snapshot.object_count());
+                drop(hook);
+                process.finish_resource_phase(resources.iter().map(|(index, references)| (*index, references)),
+                    deadline, Some(&mut proof)).unwrap();
+            }
+            ClosedCase::Candidate | ClosedCase::MissingReadlinkCandidate => {
                 assert!(result.is_err());
                 assert!(proof.positive, "successful native candidate pin wins over old pipe label");
                 drop(hook);
@@ -3485,8 +3515,16 @@ mod nonpath_descriptor_pair_tests {
                 assert_eq!(proof.charged, initial_charge, "failed reservation cannot erase old work");
                 assert_eq!(references.table.latest().closed.len(), 1, "failed observation stays retained");
             }
-            ClosedCase::Exclude(_) => {
-                assert!(result.unwrap_err().to_string().contains("vanished unobserved"));
+            ClosedCase::Exclude(_) | ClosedCase::MissingReadlinkClosed => {
+                let message = result.unwrap_err().to_string();
+                assert!(message.contains("vanished unobserved"));
+                assert!(message.contains(&format!("task={pid}")));
+                assert!(message.contains(&format!("slot={slot}")));
+                assert!(message.contains("pin_errno=Some(2)") && message.contains("pin_kind=NotFound"));
+                if matches!(case, ClosedCase::MissingReadlinkClosed) {
+                    assert!(message.contains("readlink_ok=false"));
+                    assert!(message.contains("readlink_errno=Some(2)") && message.contains("readlink_kind=Some(NotFound)"));
+                } else { assert!(message.contains("readlink_ok=true")); }
                 assert!(references.table.missing.get());
                 assert!(references.table.latest().closed.is_empty());
             }
@@ -3509,6 +3547,9 @@ mod nonpath_descriptor_pair_tests {
         actual_observed_signalfd_close_is_retained_and_charged => ClosedCase::Accept("open-signalfd"),
         actual_observed_epoll_close_is_retained_and_charged => ClosedCase::Accept("open-epoll"),
         actual_observed_pipe_label_cannot_waive_candidate_reuse => ClosedCase::Candidate,
+        actual_failed_readlink_then_native_pipe_pin_passes => ClosedCase::MissingReadlinkBenign,
+        actual_failed_readlink_then_native_candidate_pin_holds => ClosedCase::MissingReadlinkCandidate,
+        actual_failed_readlink_and_native_open_stay_unknown => ClosedCase::MissingReadlinkClosed,
         actual_observed_close_escape_to_new_fd_holds => ClosedCase::EscapedCandidate,
         actual_opened_candidate_metadata_fault_is_retained_and_holds => ClosedCase::MetadataFailure,
         actual_closed_observation_consumes_cumulative_capacity => ClosedCase::ChargeLimit,
