@@ -429,6 +429,12 @@ HOLD. A successful open always wins over its old label; metadata or mount-ID
 failure after opening retains and charges the native pin and stays HOLD.
 The retained physical snapshot records and cumulatively charges each discharged
 slot's kind and task generation. It grants no authority to another epoch.
+The root-local scope-digest receipt commits to at most 64 detail records, with
+the full pointer-deduplicated total, emitted count and explicit truncation flag.
+Its added section is capped at 8 KiB and rebuilt in retained-graph order on each
+response attempt. Only its digest crosses the socket, never these metadata bytes.
+The observation count is separate from actual FD-pin accounting and grants no
+proof authority.
 Closed slots are **not** added to E2's pinned-number set: reappearance still
 requires another existing bounded pass. Task/member/view/selection/final seals
 and all budgets remain unchanged.

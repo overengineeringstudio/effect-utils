@@ -2300,6 +2300,31 @@ impl References {
         total
     }
 
+    /// Root-local scope-digest provenance, not admission authority. Count every
+    /// retained observation; the caller bounds detail across the whole response.
+    pub fn write_closed_descriptor_receipt(&self, seen: &mut BTreeSet<usize>,
+        receipt: &mut Vec<u8>, remaining: &mut usize, deadline: Instant) -> io::Result<usize> {
+        use std::io::Write as _;
+        let mut count = 0;
+        for snapshot in std::iter::once(&self.table.initial).chain(self.table.repairs.borrow().iter()) {
+            if !snapshot.closed.is_empty() && seen.insert(Rc::as_ptr(snapshot) as usize) {
+                for observed in &snapshot.closed {
+                    deadline_check(deadline)?;
+                    count += 1;
+                    if *remaining != 0 {
+                        writeln!(receipt, "closed_nonpath_descriptor task={} start={} fd={} kind={:?}",
+                            observed.task, observed.start, observed.number, observed.kind)?;
+                        *remaining -= 1;
+                    }
+                }
+            }
+        }
+        for (_, witness) in self.closing_witness.borrow().iter() {
+            count += witness.write_closed_descriptor_receipt(seen, receipt, remaining, deadline)?;
+        }
+        Ok(count)
+    }
+
     pub fn closing_non_descriptor_pin_count(&self) -> usize {
         self.memory.repairs.borrow().iter().map(|snapshot| snapshot.len()).sum::<usize>()
             + self.closing_witness.borrow().iter().map(|(_, snapshot)|
@@ -3397,6 +3422,32 @@ mod nonpath_descriptor_pair_tests {
                     | ObservedClosedKind::SignalFd | ObservedClosedKind::Epoll));
                 assert_eq!(proof.charged, initial_charge + snapshot.object_count());
                 assert!(snapshot.binary_search_by_key(&slot, |(number, _)| *number).is_err());
+                let mut receipt = Vec::new();
+                let mut seen = BTreeSet::new();
+                let mut remaining = 64;
+                let total = resources.iter().map(|(_, references)|
+                    references.write_closed_descriptor_receipt(&mut seen, &mut receipt,
+                        &mut remaining, deadline).unwrap()).sum::<usize>();
+                assert_eq!(total, 1, "physical observation counted once across native shared members");
+                assert_eq!(remaining, 63);
+                assert!(std::str::from_utf8(&receipt).unwrap().contains(&format!(
+                    "task={pid} start={} fd={slot} kind={:?}", observed.start, observed.kind)));
+                let mut repeated = Vec::new();
+                let mut seen_again = BTreeSet::new();
+                let mut room = 64;
+                let repeated_count = resources.iter().map(|(_, references)|
+                    references.write_closed_descriptor_receipt(&mut seen_again, &mut repeated,
+                        &mut room, deadline).unwrap()).sum::<usize>();
+                assert_eq!(repeated_count, total);
+                assert_eq!(repeated, receipt, "unchanged retained graph has deterministic digest input");
+                let mut omitted = Vec::new();
+                let mut seen_omitted = BTreeSet::new();
+                let mut no_room = 0;
+                let omitted_count = resources.iter().map(|(_, references)|
+                    references.write_closed_descriptor_receipt(&mut seen_omitted, &mut omitted,
+                        &mut no_room, deadline).unwrap()).sum::<usize>();
+                assert_eq!(omitted_count, total, "detail cap never truncates the full count");
+                assert!(omitted.is_empty());
                 drop(hook);
                 process.finish_resource_phase(resources.iter().map(|(index, references)| (*index, references)),
                     deadline, Some(&mut proof)).unwrap();

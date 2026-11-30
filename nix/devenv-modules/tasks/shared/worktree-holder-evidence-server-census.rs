@@ -1652,6 +1652,24 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         writeln!(&mut self.observation.receipt,
             "retained_objects={} ordinary_sealed_descriptor_slots={} ordinary_retained_descriptor_pins={}",
             objects, slots, pins)?;
+        let closed_start = self.observation.receipt.len();
+        let mut closed = 0;
+        let mut remaining = 64;
+        let mut seen_closed = std::collections::BTreeSet::new();
+        for process in &self.processes {
+            for references in process.references.iter().flatten() {
+                if let Pins::Ordinary(resources) = &references.pins {
+                    closed += resources.write_closed_descriptor_receipt(
+                        &mut seen_closed, &mut self.observation.receipt, &mut remaining, deadline)?;
+                }
+            }
+        }
+        writeln!(&mut self.observation.receipt,
+            "closed_descriptor_observations={closed} emitted={} truncated={}",
+            64 - remaining, closed > 64)?;
+        if self.observation.receipt.len() - closed_start > 8192 {
+            return Err(io::Error::other("closed descriptor receipt capacity"));
+        }
         Ok(&mut self.observation)
     }
 }
