@@ -237,6 +237,13 @@ ranges plus seen/new `(dev, ino, mount ID)` identities from already captured,
 charged pins. `/proc/PID/map_files` contains file-backed mappings, not anonymous
 heap/stack/VDSo ranges. The diagnostics neither exempt map churn nor recapture
 extra pins; the original three repair passes and all closing seals remain.
+Initial incomplete mapping captures also emit bounded stage diagnostics: at most
+32 records plus one truncation marker per worker thread. These identify numeric
+map-files ranges, original readdir/open/fstat/mount-ID failures and any known
+backing identity. A separately labelled readlink reprobe and bounded 4MiB maps
+re-read report exact-range/overlap presence and numeric backing device/inode,
+never foreign path contents. Supplemental reads take no new object pins, cannot
+qualify a failed capture, and never extend the original deadline or budgets.
 A fixed regular inode, FIFO, or unlinked native directory FD may use an
 inode-specific ancestor-only proof: its device differs from every actual
 candidate root, and every enrolled and retained native graph excludes that

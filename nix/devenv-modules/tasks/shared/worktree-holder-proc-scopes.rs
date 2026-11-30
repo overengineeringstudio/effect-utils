@@ -995,11 +995,102 @@ pub fn numbers(path: impl AsRef<Path>, deadline: Instant) -> io::Result<Vec<u32>
     Ok(values)
 }
 
+#[derive(Default)]
+struct MappingPinObservation {
+    stage: &'static str,
+    identity: Option<Identity>,
+    mount: Option<u64>,
+}
+
+fn mapping_range(name: &str) -> Option<(u64, u64)> {
+    let (start, end) = name.split_once('-')?;
+    let range = (u64::from_str_radix(start, 16).ok()?, u64::from_str_radix(end, 16).ok()?);
+    (range.0 < range.1).then_some(range)
+}
+
+fn mapping_range_presence(text: &str, wanted: (u64, u64)) -> (bool, bool, Option<(u32, u32, u64)>) {
+    let mut exact = false;
+    let mut overlap = false;
+    let mut backing = None;
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(range) = fields.next().and_then(mapping_range) else { continue };
+        overlap |= range.0 < wanted.1 && wanted.0 < range.1;
+        if range != wanted { continue; }
+        exact = true;
+        let parsed = (|| {
+            fields.next()?;
+            fields.next()?;
+            let (major, minor) = fields.next()?.split_once(':')?;
+            Some((u32::from_str_radix(major, 16).ok()?,
+                u32::from_str_radix(minor, 16).ok()?, fields.next()?.parse::<u64>().ok()?))
+        })();
+        backing = parsed.or(backing);
+    }
+    (exact, overlap, backing)
+}
+
+fn mapping_capture_diagnostic(scope: &File, pid: Option<u32>, name: Option<&str>,
+    observed: &MappingPinObservation, error: Option<&io::Error>, deadline: Instant) {
+    thread_local! { static RECORDS: Cell<u32> = const { Cell::new(0) }; }
+    let ordinal = RECORDS.with(|count| {
+        let value = count.get();
+        if value <= 32 { count.set(value + 1); }
+        value
+    });
+    if ordinal > 32 { return; }
+    if ordinal == 32 {
+        eprintln!("worktree-holder-evidence: mapping-capture-diagnostic truncated=true limit=32");
+        return;
+    }
+    // Supplemental metadata only, never pins or proof. No path contents are
+    // emitted, no read result changes classification, and no deadline resets.
+    let range = name.and_then(mapping_range);
+    let within_deadline = deadline_check(deadline).is_ok();
+    let link = if within_deadline {
+        name.map(|name| fs::read_link(format!("{}/map_files/{name}", scope_path(scope))).map(|_| ()))
+    } else { None };
+    let maps = if within_deadline && range.is_some() {
+        Some(objects::bounded_text(format!("{}/maps", scope_path(scope)), 4 * 1024 * 1024)
+            .map(|text| mapping_range_presence(&text, range.unwrap())))
+    } else { None };
+    let errno = |rank: u8| -> Option<i32> {
+        let current = match observed.stage { "open" => 1, "fstat" => 2, "mnt_id" => 3, _ => 0 };
+        if current == rank { Some(error.and_then(io::Error::raw_os_error).unwrap_or(-1)) }
+        else if current > rank { Some(0) } else { None }
+    };
+    let readlink_errno = link.as_ref().map(|result|
+        result.as_ref().err().map(|error| error.raw_os_error().unwrap_or(-1)).unwrap_or(0));
+    let maps_errno = maps.as_ref().map(|result|
+        result.as_ref().err().map(|error| error.raw_os_error().unwrap_or(-1)).unwrap_or(0));
+    let present = maps.as_ref().and_then(|result| result.as_ref().ok());
+    eprintln!("worktree-holder-evidence: mapping-capture-diagnostic pid={pid:?} ordinal={ordinal} stage={} entry={} range_start={:?} range_end={:?} pin_errno={:?} pin_kind={:?} readdir_errno={:?} open_errno={:?} fstat_errno={:?} mnt_errno={:?} readlink_reprobe_errno={readlink_errno:?} backing_dev_ino={:?} backing_mnt={:?} maps_errno={maps_errno:?} maps_exact={:?} maps_overlap={:?} maps_backing_major_minor_ino={:?} within_deadline={within_deadline}",
+        observed.stage, name.unwrap_or("-"), range.map(|range| range.0), range.map(|range| range.1),
+        error.and_then(io::Error::raw_os_error), error.map(io::Error::kind),
+        observed.stage.starts_with("readdir").then(|| error.and_then(io::Error::raw_os_error)).flatten(),
+        errno(1), errno(2), errno(3), observed.identity, observed.mount,
+        present.map(|value| value.0), present.map(|value| value.1), present.and_then(|value| value.2));
+}
+
 fn mapping_observations(scope: &File, deadline: Instant) -> io::Result<Vec<String>> {
+    mapping_observations_for(scope, None, deadline)
+}
+
+fn mapping_observations_for(scope: &File, pid: Option<u32>, deadline: Instant) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
-    for entry in fs::read_dir(format!("{}/map_files", scope_path(scope)))? {
+    let entries = fs::read_dir(format!("{}/map_files", scope_path(scope))).map_err(|error| {
+        mapping_capture_diagnostic(scope, pid, None, &MappingPinObservation {
+            stage: "readdir-open", ..Default::default() }, Some(&error), deadline);
+        error
+    })?;
+    for entry in entries {
         deadline_check(deadline)?;
-        let name = entry?.file_name().into_string()
+        let entry = entry.map_err(|error| {
+            mapping_capture_diagnostic(scope, pid, None, &MappingPinObservation {
+                stage: "readdir-next", ..Default::default() }, Some(&error), deadline);
+            error
+        })?;
+        let name = entry.file_name().into_string()
             .map_err(|_| io::Error::other("invalid map_files name"))?;
         let (start, end) = name.split_once('-').ok_or_else(|| io::Error::other("invalid map_files range"))?;
         if start.is_empty() || end.is_empty()
@@ -1031,12 +1122,25 @@ pub fn mapping_names(scope: &File, deadline: Instant) -> io::Result<Vec<String>>
 
 fn capture_mappings(task: &TaskScope, deadline: Instant)
     -> io::Result<(Vec<(String, Held)>, bool)> {
-    let names = mapping_observations(&task.mapping_scope, deadline)?;
+    let names = mapping_observations_for(&task.mapping_scope, Some(task.identity.pid), deadline)?;
     let mut incomplete = names.windows(2).any(|pair| pair[0] == pair[1]);
+    for pair in names.windows(2).filter(|pair| pair[0] == pair[1]) {
+        mapping_capture_diagnostic(&task.mapping_scope, Some(task.identity.pid), Some(&pair[0]),
+            &MappingPinObservation { stage: "duplicate-range", ..Default::default() }, None, deadline);
+    }
     let mut pins = Vec::with_capacity(names.len());
     let base = scope_path(&task.mapping_scope);
     for name in names {
-        let held = match Held::pin(format!("{base}/map_files/{name}"), deadline) {
+        let mut observed = MappingPinObservation { stage: "deadline", ..Default::default() };
+        deadline_check(deadline)?;
+        observed.stage = "open";
+        let result = objects::pin_magic(format!("{base}/map_files/{name}"))
+            .and_then(|file| Held::from_pin_observed(file, &mut observed).map_err(|(_, error)| error));
+        if let Err(error) = &result {
+            mapping_capture_diagnostic(&task.mapping_scope, Some(task.identity.pid), Some(&name),
+                &observed, Some(error), deadline);
+        }
+        let held = match result {
             Ok(held) => held,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 incomplete = true;
@@ -1092,6 +1196,12 @@ impl Held {
     /// Keep a successfully opened object available even if its metadata fails.
     /// Such a failure can never borrow an earlier readlink's non-path label.
     fn from_pin(file: File) -> Result<Self, (File, io::Error)> {
+        Self::from_pin_observed(file, &mut MappingPinObservation::default())
+    }
+
+    fn from_pin_observed(file: File, observed: &mut MappingPinObservation)
+        -> Result<Self, (File, io::Error)> {
+        observed.stage = "fstat";
         #[cfg(test)]
         if DESCRIPTOR_METADATA_FAILURE.with(|failure| failure.replace(false)) {
             return Err((file, io::Error::from_raw_os_error(2)));
@@ -1100,10 +1210,13 @@ impl Held {
             Ok(metadata) => metadata,
             Err(error) => return Err((file, error)),
         };
+        observed.identity = Some((metadata.dev(), metadata.ino()));
+        observed.stage = "mnt_id";
         let mount = match objects::mount_id(&file) {
             Ok(mount) => mount,
             Err(error) => return Err((file, error)),
         };
+        observed.mount = Some(mount);
         Ok(Self { identity: (metadata.dev(), metadata.ino()), mount,
             directory: metadata.is_dir(), file })
     }
@@ -4018,4 +4131,39 @@ mod task_reuse_tests {
     #[test]
     #[ignore = "owned single-UID user+PID+mount namespace ONLY: actual chosen-TID foreign process is separately held"]
     fn actual_foreign_tid_reuse_keeps_old_departure_and_new_candidate_separate() { native_reuse_case(true); }
+}
+
+#[cfg(test)]
+mod mapping_capture_diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn range_presence_uses_numeric_endpoints_and_preserves_overlap() {
+        let text = "00400000-00401000 r-xp 00000000 08:00 123 /never-log-this-path\n\
+                    00401000-00402000 rw-p 00001000 08:00 123 /another-private-path\n";
+        assert_eq!(mapping_range_presence(text, (0x400000, 0x401000)),
+            (true, true, Some((8, 0, 123))));
+        assert_eq!(mapping_range_presence(text, (0x400000, 0x402000)), (false, true, None));
+        assert_eq!(mapping_range_presence(text, (0x500000, 0x501000)), (false, false, None));
+        assert_eq!(mapping_range("bad-range"), None);
+        assert_eq!(mapping_range("2-1"), None);
+    }
+
+    #[test]
+    fn actual_pin_observation_keeps_native_identity_and_injected_metadata_error() {
+        let file = objects::pin_magic("/proc/self/stat").unwrap();
+        let mut observed = MappingPinObservation::default();
+        let held = Held::from_pin_observed(file, &mut observed).unwrap();
+        assert_eq!(observed.stage, "mnt_id");
+        assert_eq!(observed.identity, Some(held.identity));
+        assert_eq!(observed.mount, Some(held.mount));
+        let file = objects::pin_magic("/proc/self/stat").unwrap();
+        DESCRIPTOR_METADATA_FAILURE.with(|failure| failure.set(true));
+        let mut observed = MappingPinObservation::default();
+        let (retained, error) = Held::from_pin_observed(file, &mut observed).err().unwrap();
+        assert_eq!(error.raw_os_error(), Some(2));
+        assert_eq!(observed.stage, "fstat");
+        assert!(observed.identity.is_none() && observed.mount.is_none());
+        assert!(retained.metadata().is_ok(), "metadata failure still returns the original live pin");
+    }
 }
