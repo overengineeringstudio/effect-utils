@@ -4242,7 +4242,10 @@ mod membership_charge_tests {
             assert_eq!(scope.membership_round_counts(), (1, 1));
         }
         if case == DepartureRound::PriorSeal {
-            scope.recheck(deadline).unwrap();
+            let prior_seal = scope.recheck(deadline).unwrap_err();
+            assert_eq!(prior_seal.kind(), io::ErrorKind::NotFound,
+                "the existing resource seal keeps its native-absence HOLD before reconciliation");
+            assert!(scope.task_departed(1, deadline).unwrap());
             assert!(!scope.departure_charged[1], "resource/membership seals cannot charge a departure");
         }
         fixture.borrow_mut().command(b'b', "THREAD\n");
