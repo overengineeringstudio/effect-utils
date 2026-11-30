@@ -2747,9 +2747,17 @@ read -r _ || :
         assert_eq!(error.kind(), io::ErrorKind::Other);
         assert_eq!(error.to_string(),
             "native mount backing unobservable or changed: phase=no-reopenable-coordinate first=held-spelling-reopen errno=Some(2)");
-        for kind in [ReferenceKind::Fd, ReferenceKind::Map, ReferenceKind::Exe] {
+        // Missing path coordinates do not block the separate live nlink-0
+        // native mount proof. This is not internal-shmem exclusion.
+        for kind in [ReferenceKind::Fd, ReferenceKind::Map] {
+            set.matches(&file, &task, kind, deadline()).unwrap()
+                .require_native_negative().unwrap();
+        }
+        assert_eq!(set.unlinked_regular_observations.get(), 2);
+        // Executables are deliberately outside the new proof.
+        for kind in [ReferenceKind::Exe] {
             let rejected = set.matches(&file, &task, kind, deadline()).err()
-                .expect("unlinked candidate must remain unknown, never native absence");
+                .expect("unlinked executable must remain unknown, never native absence");
             assert_eq!(rejected.kind(), error.kind());
             let metadata = file.metadata().unwrap();
             assert_eq!(rejected.to_string(), format!(
