@@ -1,7 +1,7 @@
 # Inactive library and VM regression runner only: no socket, unit or service export.
 { pkgs }:
 let
-  sources = map (suffix: "worktree-holder-proc${suffix}.rs") [
+  sources = [ "worktree-holder-evidence-digest.rs" ] ++ map (suffix: "worktree-holder-proc${suffix}.rs") [
     ""
     "-linux"
     "-objects"
@@ -36,7 +36,7 @@ pkgs.runCommand "worktree-holder-proc"
       rustc --edition=2024 -D warnings --test worktree-holder-proc.rs -o proc-tests
     ./proc-tests
     rustc --edition=2024 -D warnings --crate-name worktree_holder_proc --crate-type rlib worktree-holder-proc.rs -o "$out/lib/libworktree_holder_proc.rlib"
-    cp worktree-holder-proc*.rs "$out/share/worktree-holder-proc/"
+    cp worktree-holder-proc*.rs worktree-holder-evidence-digest.rs "$out/share/worktree-holder-proc/"
     cp ${./worktree-holder-proc-memory-fixture.c} "$out/share/worktree-holder-proc/"
     cp proc-tests "$out/libexec/worktree-holder-proc-tests"
   ''

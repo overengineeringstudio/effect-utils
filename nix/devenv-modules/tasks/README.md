@@ -649,6 +649,31 @@ Each retained process failure also emits `error_hex` (at most 512 original
 error bytes) and `error_truncated`. The first failure's static classification
 and detailed text remain paired; later status merges cannot replace it. These
 diagnostics share the existing 64-process record cap and do not affect UNKNOWN.
+Process-scope failures also emit immediate `census-process-scope-failure` and,
+when the scope was acquired, `census-descriptor-budget` events. Both carry the
+validated `nonce`, compiled `producer`, `phase` and numeric `pid`, including
+initial capture, closure, selection, response closing and task reconciliation.
+These immediate diagnostics precede failure deduplication and the 64-process
+summary cap, so a later rejection is not replaced by the first failure's text.
+An unavailable discovery scope reports `scope_available=false`, not zero usage.
+The budget event retains `start`, `epoch`, `pair_used`, `pair_limit`,
+`closing_used` and `closing_limit`. `membership_diagnostics_hex` is hex-encoded
+Debug text of the exact recorded tuple `(ordinary_used, ordinary_limit,
+exempt_used, exempt_limit, round_records)`; `closing_events_hex` similarly
+retains the bounded closing/class-seal causes and descriptor-pair round
+observations. These are single whitespace-free journal fields, not raw paths,
+and preserve the recorded native trace rather than rerunning membership tests.
+The records remain in nonce/producer-authenticated journal exports; they do not
+extend the response wire format, grant proof, change classification or checks,
+refund budgets, or alter the original deadline or any proof policy.
+For unrecognized FD readlink-target diagnostics only, raw names must match the
+complete ASCII grammar `[a-z_]+:\[?[A-Za-z0-9_]{1,32}\]?` (each bracket is
+independently optional). Every other target is represented as
+`sha256:<64 lowercase hex digits>` over its exact original bytes; a deadline or
+digest failure reports `sha256:unavailable`, never the target. No raw foreign
+path, whitespace, control byte or non-ASCII target is emitted through this
+diagnostic. This rendering grants no classification/proof authority and does
+not change the existing sealed process `comm_hex` diagnostic.
 Failure records include first-observed `comm_hex`, start and proc identity only
 when sealed against the retained first-sighting pidfd. Failure-time exit does not
 substitute a later numeric PID's name. Descriptor and mapping-closing context

@@ -9,6 +9,42 @@ use std::time::Instant;
 
 use super::linux;
 
+#[path = "worktree-holder-evidence-digest.rs"]
+mod evidence_digest;
+
+/// Diagnostic rendering only: never use the result to classify or admit an object.
+/// Preserve raw bytes only for the complete ASCII kernel-name grammar
+/// `[a-z_]+:\[?[A-Za-z0-9_]{1,32}\]?`; brackets are independently optional.
+pub fn diagnostic_kernel_name(name: &Path, deadline: Instant) -> String {
+    const UNAVAILABLE: &str = "sha256:unavailable";
+    let bytes = name.as_os_str().as_bytes();
+    let mut prefix = 0;
+    while prefix < bytes.len() && (bytes[prefix].is_ascii_lowercase() || bytes[prefix] == b'_') {
+        if prefix % 64 == 0 && Instant::now() >= deadline {
+            return UNAVAILABLE.to_owned();
+        }
+        prefix += 1;
+    }
+    if Instant::now() >= deadline {
+        return UNAVAILABLE.to_owned();
+    }
+    if prefix > 0 && bytes.get(prefix) == Some(&b':') {
+        let suffix = &bytes[prefix + 1..];
+        let suffix = suffix.strip_prefix(b"[").unwrap_or(suffix);
+        let suffix = suffix.strip_suffix(b"]").unwrap_or(suffix);
+        if (1..=32).contains(&suffix.len())
+            && suffix.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            // Every byte was checked as ASCII; borrow until the returned allocation.
+            return std::str::from_utf8(bytes).expect("ASCII kernel name").to_owned();
+        }
+    }
+    match evidence_digest::digest(bytes.to_vec(), deadline) {
+        Ok(digest) => format!("sha256:{digest}"),
+        Err(_) => UNAVAILABLE.to_owned(),
+    }
+}
+
 pub type Identity = (u64, u64);
 
 pub fn identity(file: &File) -> io::Result<Identity> {
@@ -107,7 +143,75 @@ pub fn admit_request_fd(process: &OwnedFd, number: i32) -> io::Result<File> {
 
 #[cfg(test)]
 mod tests {
-    use super::native_filesystem_type;
+    use super::{diagnostic_kernel_name, native_filesystem_type};
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    fn diagnostic(bytes: &[u8]) -> String {
+        diagnostic_kernel_name(Path::new(OsStr::from_bytes(bytes)), Instant::now() + Duration::from_secs(1))
+    }
+
+    #[test]
+    fn diagnostic_kernel_names_match_complete_grammar() {
+        for name in [
+            "socket:1", "socket:[1]", "socket:[1", "socket:1]",
+            "_:A_z09", "anon_inode:[eventpoll]",
+            "a:ABCDEFGHIJKLMNOPQRSTUVWXYZ012345",
+        ] {
+            assert_eq!(diagnostic(name.as_bytes()), name);
+        }
+        for name in [
+            "", ":", ":1", "Socket:1", "socket1:1", "socket-:1",
+            "socket:", "socket:[]", "socket:[[1]", "socket:[1]]",
+            "socket:1:2", "socket:a-b", "socket:a.b", "socket:a b",
+            "socket:a\n", "\nsocket:a", "socket:é", "socket:\0",
+            "a:ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456",
+        ] {
+            assert!(diagnostic(name.as_bytes()).starts_with("sha256:"), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn diagnostic_redacts_paths_long_payloads_and_non_utf8_bytes() {
+        for bytes in [
+            b"/private/worktree/secret".as_slice(),
+            b"anon_inode:/private/secret",
+            b"socket:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            b"socket:\xff",
+            b"\xff",
+        ] {
+            let rendered = diagnostic(bytes);
+            assert_eq!(rendered.len(), "sha256:".len() + 64);
+            assert!(rendered.strip_prefix("sha256:").unwrap().bytes()
+                .all(|byte| byte.is_ascii_hexdigit()));
+            assert_eq!(rendered, format!("sha256:{}", super::evidence_digest::digest(
+                bytes.to_vec(), Instant::now() + Duration::from_secs(1),
+            ).unwrap()));
+        }
+        let long = vec![b'/'; 16 * 1024];
+        assert_eq!(diagnostic(&long).len(), "sha256:".len() + 64);
+    }
+
+    #[test]
+    fn diagnostic_digest_vectors_are_stable() {
+        for (bytes, expected) in [
+            (b"".as_slice(), "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            (b"abc".as_slice(), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+        ] {
+            assert_eq!(diagnostic(bytes), expected);
+        }
+    }
+
+    #[test]
+    fn diagnostic_expired_deadline_never_exposes_input() {
+        for bytes in [b"/private/secret".as_slice(), b"socket:\xff", b"socket:[1]"] {
+            assert_eq!(diagnostic_kernel_name(
+                Path::new(OsStr::from_bytes(bytes)), Instant::now(),
+            ), "sha256:unavailable");
+        }
+    }
 
     #[test]
     fn erofs_requires_exact_magic_and_real_block_device_major() {

@@ -412,6 +412,54 @@ pub fn process_lifecycle_error(error: &io::Error) -> bool {
             .is_some_and(|failure| process_lifecycle_error(failure.cause()))
 }
 
+#[derive(Debug)]
+pub struct MembershipRoundDiagnostic {
+    pub added: usize,
+    pub shared_additions: usize,
+    pub rejection: Option<MembershipRejection>,
+    pub new_departures: usize,
+    pub charged_departures: usize,
+    pub ordinary_used: usize,
+    pub exempt_used: usize,
+    pub error: Option<(io::ErrorKind, Option<i32>)>,
+    pub exhausted: bool,
+}
+
+#[derive(Debug)]
+pub enum MembershipRejection {
+    Discovery,
+    Departure { tid: u32 },
+    UncapturedDeparture { tid: u32 },
+    Comparison { tid: u32, representative: u32, cause: SharingRejection },
+    NoAddition,
+}
+
+#[derive(Debug)]
+pub enum SharingRejection {
+    Tgid,
+    Uids,
+    TaskPin,
+    NamespaceCount,
+    Namespace { index: usize },
+    Seal { stage: &'static str, kind: io::ErrorKind, errno: Option<i32> },
+    Kcmp { resource: &'static str, equal: bool, kind: Option<io::ErrorKind>, errno: Option<i32> },
+    #[cfg(test)]
+    InjectedFailure,
+}
+
+#[derive(Debug)]
+pub struct ClosingDiagnostic {
+    pub epoch: u64,
+    pub pass: usize,
+    pub stage: &'static str,
+    pub tid: u32,
+    pub pairs_used: usize,
+    pub pair_limit: usize,
+    pub kind: io::ErrorKind,
+    pub errno: Option<i32>,
+    pub cause: String,
+}
+
 pub struct ProcessScope {
     pub identity: Process,
     pidfd: OwnedFd,
@@ -431,6 +479,10 @@ pub struct ProcessScope {
     preferred_memory_class: RefCell<Option<Rc<MemoryClass>>>,
     membership_passes: usize,
     shared_membership_passes: usize,
+    departure_charged: Vec<bool>,
+    membership_diagnostics: Vec<MembershipRoundDiagnostic>,
+    closing_diagnostics: RefCell<Vec<ClosingDiagnostic>>,
+    closing_diagnostics_omitted: Cell<usize>,
 }
 
 pub struct TaskScope {
@@ -1473,12 +1525,16 @@ impl ProcessScope {
             if linux::pidfd_terminated(&pidfd)? { return Err(io::Error::from(io::ErrorKind::NotFound)); }
             return Err(io::Error::other("process task discovery did not close"));
         }
+        let departure_charged = vec![false; tasks.len()];
         let task_indices = tasks.iter().enumerate().map(|(index, task)| (task.identity.pid, index)).collect();
         let mut captured = Self { identity, pidfd, scope, tasks, task_indices,
             file_classes: Vec::new(), task_file_class: Vec::new(),
             resource_epoch: Rc::new(Cell::new(0)), resource_phase_active: Rc::new(Cell::new(false)),
             closing_passes: Cell::new(0), fd_repair_passes: Cell::new(0), membership_passes: 0,
             shared_membership_passes: 0,
+            departure_charged, membership_diagnostics: Vec::new(),
+            closing_diagnostics: RefCell::new(Vec::new()),
+            closing_diagnostics_omitted: Cell::new(0),
             closing_counts: Cell::new(ClosingCounts::default()),
             mapping_passes: Rc::new(Cell::new(0)), memory_classes: MemoryClasses::new(),
             task_memory_class: RefCell::new(Vec::new()), preferred_memory_class: RefCell::new(None) };
@@ -1542,23 +1598,36 @@ impl ProcessScope {
     pub fn reconcile_tasks(&mut self, proven: impl Iterator<Item = usize> + Clone,
         deadline: Instant) -> io::Result<usize> {
         let before = self.tasks.len();
+        let mut departures = BTreeSet::new();
+        let mut uncaptured_departures = 0;
+        let mut shared_additions = 0;
+        let mut rejection = None;
         let result: io::Result<(usize, bool)> = (|| {
             self.recheck_leader(deadline)?;
             let tids = numbers(format!("{}/task", scope_path(&self.scope)), deadline)?;
             let mut shared_only = proven.clone().next().is_some();
-            // Conservatively count any retained departure as an ordinary round,
-            // even if it was already observed by an earlier resource seal.
+            if !shared_only { rejection = Some(MembershipRejection::Discovery); }
+            // A previously charged departure remains retained, but does not
+            // turn every future round into a mixed birth/departure round.
             for index in 0..before {
-                if !self.task_present(index, deadline)? { shared_only = false; }
+                if !self.task_present(index, deadline)? && !self.departure_charged[index] {
+                    departures.insert(index);
+                    shared_only = false;
+                    rejection.get_or_insert(MembershipRejection::Departure {
+                        tid: self.tasks[index].identity.pid });
+                }
             }
             for tid in tids {
                 if let Some(index) = self.task_indices.get(&tid) {
-                    // A retained, dead pidfd must never cover a reused live TID.
                     let current = match process::process(tid) {
                         Ok(current) => current,
                         Err(error) if error.kind() == io::ErrorKind::NotFound
                             && self.task_departed(*index, deadline)? => {
-                                shared_only = false;
+                                if !self.departure_charged[*index] {
+                                    departures.insert(*index);
+                                    shared_only = false;
+                                    rejection.get_or_insert(MembershipRejection::Departure { tid });
+                                }
                                 continue;
                             }
                         Err(error) => return Err(error),
@@ -1569,32 +1638,56 @@ impl ProcessScope {
                     continue;
                 }
                 if self.tasks.len() >= TASK_LIMIT { return Err(io::Error::other("task census capacity")); }
+                #[cfg(test)]
+                descriptor_capture_step(DescriptorCaptureStage::MembershipBeforeCapture(tid));
                 let task = match TaskScope::capture(self.identity.pid, tid, &self.scope, deadline) {
                     Ok(task) => task,
                     Err(error) if error.kind() == io::ErrorKind::NotFound
                         && self.task_departed_by_id(tid, deadline)? => {
+                            uncaptured_departures += 1;
                             shared_only = false;
+                            rejection.get_or_insert(MembershipRejection::UncapturedDeparture { tid });
                             continue;
                         }
                     Err(error) => return Err(error),
                 };
-                let shared = shared_only && proven.clone().any(|index| index < before
-                    && task.shares_membership_context(&self.tasks[index], deadline));
+                let mut shared = false;
+                let mut comparison_failure = None;
+                if shared_only {
+                    for index in proven.clone().filter(|index| *index < before) {
+                        match task.shared_membership_context(&self.tasks[index], deadline) {
+                            Ok(()) => { shared = true; break; }
+                            Err(cause) => comparison_failure = Some(MembershipRejection::Comparison {
+                                tid, representative: self.tasks[index].identity.pid, cause }),
+                        }
+                    }
+                    if !shared { rejection = comparison_failure; }
+                }
+                if shared { shared_additions += 1; }
                 shared_only &= shared;
                 #[cfg(test)]
                 descriptor_capture_step(DescriptorCaptureStage::MembershipClassified(shared));
                 let index = self.tasks.len();
                 self.tasks.push(task);
+                self.departure_charged.push(false);
                 self.task_indices.insert(tid, index);
                 self.task_file_class.push(self.file_classes.len());
                 self.file_classes.push(FileClass { representative: index, members: vec![index],
                     table: RefCell::new(None), collected_epoch: Cell::new(0) });
             }
+            #[cfg(test)]
+            descriptor_capture_step(DescriptorCaptureStage::MembershipBeforePostScan);
             self.recheck_leader(deadline)?;
             for index in 0..self.tasks.len() {
-                if !self.task_present(index, deadline)? { shared_only = false; }
+                if !self.task_present(index, deadline)? && !self.departure_charged[index] {
+                    departures.insert(index);
+                    shared_only = false;
+                    rejection.get_or_insert(MembershipRejection::Departure {
+                        tid: self.tasks[index].identity.pid });
+                }
             }
             let added = self.tasks.len() - before;
+            if added == 0 { rejection.get_or_insert(MembershipRejection::NoAddition); }
             Ok((added, shared_only && added != 0))
         })();
         let shared = matches!(result, Ok((_, true)));
@@ -1604,17 +1697,63 @@ impl ProcessScope {
             (&mut self.membership_passes, PROCESS_CLOSING_PASSES)
         };
         let exhausted = *used >= limit;
-        if !exhausted { *used += 1; }
-        eprintln!("worktree-holder-evidence: task-membership-budget pid={} ordinary_used={} ordinary_limit={} exempt_used={} exempt_limit={} added={} shared={} error={} exhausted={}",
+        let mut charged_departures = 0;
+        if !exhausted {
+            *used += 1;
+            if !shared {
+                for index in &departures {
+                    self.departure_charged[*index] = true;
+                    charged_departures += 1;
+                }
+            }
+        }
+        // Retain every charged round and the latest exhausted attempt, even
+        // if an external caller retries after the terminal allowance failure.
+        if self.membership_diagnostics.len() == PROCESS_CLOSING_PASSES + SHARED_MEMBERSHIP_PASSES + 1 {
+            self.membership_diagnostics.pop();
+        }
+        self.membership_diagnostics.push(MembershipRoundDiagnostic {
+            added: self.tasks.len() - before, shared_additions, rejection,
+            new_departures: departures.len() + uncaptured_departures, charged_departures,
+            ordinary_used: self.membership_passes, exempt_used: self.shared_membership_passes,
+            error: result.as_ref().err().map(|error| (error.kind(), error.raw_os_error())), exhausted });
+        eprintln!("worktree-holder-evidence: task-membership-budget pid={} ordinary_used={} ordinary_limit={} exempt_used={} exempt_limit={} added={} shared={} error={} exhausted={} new_departures={} charged_departures={}",
             self.identity.pid, self.membership_passes, PROCESS_CLOSING_PASSES,
             self.shared_membership_passes, SHARED_MEMBERSHIP_PASSES,
-            self.tasks.len() - before, shared, result.is_err(), exhausted);
+            self.tasks.len() - before, shared, result.is_err(), exhausted,
+            departures.len() + uncaptured_departures, charged_departures);
         if exhausted { return Err(io::Error::other(TaskMembershipChanged)); }
         result.map(|(added, _)| added)
     }
 
     pub fn membership_round_counts(&self) -> (usize, usize) {
         (self.membership_passes, self.shared_membership_passes)
+    }
+
+    pub fn membership_diagnostics(&self) -> impl std::fmt::Debug + '_ {
+        (self.membership_passes, PROCESS_CLOSING_PASSES,
+            self.shared_membership_passes, SHARED_MEMBERSHIP_PASSES, &self.membership_diagnostics)
+    }
+
+    pub fn closing_diagnostics(&self) -> impl std::fmt::Debug + '_ {
+        (self.closing_diagnostics.borrow(), self.closing_diagnostics_omitted.get())
+    }
+
+    fn record_closing_failure(&self, stage: &'static str, tid: u32, pairs_used: usize, error: &io::Error) {
+        let mut records = self.closing_diagnostics.borrow_mut();
+        if records.len() == 64 {
+            self.closing_diagnostics_omitted.set(self.closing_diagnostics_omitted.get() + 1);
+            return;
+        }
+        let detail = error.to_string();
+        // Hex is bounded and cannot inject log delimiters.
+        let mut cause = String::new();
+        use std::fmt::Write;
+        for byte in detail.as_bytes().iter().take(256) { let _ = write!(cause, "{byte:02x}"); }
+        records.push(ClosingDiagnostic {
+            epoch: self.resource_epoch.get(), pass: self.closing_passes.get(), stage, tid,
+            pairs_used, pair_limit: FD_SNAPSHOT_PASSES, kind: error.kind(),
+            errno: error.raw_os_error(), cause });
     }
 
     fn live_file_representative(&self, class: &FileClass, deadline: Instant) -> io::Result<Option<usize>> {
@@ -2148,6 +2287,8 @@ impl ProcessScope {
                             let mut counts = self.closing_counts.get();
                             counts.task_seal += 1;
                             self.closing_counts.set(counts);
+                            self.record_closing_failure("task-seal", self.tasks[*index].identity.pid,
+                                closing_pair_budget.get(), &error);
                             last_failure = Some(error);
                             break;
                         }
@@ -2173,6 +2314,8 @@ impl ProcessScope {
                             let mut counts = self.closing_counts.get();
                             counts.class_seal += 1;
                             self.closing_counts.set(counts);
+                            self.record_closing_failure("class-seal", self.tasks[class.representative].identity.pid,
+                                closing_pair_budget.get(), &error);
                             last_failure = Some(error);
                         }
                         Err(error) => return Err(error),
@@ -2261,31 +2404,40 @@ impl TaskScope {
         Ok(())
     }
 
-    /// No authority is shared: the caller still captures this task independently.
-    /// A failed or unavailable native witness only charges an ordinary round.
-    fn shares_membership_context(&self, earlier: &Self, deadline: Instant) -> bool {
-        let checked = (|| -> io::Result<bool> {
-            if self.tgid != earlier.tgid || self.uids != earlier.uids
-                || self.task_pin.is_none() || earlier.task_pin.is_none()
-                || self.namespaces.len() != earlier.namespaces.len()
-            { return Ok(false); }
-            self.recheck(deadline)?;
-            earlier.recheck(deadline)?;
-            for (left, right) in self.namespaces.iter().zip(&earlier.namespaces) {
-                if objects::identity(left)? != objects::identity(right)? { return Ok(false); }
+    /// A failed native comparison is ordinary work, with its exact typed cause.
+    fn shared_membership_context(&self, earlier: &Self, deadline: Instant) -> Result<(), SharingRejection> {
+        let seal = |stage, error: io::Error| SharingRejection::Seal {
+            stage, kind: error.kind(), errno: error.raw_os_error() };
+        if self.tgid != earlier.tgid { return Err(SharingRejection::Tgid); }
+        if self.uids != earlier.uids { return Err(SharingRejection::Uids); }
+        if self.task_pin.is_none() || earlier.task_pin.is_none() { return Err(SharingRejection::TaskPin); }
+        if self.namespaces.len() != earlier.namespaces.len() { return Err(SharingRejection::NamespaceCount); }
+        self.recheck(deadline).map_err(|error| seal("task-opening", error))?;
+        earlier.recheck(deadline).map_err(|error| seal("representative-opening", error))?;
+        for (index, (left, right)) in self.namespaces.iter().zip(&earlier.namespaces).enumerate() {
+            let left = objects::identity(left).map_err(|error| seal("namespace-left", error))?;
+            let right = objects::identity(right).map_err(|error| seal("namespace-right", error))?;
+            if left != right { return Err(SharingRejection::Namespace { index }); }
+        }
+        #[cfg(test)]
+        descriptor_capture_step(DescriptorCaptureStage::MembershipComparison(earlier.identity.pid));
+        for (resource, compare) in [
+            ("FILES", linux::same_files as fn(u32, u32) -> io::Result<bool>),
+            ("FS", linux::same_filesystem_context),
+            ("VM", linux::same_memory_space),
+        ] {
+            match compare(self.identity.pid, earlier.identity.pid) {
+                Ok(true) => (),
+                Ok(false) => return Err(SharingRejection::Kcmp { resource, equal: false, kind: None, errno: None }),
+                Err(error) => return Err(SharingRejection::Kcmp { resource, equal: false,
+                    kind: Some(error.kind()), errno: error.raw_os_error() }),
             }
-            #[cfg(test)]
-            descriptor_capture_step(DescriptorCaptureStage::MembershipComparison(earlier.identity.pid));
-            let same = linux::same_files(self.identity.pid, earlier.identity.pid)?
-                && linux::same_filesystem_context(self.identity.pid, earlier.identity.pid)?
-                && linux::same_memory_space(self.identity.pid, earlier.identity.pid)?;
-            self.recheck(deadline)?;
-            earlier.recheck(deadline)?;
-            #[cfg(test)]
-            if MEMBERSHIP_COMPARISON_FAILURE.with(Cell::get) { return Ok(false); }
-            Ok(same)
-        })();
-        checked.unwrap_or(false)
+        }
+        self.recheck(deadline).map_err(|error| seal("task-closing", error))?;
+        earlier.recheck(deadline).map_err(|error| seal("representative-closing", error))?;
+        #[cfg(test)]
+        if MEMBERSHIP_COMPARISON_FAILURE.with(Cell::get) { return Err(SharingRejection::InjectedFailure); }
+        Ok(())
     }
 
     /// Capture and authenticate a real task from its retained group proc scope.
@@ -2807,6 +2959,7 @@ pub(crate) enum DescriptorCaptureStage {
     NonpathBeforePin(u32, u32), NonpathAfterReadlink(u32, u32),
     NonpathAfterOpen(u32, u32), NonpathComplete(u32),
     MembershipComparison(u32), MembershipClassified(bool),
+    MembershipBeforeCapture(u32), MembershipBeforePostScan,
 }
 #[cfg(test)]
 thread_local! {
@@ -2928,12 +3081,16 @@ fn check_nonpath_descriptor_pair(table: &DescriptorTable, previous: &Rc<Descript
                     closed.push(ClosedDescriptorObservation { number, kind,
                         task: task.identity.pid, start: task.identity.start });
                 } else {
-                    missing.get_or_insert_with(|| io::Error::other(format!(
-                        "non-path descriptor slot vanished unobserved task={} start={} slot={} pin_errno={:?} pin_kind={:?} readlink_ok={} readlink_errno={:?} readlink_kind={:?} observed_object={:?}",
-                        task.identity.pid, task.identity.start, number, error.raw_os_error(), error.kind(),
-                        observed.is_ok(), observed.as_ref().err().and_then(io::Error::raw_os_error),
-                        observed.as_ref().err().map(io::Error::kind),
-                        observed.as_ref().ok().map(|name| anonymous_kernel_object(name)))));
+                    missing.get_or_insert_with(|| {
+                        let observed_name = observed.as_ref().ok().map(|name|
+                            objects::diagnostic_kernel_name(name, deadline));
+                        io::Error::other(format!(
+                            "non-path descriptor slot vanished unobserved task={} start={} slot={} pin_errno={:?} pin_kind={:?} readlink_ok={} readlink_errno={:?} readlink_kind={:?} observed_object={:?} observed_name={:?}",
+                            task.identity.pid, task.identity.start, number, error.raw_os_error(), error.kind(),
+                            observed.is_ok(), observed.as_ref().err().and_then(io::Error::raw_os_error),
+                            observed.as_ref().err().map(io::Error::kind),
+                            observed.as_ref().ok().map(|name| anonymous_kernel_object(name)), observed_name))
+                    });
                 }
             }
             Err(error) => { capture_error.get_or_insert_with(|| descriptor_proof_error(error)); }
@@ -3902,7 +4059,7 @@ mod membership_charge_tests {
             let other_scope = ProcessScope::discover(other.child.id(), deadline).unwrap();
             assert!(!linux::same_memory_space(pid, other.child.id()).unwrap(),
                 "the separate actual exec has a different mm");
-            assert!(!other_scope.tasks[0].shares_membership_context(&scope.tasks[0], deadline));
+            assert!(other_scope.tasks[0].shared_membership_context(&scope.tasks[0], deadline).is_err());
             assert_eq!(scope.membership_round_counts(), (0, 0));
             return;
         }
@@ -3910,19 +4067,19 @@ mod membership_charge_tests {
             // Real native baseline; only classifier inputs below are injected.
             // Do not claim a kernel credential, namespace or pidfd failure.
             let mut task = TaskScope::capture(pid, pid, &scope.scope, deadline).unwrap();
-            assert!(task.shares_membership_context(&scope.tasks[0], deadline));
+            assert!(task.shared_membership_context(&scope.tasks[0], deadline).is_ok());
             let pin = task.task_pin.take();
             assert!(pin.is_some());
-            assert!(!task.shares_membership_context(&scope.tasks[0], deadline));
+            assert!(task.shared_membership_context(&scope.tasks[0], deadline).is_err());
             task.task_pin = pin;
             task.uids[0] ^= 1;
-            assert!(!task.shares_membership_context(&scope.tasks[0], deadline));
+            assert!(task.shared_membership_context(&scope.tasks[0], deadline).is_err());
             task.uids[0] ^= 1;
             let namespace = task.namespaces.pop().unwrap();
-            assert!(!task.shares_membership_context(&scope.tasks[0], deadline));
+            assert!(task.shared_membership_context(&scope.tasks[0], deadline).is_err());
             task.namespaces.push(namespace);
             task.tgid = pid + 1;
-            assert!(!task.shares_membership_context(&scope.tasks[0], deadline));
+            assert!(task.shared_membership_context(&scope.tasks[0], deadline).is_err());
             return;
         }
 
@@ -4027,6 +4184,150 @@ mod membership_charge_tests {
     #[test]
     #[ignore = "isolated root Linux baseline; missing pin/UID/namespace/TGID classifier inputs explicitly injected"]
     fn actual_membership_policy_input_boundaries_are_conservative() { native_case(Case::PolicyInputs); }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum DepartureRound { Old, Mixed, PostScan, PriorSeal, Transient, Error, OrdinaryLimit, ExemptLimit }
+
+    fn departure_round_case(case: DepartureRound) {
+        let path = std::env::temp_dir().join(format!("holder-departure-round-{}-{case:?}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        let directory = Directory(path);
+        let candidate = directory.0.join("candidate");
+        std::fs::create_dir(&candidate).unwrap();
+        let fixture = Rc::new(RefCell::new(Fixture::new("late-threads", &candidate)));
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        let pid = fixture.borrow().child.id();
+        let mut scope = ProcessScope::discover(pid, deadline).unwrap();
+        let mut retained = vec![scope.collect_resources(0, deadline, None).unwrap()];
+        fixture.borrow_mut().command(b'b', "THREAD\n");
+        scope.reconcile_tasks(std::iter::once(0), deadline).unwrap();
+        retained.push(scope.collect_resources(1, deadline, None).unwrap());
+        let _reset = Reset;
+
+        if case == DepartureRound::ExemptLimit {
+            for _ in 1..SHARED_MEMBERSHIP_PASSES {
+                fixture.borrow_mut().command(b'b', "THREAD\n");
+                scope.reconcile_tasks(std::iter::once(0), deadline).unwrap();
+                retained.push(scope.collect_resources(scope.tasks.len() - 1, deadline, None).unwrap());
+            }
+            fixture.borrow_mut().command(b'b', "THREAD\n");
+            assert!(task_membership_changed(&scope.reconcile_tasks(std::iter::once(0), deadline).unwrap_err()));
+            assert_eq!(scope.membership_round_counts(), (0, 16));
+            assert!(scope.membership_diagnostics.last().unwrap().exhausted);
+            return;
+        }
+        if case == DepartureRound::OrdinaryLimit {
+            for round in 0..=PROCESS_CLOSING_PASSES {
+                fixture.borrow_mut().command(b'd', "DEPARTED\n");
+                fixture.borrow_mut().command(b'b', "THREAD\n");
+                let result = scope.reconcile_tasks(std::iter::once(0), deadline);
+                if round == PROCESS_CLOSING_PASSES {
+                    assert!(task_membership_changed(&result.unwrap_err()));
+                } else {
+                    result.unwrap();
+                    retained.push(scope.collect_resources(scope.tasks.len() - 1, deadline, None).unwrap());
+                }
+            }
+            assert_eq!(scope.membership_round_counts(), (3, 1));
+            assert!(!scope.departure_charged[4], "exhausted ordinary round cannot mark a departure charged");
+            return;
+        }
+
+        if case != DepartureRound::PostScan {
+            fixture.borrow_mut().command(b'd', "DEPARTED\n");
+        }
+        if matches!(case, DepartureRound::Old | DepartureRound::Transient) {
+            scope.reconcile_tasks(std::iter::once(0), deadline).unwrap();
+            assert!(scope.departure_charged[1]);
+            assert_eq!(scope.membership_round_counts(), (1, 1));
+        }
+        if case == DepartureRound::PriorSeal {
+            scope.recheck(deadline).unwrap();
+            assert!(!scope.departure_charged[1], "resource/membership seals cannot charge a departure");
+        }
+        fixture.borrow_mut().command(b'b', "THREAD\n");
+        let fired = Rc::new(Cell::new(false));
+        if matches!(case, DepartureRound::PostScan | DepartureRound::Transient | DepartureRound::Error) {
+            let worker = Rc::clone(&fixture);
+            let observed = Rc::clone(&fired);
+            descriptor_capture_hook(Some(Box::new(move |stage| {
+                let trigger = match stage {
+                    DescriptorCaptureStage::MembershipBeforeCapture(tid) =>
+                        case == DepartureRound::Transient && tid != pid,
+                    DescriptorCaptureStage::MembershipBeforePostScan =>
+                        matches!(case, DepartureRound::PostScan | DepartureRound::Error),
+                    _ => false,
+                };
+                if trigger && !observed.replace(true) {
+                    if case == DepartureRound::Error {
+                        worker.borrow_mut().child.kill().unwrap();
+                        worker.borrow_mut().child.wait().unwrap();
+                    } else {
+                        worker.borrow_mut().command(b'd', "DEPARTED\n");
+                    }
+                }
+            })));
+        }
+        let result = scope.reconcile_tasks(std::iter::once(0), deadline);
+        descriptor_capture_hook(None);
+        if case == DepartureRound::Error {
+            assert!(result.is_err());
+            assert!(fired.get());
+            assert!(scope.departure_charged[1], "errored ordinary round still charges its witnessed departure");
+            assert_eq!(scope.membership_round_counts(), (1, 1));
+            assert!(scope.membership_diagnostics.last().unwrap().error.is_some());
+            return;
+        }
+        result.unwrap();
+        if case == DepartureRound::Transient {
+            assert!(fired.get());
+            assert_eq!(scope.membership_round_counts(), (2, 1));
+            assert!(matches!(scope.membership_diagnostics.last().unwrap().rejection,
+                Some(MembershipRejection::UncapturedDeparture { .. })));
+            return;
+        }
+        if case == DepartureRound::Old {
+            assert_eq!(scope.membership_round_counts(), (1, 2));
+        } else {
+            assert_eq!(scope.membership_round_counts(), (1, 1));
+            assert!(scope.departure_charged[1]);
+            if case == DepartureRound::PostScan { assert!(fired.get()); }
+            fixture.borrow_mut().command(b'b', "THREAD\n");
+            scope.reconcile_tasks(std::iter::once(0), deadline).unwrap();
+            assert_eq!(scope.membership_round_counts(), (1, 2),
+                "old retained departure cannot poison a later all-shared round");
+        }
+        for index in retained.len()..scope.tasks.len() {
+            retained.push(scope.collect_resources(index, deadline, None).unwrap());
+        }
+        assert_eq!(retained.len(), scope.tasks.len());
+        scope.recheck(deadline).unwrap();
+    }
+
+    #[test]
+    #[ignore = "isolated root Linux; actual departed thread remains retained across later shared birth"]
+    fn actual_membership_old_departure_is_charged_once() { departure_round_case(DepartureRound::Old); }
+    #[test]
+    #[ignore = "isolated root Linux; actual departure and birth share an ordinary round"]
+    fn actual_membership_new_departure_makes_mixed_round_ordinary() { departure_round_case(DepartureRound::Mixed); }
+    #[test]
+    #[ignore = "isolated root Linux; actual departure scheduled at closing scan boundary"]
+    fn actual_membership_postscan_departure_is_charged_once() { departure_round_case(DepartureRound::PostScan); }
+    #[test]
+    #[ignore = "isolated root Linux; seal-observed departure remains uncharged until admission"]
+    fn actual_membership_prior_seal_departure_is_charged_next_round() { departure_round_case(DepartureRound::PriorSeal); }
+    #[test]
+    #[ignore = "isolated root Linux; listed actual TID disappears before its independent pin"]
+    fn actual_membership_uncaptured_departure_is_ordinary() { departure_round_case(DepartureRound::Transient); }
+    #[test]
+    #[ignore = "isolated root Linux; owned leader exits after a sibling departure was witnessed"]
+    fn actual_membership_errored_round_charges_departure() { departure_round_case(DepartureRound::Error); }
+    #[test]
+    #[ignore = "isolated root Linux; repeated actual exit/spawn consumes unchanged ordinary cap"]
+    fn actual_membership_departure_rounds_exhaust_ordinary_three() { departure_round_case(DepartureRound::OrdinaryLimit); }
+    #[test]
+    #[ignore = "isolated root Linux; actual shared births consume unchanged exempt cap"]
+    fn actual_membership_shared_rounds_exhaust_exempt_sixteen() { departure_round_case(DepartureRound::ExemptLimit); }
 }
 
 #[cfg(test)]

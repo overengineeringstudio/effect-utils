@@ -53,6 +53,39 @@ impl std::fmt::Display for DiagnosticHex<'_> {
     }
 }
 
+/// Encode bounded native records as one journal field, without a temporary
+/// string or whitespace that could split a receipt parser's key/value tokens.
+struct DiagnosticDebugHex<T>(T);
+impl<T: std::fmt::Debug> std::fmt::Display for DiagnosticDebugHex<T> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        struct HexWriter<'a, 'b>(&'a mut std::fmt::Formatter<'b>);
+        impl std::fmt::Write for HexWriter<'_, '_> {
+            fn write_str(&mut self, text: &str) -> std::fmt::Result {
+                write!(self.0, "{}", DiagnosticHex(text.as_bytes()))
+            }
+        }
+        std::fmt::write(&mut HexWriter(out), format_args!("{:?}", self.0))
+    }
+}
+
+fn report_scope_failure(nonce: &str, pid: u32, process: Option<&ProcessScope>,
+    phase: &str, error: &io::Error) {
+    let detail = error.to_string();
+    let bytes = detail.as_bytes();
+    eprintln!("worktree-holder-evidence: census-process-scope-failure nonce={nonce} producer={} phase={phase} pid={pid} scope_available={} errno={} kind={:?} error_hex={} error_truncated={}",
+        super::PRODUCER, process.is_some(),
+        DiagnosticCount(error.raw_os_error().map(|errno| errno as usize)), error.kind(),
+        DiagnosticHex(&bytes[..bytes.len().min(512)]), bytes.len() > 512);
+    if let Some(process) = process {
+        let (epoch, pair_used, pair_limit, closing_used, closing_limit) =
+            process.descriptor_budget_counts();
+        eprintln!("worktree-holder-evidence: census-descriptor-budget nonce={nonce} producer={} phase={phase} pid={pid} start={} epoch={epoch} pair_used={pair_used} pair_limit={pair_limit} closing_used={closing_used} closing_limit={closing_limit} membership_diagnostics_hex={} closing_events_hex={}",
+            super::PRODUCER, process.identity.start,
+            DiagnosticDebugHex(process.membership_diagnostics()),
+            DiagnosticDebugHex(process.closing_diagnostics()));
+    }
+}
+
 pub(super) fn report_response_failure(nonce: &str, seal: &str, pid: Option<u32>, error: &io::Error) {
     let detail = error.to_string();
     let bytes = detail.as_bytes();
@@ -81,6 +114,7 @@ impl<'a> ProcessSurvey<'a> {
     }
     fn fail(&mut self, pid: u32, process: Option<&ProcessScope>, phase: &'static str,
         error: &io::Error, cwd: NativeStatus, maps: NativeStatus) {
+        report_scope_failure(self.nonce, pid, process, phase, error);
         self.visited.insert(pid);
         self.proven.remove(&pid);
         self.failed.insert(pid);
@@ -1125,11 +1159,17 @@ impl ObservedProcess {
                 }
                 Ok(())
             })();
+            if let Err(error) = &captured {
+                report_scope_failure(&request.nonce, self.scope.identity.pid,
+                    Some(&self.scope), "task-capture", error);
+            }
             match captured {
                 Err(error) if task_membership_changed(&error) => {
                     let proven = self.references.iter().enumerate()
                         .filter_map(|(index, references)| references.as_ref().map(|_| index));
-                    let added = self.scope.reconcile_tasks(proven, deadline)?;
+                    let added = self.scope.reconcile_tasks(proven, deadline).inspect_err(|error|
+                        report_scope_failure(&request.nonce, self.scope.identity.pid,
+                            Some(&self.scope), "task-reconciliation", error))?;
                     *total_tasks = total_tasks.checked_add(added)
                         .ok_or_else(|| io::Error::other("task count overflow"))?;
                     if *total_tasks > TASK_LIMIT { return Err(io::Error::other("task census capacity")); }
@@ -1329,7 +1369,8 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         for witness_index in admitted {
             let witness = &self.witnesses[witness_index];
             let pid = witness.pid;
-            let captured = witness.discover(deadline);
+            let captured = witness.discover(deadline).inspect_err(|error|
+                report_scope_failure(&self.request.nonce, pid, None, "discover", error));
             let exited = witness.terminated()?;
             let mut scope = match captured {
                 Ok(scope) => scope,
@@ -1346,7 +1387,8 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                     continue;
                 }
             };
-            scope.use_memory_classes(std::rc::Rc::clone(&self.memory_classes))?;
+            scope.use_memory_classes(std::rc::Rc::clone(&self.memory_classes)).inspect_err(|error|
+                report_scope_failure(&self.request.nonce, pid, Some(&scope), "memory-classes", error))?;
             self.total_tasks = self.total_tasks.checked_add(scope.tasks.len())
                 .ok_or_else(|| io::Error::other("task count overflow"))?;
             let mut process = ObservedProcess { scope, references: Vec::new(), witness_index };
@@ -1388,6 +1430,9 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                 None => Ok(()), // Discovery never collected resource capabilities.
             };
             if let Err(error) = exit.prove(witness, retained, &mut self.survey.borrow_mut(), deadline) {
+                report_scope_failure(&self.request.nonce, exit.pid,
+                    process_index.map(|index| &self.processes[index].scope),
+                    "departure-reconciliation", &error);
                 // The original process failure remains authoritative. Never
                 // turn a failed retained proof into a global absence claim.
                 if !exit.resolved { return Err(error); }
@@ -1402,7 +1447,9 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             &mut self.survey.borrow_mut(), deadline)?;
         for process in &mut self.processes {
             if self.survey.borrow().failed.contains(&process.scope.identity.pid) { continue; }
-            match process.scope.recheck(deadline) {
+            match process.scope.recheck(deadline).inspect_err(|error|
+                report_scope_failure(&self.request.nonce, process.scope.identity.pid,
+                    Some(&process.scope), "process-selection", error)) {
                 Err(error) if task_membership_changed(&error) => {
                     process.capture_pending(self.request, candidates, store_client,
                         process.scope.identity.pid == self.management_pid, &mut self.runtime,
@@ -1445,12 +1492,18 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             let closed = loop {
                 let closed = process.recheck(candidates, self.runtime.as_ref(), self.request, store_client,
                     &self.object_count, deadline).and_then(|()| process.recheck_mounts(candidates, deadline));
+                if let Err(error) = &closed {
+                    report_scope_failure(&self.request.nonce, process.scope.identity.pid,
+                        Some(&process.scope), "closure", error);
+                }
                 match closed {
                     Err(error) if task_membership_changed(&error) => {
                         let repaired = (|| {
                             let proven = process.references.iter().enumerate()
                                 .filter_map(|(index, references)| references.as_ref().map(|_| index));
-                            let added = process.scope.reconcile_tasks(proven, deadline)?;
+                            let added = process.scope.reconcile_tasks(proven, deadline).inspect_err(|error|
+                                report_scope_failure(&self.request.nonce, process.scope.identity.pid,
+                                    Some(&process.scope), "closure-task-reconciliation", error))?;
                             self.total_tasks = self.total_tasks.checked_add(added)
                                 .ok_or_else(|| io::Error::other("task count overflow"))?;
                             if self.total_tasks > TASK_LIMIT { return Err(io::Error::other("task census capacity")); }
@@ -1539,7 +1592,9 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
         process.capture_pending(self.request, candidates, store_client,
             process.scope.identity.pid == self.management_pid, &mut self.runtime,
             &mut self.observation, &mut self.reference_count, &mut self.aliases,
-            &self.object_count, &mut self.total_tasks, self.scope_frozen, deadline)
+            &self.object_count, &mut self.total_tasks, self.scope_frozen, deadline).inspect_err(|error|
+                report_scope_failure(&self.request.nonce, process.scope.identity.pid,
+                    Some(&process.scope), "response-task-reconciliation", error))
     }
 
     /// A response is emitted only at a fixed point. A newly observed PID is
@@ -1560,6 +1615,10 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                         seal = "process-mounts";
                         process.recheck_mounts(candidates, deadline)
                     });
+                if let Err(error) = &checked {
+                    report_scope_failure(&self.request.nonce, process.scope.identity.pid,
+                        Some(&process.scope), seal, error);
+                }
                 match checked {
                     Err(error) if task_membership_changed(&error) => {
                         seal = "response-task-reconciliation";
@@ -1574,14 +1633,7 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
                         seal = "departed-process-mounts";
                         process.recheck_retained(candidates, deadline)?;
                     }
-                    Err(error) => {
-                        let (epoch, pair_used, pair_limit, closing_used, closing_limit) =
-                            process.scope.descriptor_budget_counts();
-                        eprintln!("worktree-holder-evidence: census-descriptor-budget nonce={} producer={} phase=response-closing pid={} start={} epoch={} pair_used={} pair_limit={} closing_used={} closing_limit={}",
-                            self.request.nonce, super::PRODUCER, process.scope.identity.pid,
-                            process.scope.identity.start, epoch, pair_used, pair_limit, closing_used, closing_limit);
-                        return Err(error);
-                    }
+                    Err(error) => return Err(error),
                     Ok(()) => (),
                 }
             }
@@ -1614,6 +1666,11 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
             Ok(true)
         })();
         if let Err(error) = &result {
+            if let Some(process) = pid.and_then(|pid| self.processes.iter()
+                .find(|process| process.scope.identity.pid == pid)) {
+                report_scope_failure(&self.request.nonce, process.scope.identity.pid,
+                    Some(&process.scope), seal, error);
+            }
             report_response_failure(&self.request.nonce, seal, pid, error);
         }
         result
@@ -1680,6 +1737,17 @@ impl<'a, 'nonce> Census<'a, 'nonce> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_debug_hex_preserves_records_as_one_field() {
+        let records = (1usize, 4usize, 2usize, 8usize, [(3u32, false)]);
+        let encoded = format!("{}", DiagnosticDebugHex(&records));
+        let expected = format!("{records:?}").bytes()
+            .map(|byte| format!("{byte:02x}")).collect::<String>();
+        assert_eq!(encoded, expected);
+        assert!(encoded.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(format!("{}", DiagnosticDebugHex(())), "2829");
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     enum ResponseCase {
