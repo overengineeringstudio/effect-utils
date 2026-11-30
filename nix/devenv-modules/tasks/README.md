@@ -849,6 +849,12 @@ candidate holder, and requires HOLD. It writes `ns_last_pid` only inside an owne
 single-UID user+PID namespace; both the harness and fixture reject the initial
 namespace. Same-tick directory-identity input substitution is explicitly injected,
 not a claim that the native reuse occurred in one tick.
+The generation seal first resolves membership inside the retained TGID. Reuse
+by an unrelated process therefore preserves the old departure; that new group's
+candidate references remain subject to global admission. A second chosen-number
+control requires exactly this separation. These two namespace-contained controls
+pin actual FDs and cwd directly; they do not require initial-userns `map_files`
+authority or claim a complete all-host resource census.
 
 A typed lifecycle failure may defer exactly its retained process generation to
 a later reconciliation. Only readiness of that generation's native process

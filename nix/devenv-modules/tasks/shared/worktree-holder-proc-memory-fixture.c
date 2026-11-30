@@ -367,6 +367,7 @@ static int late_threads_fixture(int holder) {
     if (pipe2(thread_ready, O_CLOEXEC)) fail("late readiness pipe");
     pthread_t threads[32];
     size_t count = 0;
+    pid_t foreign = -1;
     if (write(STDOUT_FILENO, "EXECUTED\n", 9) != 9) fail("late fixture ready");
     for (;;) {
         char command, ready;
@@ -374,7 +375,7 @@ static int late_threads_fixture(int holder) {
         do { result = read(STDIN_FILENO, &command, 1); } while (result < 0 && errno == EINTR);
         if (result == 0) break;
         if (result != 1) fail("late fixture command");
-        if (command == 'r') {
+        if (command == 'r' || command == 'o') {
             // Only the separately owned user+PID namespace may select a TID.
             // Refuse the host/ancestor PID namespace even when invoked as root.
             char namespace_text[4096];
@@ -399,6 +400,21 @@ static int late_threads_fixture(int holder) {
             pid_t wanted = atomic_load(&late_tid[0]);
             if (!last || fprintf(last, "%d\n", wanted - 1) < 0 || fclose(last))
                 fail("owned namespace last PID");
+            if (command == 'o') {
+                foreign = fork();
+                if (foreign < 0) fail("owned foreign replacement fork");
+                if (foreign == 0) {
+                    int fd = open(candidate_path, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+                    if (fd < 0 || fchdir(fd)) fail("owned foreign candidate holder");
+                    if (write(thread_ready[1], "p", 1) != 1) fail("foreign holder ready");
+                    for (;;) pause();
+                }
+                if (foreign != wanted) fail("chosen foreign TID was not reused");
+                do { result = read(thread_ready[0], &ready, 1); } while (result < 0 && errno == EINTR);
+                if (result != 1 || ready != 'p') fail("foreign holder witness");
+                if (write(STDOUT_FILENO, "PROCESS\n", 8) != 8) fail("foreign holder report");
+                continue;
+            }
             command = 'g';
         }
         if (command == 'd') {
@@ -437,6 +453,11 @@ static int late_threads_fixture(int holder) {
         if (command == 'g' && atomic_load(&late_tid[count - 1]) != atomic_load(&late_tid[0]))
             fail("chosen TID was not reused");
         if (write(STDOUT_FILENO, "THREAD\n", 7) != 7) fail("late task report");
+    }
+    if (foreign > 0) {
+        int status;
+        if (kill(foreign, SIGTERM)) fail("owned foreign release");
+        while (waitpid(foreign, &status, 0) < 0) if (errno != EINTR) fail("owned foreign reap");
     }
     if (pthread_mutex_lock(&late_lock)) fail("late shutdown lock");
     late_stop = 1;
