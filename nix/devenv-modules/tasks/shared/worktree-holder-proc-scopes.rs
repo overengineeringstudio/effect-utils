@@ -1605,7 +1605,7 @@ impl ProcessScope {
         let result: io::Result<(usize, bool)> = (|| {
             self.recheck_leader(deadline)?;
             let tids = numbers(format!("{}/task", scope_path(&self.scope)), deadline)?;
-            let mut shared_only = proven.clone().next().is_some();
+            let mut shared_only = proven.clone().any(|index| index < before);
             if !shared_only { rejection = Some(MembershipRejection::Discovery); }
             // A previously charged departure remains retained, but does not
             // turn every future round into a mixed birth/departure round.
@@ -4186,7 +4186,7 @@ mod membership_charge_tests {
     fn actual_membership_policy_input_boundaries_are_conservative() { native_case(Case::PolicyInputs); }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum DepartureRound { Old, Mixed, PostScan, PriorSeal, Transient, Error, OrdinaryLimit, ExemptLimit }
+    enum DepartureRound { Old, Mixed, PostScan, PriorSeal, Transient, Error, OrdinaryLimit, ExemptLimit, ChargedRepresentative }
 
     fn departure_round_case(case: DepartureRound) {
         let path = std::env::temp_dir().join(format!("holder-departure-round-{}-{case:?}", std::process::id()));
@@ -4236,7 +4236,7 @@ mod membership_charge_tests {
         if case != DepartureRound::PostScan {
             fixture.borrow_mut().command(b'd', "DEPARTED\n");
         }
-        if matches!(case, DepartureRound::Old | DepartureRound::Transient) {
+        if matches!(case, DepartureRound::Old | DepartureRound::Transient | DepartureRound::ChargedRepresentative) {
             scope.reconcile_tasks(std::iter::once(0), deadline).unwrap();
             assert!(scope.departure_charged[1]);
             assert_eq!(scope.membership_round_counts(), (1, 1));
@@ -4268,7 +4268,8 @@ mod membership_charge_tests {
                 }
             })));
         }
-        let result = scope.reconcile_tasks(std::iter::once(0), deadline);
+        let representative = if case == DepartureRound::ChargedRepresentative { 1 } else { 0 };
+        let result = scope.reconcile_tasks(std::iter::once(representative), deadline);
         descriptor_capture_hook(None);
         if case == DepartureRound::Error {
             assert!(result.is_err());
@@ -4288,6 +4289,12 @@ mod membership_charge_tests {
         }
         if case == DepartureRound::Old {
             assert_eq!(scope.membership_round_counts(), (1, 2));
+        } else if case == DepartureRound::ChargedRepresentative {
+            assert_eq!(scope.membership_round_counts(), (2, 1));
+            assert_eq!(scope.membership_diagnostics.last().unwrap().new_departures, 0);
+            assert!(matches!(scope.membership_diagnostics.last().unwrap().rejection,
+                Some(MembershipRejection::Comparison { cause: SharingRejection::Seal { .. }, .. })),
+                "an earlier-charged dead representative cannot vouch even without a new departure");
         } else {
             assert_eq!(scope.membership_round_counts(), (1, 1));
             assert!(scope.departure_charged[1]);
@@ -4328,6 +4335,9 @@ mod membership_charge_tests {
     #[test]
     #[ignore = "isolated root Linux; actual shared births consume unchanged exempt cap"]
     fn actual_membership_shared_rounds_exhaust_exempt_sixteen() { departure_round_case(DepartureRound::ExemptLimit); }
+    #[test]
+    #[ignore = "isolated root Linux; only earlier-proven representative is dead and already charged"]
+    fn actual_membership_charged_dead_representative_cannot_vouch() { departure_round_case(DepartureRound::ChargedRepresentative); }
 }
 
 #[cfg(test)]

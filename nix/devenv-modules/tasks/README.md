@@ -379,6 +379,16 @@ missing-task read enters the original retained-leader absence proof. Reused
 generations, denied/opaque reads and unprovable absence HOLD. All complete group
 membership, credentials, namespace and generation seals remain at their existing
 boundaries; positive presence alone never authorizes a negative process result.
+Membership departure accounting is per round, with an append-only
+`departure_charged` flag for each captured task. A newly witnessed departure
+makes that round ordinary; its flag is set only when the ordinary budget is
+actually charged, including error outcomes. A departure sealed before the round
+remains uncharged until a round accounts for it. Once charged, that historical
+departure does not prevent later all-shared births from using the exempt
+allowance. An uncaptured disappearing TID always makes the round ordinary.
+Full native task capture and retained pins remain required; the cumulative
+ordinary-three/exempt-sixteen limits, generation seals, original deadline and
+proof obligations are unchanged.
 
 Descriptor stability belongs to the retained process, not each logical TID.
 Native `KCMP_FILES` equality partitions its actual descriptor-table contexts;
