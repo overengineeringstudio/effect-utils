@@ -417,7 +417,7 @@ impl CandidateSet {
                 NativeExclusionScope::FixedObjectDevice =>
                     self.nontraversing_device_disjoint(location.device, deadline)?,
                 NativeExclusionScope::UnlinkedRegular =>
-                    self.unlinked_regular_mount_safe(view, *mount_id, deadline)?,
+                    self.unlinked_regular_mount_safe(view, *mount_id, location.device, deadline)?,
                 NativeExclusionScope::NamespaceDisjointLedger => {
                     let mut ledger = self.scope_ledger.borrow_mut();
                     !ledger.contains(location.device) && ledger.namespace_disjoint(&view.view, deadline)?
@@ -798,6 +798,12 @@ impl CandidateSet {
     fn nontraversing_device_disjoint(&self, device: u64, deadline: Instant) -> io::Result<bool> {
         bound(deadline)?;
         if self.devices.contains(&device) { return Ok(false); }
+        self.descendant_device_disjoint(mounts::device_pair(device), deadline)
+    }
+
+    /// Positive retained descendant hazards apply even to a mutable nlink-0
+    /// inode whose own visible mount is a covering ancestor in another view.
+    fn descendant_device_disjoint(&self, device: (u32, u32), deadline: Instant) -> io::Result<bool> {
         let mut index = self.descendant_devices.borrow_mut();
         if !index.enrolled {
             self.index_descendant_devices(&self.enrolled_view, &mut index, deadline)?;
@@ -808,7 +814,7 @@ impl CandidateSet {
             self.index_descendant_devices(view, &mut index, deadline)?;
             index.views += 1;
         }
-        let disjoint = !index.devices.contains(&mounts::device_pair(device));
+        let disjoint = !index.devices.contains(&device);
         bound(deadline)?;
         Ok(disjoint)
     }
@@ -850,9 +856,12 @@ impl CandidateSet {
     }
 
     fn unlinked_regular_mount_safe(&self, view: &CandidateView, mount_id: u64,
-        deadline: Instant) -> io::Result<bool> {
+        device: u64, deadline: Instant) -> io::Result<bool> {
         let mount = view.view.mount(mount_id)
             .ok_or_else(|| io::Error::other("unlinked regular mount absent from retained view"))?;
+        if (mount.device_major, mount.device_minor) != mounts::device_pair(device) {
+            return Err(io::Error::other("unlinked regular mount device unobservable"));
+        }
         // Deleted/opaque roots cannot be used as coordinates. A shared covering
         // ancestor is allowed; a root at/below a candidate is not.
         let root = mount.root.path()?;
@@ -865,7 +874,7 @@ impl CandidateSet {
             bound(deadline)?;
             if mount.point.starts_with(alias) { return Ok(false); }
         }
-        Ok(true)
+        self.descendant_device_disjoint(mounts::device_pair(device), deadline)
     }
 
     fn index_descendant_devices(&self, view: &CandidateView, index: &mut NativeDescendants,
@@ -1013,7 +1022,7 @@ impl CandidateSet {
         if matches!(kind, ReferenceKind::Fd | ReferenceKind::Map)
             && metadata.is_file() && metadata.nlink() == 0
             && objects::native_filesystem_type(filesystem, identity.dev)
-            && self.unlinked_regular_mount_safe(view, identity.mount_id, deadline)?
+            && self.unlinked_regular_mount_safe(view, identity.mount_id, identity.dev, deadline)?
         {
             let mount = view.view.mount(identity.mount_id)
                 .ok_or_else(|| io::Error::other("unlinked regular mount vanished"))?;
@@ -1949,6 +1958,8 @@ wait "$child"
             let indexed = fixture_set(std::slice::from_ref(&candidate));
             indexed.matches(&file, &task, ReferenceKind::Map, deadline()).unwrap()
                 .require_native_negative().unwrap();
+            assert_eq!(indexed.unlinked_regular_observations.get(), 1,
+                "the foreign descendant must revoke the new nlink-0 covering proof too");
             let initial = indexed.capture_mounts(&task, deadline()).unwrap();
             assert!(indexed.nontraversing_device_disjoint(device, deadline()).unwrap());
             let scans = indexed.descendant_devices.borrow().scanned_records;
@@ -3077,6 +3088,59 @@ read -r _ || :
                 .require_native_negative().unwrap();
         }
         assert!(set.unlinked_regular_observations.get() >= 3);
+        // The candidate's OWN device is allowed by B, but a later foreign
+        // covered bind of that device beneath the candidate must revoke it.
+        use std::io::BufRead;
+        use std::process::{Child, Command, Stdio};
+        struct NamespaceChild(Child);
+        impl Drop for NamespaceChild {
+            fn drop(&mut self) {
+                self.0.stdin.take();
+                let limit = Instant::now() + std::time::Duration::from_secs(2);
+                while matches!(self.0.try_wait(), Ok(None)) && Instant::now() < limit {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let outside = fixture.0.join("outside");
+        let late = candidate.join("late-foreign");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir(&late).unwrap();
+        let indexed = fixture_set(std::slice::from_ref(&candidate));
+        let device = file.metadata().unwrap().dev();
+        assert!(indexed.devices.contains(&device), "this control exercises the candidate's own device");
+        indexed.matches(&file, &task, ReferenceKind::Map, deadline()).unwrap()
+            .require_native_negative().unwrap();
+        assert_eq!(indexed.unlinked_regular_observations.get(), 1);
+        let initial = indexed.capture_mounts(&task, deadline()).unwrap();
+        assert!(indexed.descendant_device_disjoint(mounts::device_pair(device), deadline()).unwrap());
+        let script = r#"
+set -eu
+mount --bind "$1" "$2"
+mount -t tmpfs -o size=4m tmpfs "$2"
+printf 'READY\n'
+read -r _ || :
+"#;
+        let child = Command::new("unshare").args(["--mount", "--propagation", "private", "sh", "-c", script, "--"])
+            .args([&outside, &late]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = NamespaceChild(child);
+        let mut ready = String::new();
+        std::io::BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+        assert_eq!(ready, "READY\n");
+        let foreign_task = objects::pin_magic(format!("/proc/{}", child.0.id())).unwrap();
+        let foreign = indexed.pin_task_view(&foreign_task, deadline()).unwrap();
+        assert!(foreign.view.mounts().any(|mount|
+            (mount.device_major, mount.device_minor) == mounts::device_pair(device)
+                && mount.point == late), "covered foreign candidate-device bind must be retained");
+        assert!(!indexed.descendant_device_disjoint(mounts::device_pair(device), deadline()).unwrap());
+        indexed.freeze_scope_devices(deadline()).unwrap();
+        for kind in [ReferenceKind::Fd, ReferenceKind::Map] {
+            assert!(indexed.recheck_matches(&file, &task, kind, Some(&initial), deadline()).is_err());
+        }
+        assert!(indexed.recheck(deadline()).is_err(),
+            "retained B root closure must apply foreign hazards added after its earlier Empty");
     }
 
     struct OwnedMount(PathBuf);

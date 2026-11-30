@@ -217,8 +217,11 @@ the candidate's own filesystem when its actual listed mount is a covering
 ancestor, not inside a candidate. This requires stable live dev/ino/mount ID,
 zero links at opening and closing, the existing native-filesystem allowlist,
 and a pinned matching mount root. Opaque/deleted or absent roots, roots inside
-candidate native paths, and mountpoints under any candidate alias stay HOLD;
-overlay/FUSE/proxy rules, store positives and directory authority are unchanged.
+candidate native paths, and mountpoints under any candidate alias stay HOLD.
+Every retained native graph, including covered records in foreign namespaces,
+must also exclude the object's device beneath all candidate aliases; own-view
+covering geometry cannot waive a descendant hazard added by another view.
+Overlay/FUSE/proxy rules, store positives and directory authority are unchanged.
 There is no invented root-relative reference or retained-byte attribution.
 The root-only numeric observation counter is not a unique-inode or byte count.
 Neither this proof nor an FD/mapping batch containing it is memoized:
