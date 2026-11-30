@@ -4018,6 +4018,16 @@ mod membership_charge_tests {
             self.input.as_mut().unwrap().write_all(&[command]).unwrap();
             self.expect(expected);
         }
+        fn depart(&mut self, tid: u32, deadline: Instant) {
+            let pin = linux::pin_task(tid).expect("owned native thread pidfd before departure");
+            self.command(b'd', "DEPARTED\n");
+            // pthread_join's acknowledgement alone is not our native pidfd
+            // readiness barrier. Order the fixture, never the census proof.
+            while !linux::pidfd_terminated(&pin).unwrap() {
+                assert!(Instant::now() < deadline, "owned native departure barrier deadline");
+                std::thread::yield_now();
+            }
+        }
     }
     impl Drop for Fixture {
         fn drop(&mut self) { self.input.take(); let _ = self.child.wait(); }
@@ -4117,7 +4127,7 @@ mod membership_charge_tests {
                 };
                 if trigger && !witness.replace(true) {
                     if case == Case::RepresentativeDeparture {
-                        worker.borrow_mut().command(b'd', "DEPARTED\n");
+                        worker.borrow_mut().depart(earlier_tid, deadline);
                     } else {
                         worker.borrow_mut().command(b'h', "HELD\n");
                     }
@@ -4218,7 +4228,7 @@ mod membership_charge_tests {
         }
         if case == DepartureRound::OrdinaryLimit {
             for round in 0..=PROCESS_CLOSING_PASSES {
-                fixture.borrow_mut().command(b'd', "DEPARTED\n");
+                fixture.borrow_mut().depart(scope.tasks[round + 1].identity.pid, deadline);
                 fixture.borrow_mut().command(b'b', "THREAD\n");
                 let result = scope.reconcile_tasks(std::iter::once(0), deadline);
                 if round == PROCESS_CLOSING_PASSES {
@@ -4234,7 +4244,7 @@ mod membership_charge_tests {
         }
 
         if case != DepartureRound::PostScan {
-            fixture.borrow_mut().command(b'd', "DEPARTED\n");
+            fixture.borrow_mut().depart(scope.tasks[1].identity.pid, deadline);
         }
         if matches!(case, DepartureRound::Old | DepartureRound::Transient | DepartureRound::ChargedRepresentative) {
             scope.reconcile_tasks(std::iter::once(0), deadline).unwrap();
@@ -4257,20 +4267,21 @@ mod membership_charge_tests {
         if matches!(case, DepartureRound::PostScan | DepartureRound::Transient | DepartureRound::Error) {
             let worker = Rc::clone(&fixture);
             let observed = Rc::clone(&fired);
+            let old_tid = scope.tasks[1].identity.pid;
             descriptor_capture_hook(Some(Box::new(move |stage| {
-                let trigger = match stage {
+                let (trigger, departing_tid) = match stage {
                     DescriptorCaptureStage::MembershipBeforeCapture(tid) =>
-                        case == DepartureRound::Transient && tid != pid,
+                        (case == DepartureRound::Transient && tid != pid, tid),
                     DescriptorCaptureStage::MembershipBeforePostScan =>
-                        matches!(case, DepartureRound::PostScan | DepartureRound::Error),
-                    _ => false,
+                        (matches!(case, DepartureRound::PostScan | DepartureRound::Error), old_tid),
+                    _ => (false, 0),
                 };
                 if trigger && !observed.replace(true) {
                     if case == DepartureRound::Error {
                         worker.borrow_mut().child.kill().unwrap();
                         worker.borrow_mut().child.wait().unwrap();
                     } else {
-                        worker.borrow_mut().command(b'd', "DEPARTED\n");
+                        worker.borrow_mut().depart(departing_tid, deadline);
                     }
                 }
             })));
