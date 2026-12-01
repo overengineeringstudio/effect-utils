@@ -27,7 +27,7 @@ export default packageJson(
     packageManager: 'pnpm@12.24.0',
     license: 'MIT',
     description: 'Typed application commands, observable queries, and development remote control',
-    peerDependenciesMeta: { '@types/react': { optional: true } },
+    peerDependenciesMeta: { react: { optional: true }, '@types/react': { optional: true } },
     exports: Object.fromEntries(
       Object.entries(entries).map(([name, [path, environment]]) => [
         name,

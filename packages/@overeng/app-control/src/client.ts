@@ -1,7 +1,6 @@
-import { readFile } from 'node:fs/promises'
-
 import { Schema } from 'effect'
 
+import { readDiscovery } from './native.ts'
 import {
   Build,
   ControlError,
@@ -54,15 +53,7 @@ export const brokerConnection = async (
   const discovery =
     options.port !== undefined && options.token !== undefined && options.token !== ''
       ? decode(Discovery, options)
-      : decode(
-          Discovery,
-          JSON.parse(
-            await readFile(
-              options.stateFile ?? `${process.env.XDG_RUNTIME_DIR ?? '/tmp'}/appctl/broker.json`,
-              'utf8',
-            ),
-          ),
-        )
+      : await readDiscovery({ stateFile: options.stateFile })
   const url = new URL(`http://127.0.0.1:${discovery.port}/rpc`)
   if (options.app !== undefined && options.app !== '') url.searchParams.set('app', options.app)
   if (options.instance !== undefined && options.instance !== '')

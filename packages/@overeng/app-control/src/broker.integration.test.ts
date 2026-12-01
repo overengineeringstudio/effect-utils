@@ -1,9 +1,24 @@
-import { test, expect } from 'vitest'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+import { test, expect, vi } from 'vitest'
 
 import { createInbox } from '../test/reference/inbox.ts'
-import { startBroker } from './broker.ts'
+import { startBroker, statePath } from './broker.ts'
 import { brokerConnection } from './client.ts'
 import { enable } from './enable.ts'
+import { ownerConfig } from './native.ts'
 import { result } from './protocol.ts'
 const startReference = async (connection: { port: number; token: string; instanceId: string }) =>
   enable(createInbox(), { connection: { ...connection, platform: 'node' } })
@@ -90,3 +105,82 @@ test('routing, immutable-build describe cache, streamed commit notifications, cl
     await broker.dispose()
   }
 }, 10000)
+
+test.skipIf(process.getuid === undefined).each(['xdg', 'fallback'])(
+  '%s default discovery requires a private directory while explicit paths remain supported',
+  async (runtime) => {
+    const root = await mkdtemp(join(tmpdir(), 'appctl-discovery-'))
+    vi.stubEnv('TMPDIR', root)
+    vi.stubEnv('XDG_RUNTIME_DIR', runtime === 'xdg' ? root : undefined)
+    vi.stubEnv('APPCTL_STATE', undefined)
+    try {
+      const state = statePath()
+      expect(state).toBe(
+        join(root, runtime === 'xdg' ? 'appctl' : `appctl-${process.getuid?.()}`, 'broker.json'),
+      )
+      const broker = await startBroker()
+      try {
+        expect((await ownerConfig('inbox')).port).toBe(broker.port)
+        const client = await brokerConnection()
+        try {
+          expect(
+            result(
+              await client.request({
+                jsonrpc: '2.0',
+                id: 1,
+                method: 'broker.ls',
+                params: {},
+              }),
+            ),
+          ).toEqual([])
+        } finally {
+          await client.dispose()
+        }
+        const directory = await lstat(dirname(state))
+        expect(directory.uid).toBe(process.getuid?.())
+        expect(directory.mode & 0o777).toBe(0o700)
+        expect((await lstat(state)).mode & 0o777).toBe(0o600)
+      } finally {
+        await broker.dispose()
+      }
+
+      await chmod(dirname(state), 0o755)
+      await expect(startBroker()).rejects.toThrow('mode 0700')
+      expect(await readdir(dirname(state))).toEqual([])
+      await expect(ownerConfig('inbox')).rejects.toThrow('mode 0700')
+      await expect(brokerConnection()).rejects.toThrow('mode 0700')
+
+      const explicit = await startBroker({ stateFile: state })
+      try {
+        expect((await ownerConfig('inbox', { env: { APPCTL_STATE: state } })).port).toBe(
+          explicit.port,
+        )
+      } finally {
+        await explicit.dispose()
+      }
+
+      await chmod(dirname(state), 0o700)
+      await writeFile(state, '{}', { mode: 0o644 })
+      await chmod(state, 0o644)
+      await expect(ownerConfig('inbox')).rejects.toThrow('discovery file must be private')
+      await expect(brokerConnection()).rejects.toThrow('discovery file must be private')
+      await unlink(state)
+      await symlink(join(root, 'missing-discovery.json'), state)
+      await expect(ownerConfig('inbox')).rejects.toThrow('discovery file must be private')
+      await expect(brokerConnection()).rejects.toThrow('discovery file must be private')
+      await unlink(state)
+
+      await rm(dirname(state), { recursive: true })
+      const target = join(root, 'symlink-target')
+      await mkdir(target, { mode: 0o700 })
+      await symlink(target, dirname(state))
+      await expect(startBroker()).rejects.toThrow('mode 0700')
+      expect(await readdir(target)).toEqual([])
+      await expect(ownerConfig('inbox')).rejects.toThrow('mode 0700')
+      await expect(brokerConnection()).rejects.toThrow('mode 0700')
+    } finally {
+      vi.unstubAllEnvs()
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+)

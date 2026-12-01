@@ -2,10 +2,10 @@
 // Source: client.js.genie.ts
 // Generated from packages/@overeng/app-control/src/client.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:a5de2370ec1957887aaba587d3c27ac3843811c46c03d02c0824ca5a5e85b96a
+// Bun 1.4.4; input sha256:d34475a07ef34242de58798af3ecbbb8670ffe6c768efaf7f650d6e8d8987d75
 // packages/@overeng/app-control/src/client.ts
-import { readFile } from "node:fs/promises";
 import { Schema } from "effect";
+import { readDiscovery } from "./native.js";
 import {
   Build,
   ControlError,
@@ -35,7 +35,7 @@ var Description = Schema.Struct({
   capabilities: Schema.Array(Schema.String)
 });
 var brokerConnection = async (options = {}) => {
-  const discovery = options.port !== undefined && options.token !== undefined && options.token !== "" ? decode(Discovery, options) : decode(Discovery, JSON.parse(await readFile(options.stateFile ?? `${process.env.XDG_RUNTIME_DIR ?? "/tmp"}/appctl/broker.json`, "utf8")));
+  const discovery = options.port !== undefined && options.token !== undefined && options.token !== "" ? decode(Discovery, options) : await readDiscovery({ stateFile: options.stateFile });
   const url = new URL(`http://127.0.0.1:${discovery.port}/rpc`);
   if (options.app !== undefined && options.app !== "")
     url.searchParams.set("app", options.app);

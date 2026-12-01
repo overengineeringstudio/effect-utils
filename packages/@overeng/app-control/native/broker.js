@@ -2,12 +2,13 @@
 // Source: broker.js.genie.ts
 // Generated from packages/@overeng/app-control/src/broker.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:665e4e7e3d1132fa1052c9620dc916a5ca6098b163dcd2f420c1d43887336783
+// Bun 1.4.4; input sha256:f4622c739a392263333764af2b6f5bcc7436d9dde64a72999ea81f265d441b3e
 // packages/@overeng/app-control/src/broker.ts
 import { randomUUID } from "node:crypto";
 import { mkdir, unlink, readFile, writeFile, rename } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname } from "node:path";
+import { statePath, validateStateDirectory } from "./native.js";
 import {
   ControlError,
   Discovery,
@@ -18,8 +19,9 @@ import {
   parseRequest
 } from "./protocol.js";
 import { NodeWebSocket, acceptWebSocket } from "./transports/node-websocket.js";
-var statePath = () => `${process.env.XDG_RUNTIME_DIR ?? "/tmp"}/appctl/broker.json`;
+import { statePath as statePath2 } from "./native.js";
 var startBroker = async (options = {}) => {
+  const path = options.stateFile === false ? undefined : options.stateFile ?? statePath();
   const token = options.token ?? randomUUID();
   const instances = new Map;
   const pending = new Map;
@@ -266,11 +268,12 @@ Content-Length: 0\r
       socket.destroy();
     await closed.promise;
   };
-  const path = options.stateFile === false ? undefined : options.stateFile ?? statePath();
   if (path !== undefined && path !== "") {
     const temporary = `${path}.${randomUUID()}`;
     try {
       await mkdir(dirname(path), { recursive: true, mode: 448 });
+      if (options.stateFile === undefined)
+        await validateStateDirectory(path);
       await writeFile(temporary, JSON.stringify(discovery), { mode: 384, flag: "wx" });
       await rename(temporary, path);
     } catch (error) {
@@ -310,5 +313,5 @@ Content-Length: 0\r
 };
 export {
   startBroker,
-  statePath
+  statePath2 as statePath
 };

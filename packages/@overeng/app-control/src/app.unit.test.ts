@@ -410,3 +410,64 @@ describe('unexpected errors with a declared error schema', () => {
     app.dispose()
   })
 })
+
+it('retains each latest keyed outcome and only 100 recent settled tasks', async () => {
+  const app = defineApp({
+    identity: { app: 'bounded-history' },
+    state: store(),
+    warn: () => {},
+    queries: {},
+    commands: { save: { input, key: ({ id }) => id, task: () => 'saved' } },
+  })
+  await app.commands.save({ id: 'retained' })
+  await app.idle()
+  for (let index = 0; index < 110; index++) {
+    // eslint-disable-next-line no-await-in-loop -- Settle each task before starting another flight for the same key.
+    await app.commands.save({ id: 'hot' })
+    // eslint-disable-next-line no-await-in-loop -- Exercise completed-history retention rather than single-flight joining.
+    await app.idle()
+  }
+  const before = await app.idle()
+  expect(before.tasks).toHaveLength(101)
+  expect(before.tasks.find(({ id }) => id === 1)).toMatchObject({ status: 'done' })
+  expect(app.commands.save.task('retained').value?.id).toBe(1)
+  expect(app.commands.save.task('hot').value?.id).toBe(111)
+  await app.commands.save({ id: 'retained' })
+  const after = await app.idle()
+  expect(after.tasks).toHaveLength(100)
+  expect(after.tasks.some(({ id }) => id === 1)).toBe(false)
+  expect(app.commands.save.task('retained').value?.id).toBe(112)
+  app.dispose()
+})
+
+it('never evicts pending work when the settled-task history fills', async () => {
+  const release = Promise.withResolvers<string>()
+  const app = defineApp({
+    identity: { app: 'pending-history' },
+    state: store(),
+    warn: () => {},
+    queries: {},
+    commands: {
+      save: {
+        input,
+        key: ({ id }) => id,
+        // eslint-disable-next-line overeng/named-args -- Implements the shared positional task callback contract.
+        task: (_context, { id }) => (id === 'pending' ? release.promise : 'saved'),
+      },
+    },
+  })
+  await app.commands.save({ id: 'pending' })
+  for (let index = 0; index < 110; index++) {
+    // eslint-disable-next-line no-await-in-loop -- Complete independent flights while one other key remains pending.
+    await app.commands.save({ id: 'hot' })
+  }
+  const history = (await app.control.call('app.tasks')) as { value: Task[] }
+  expect(history.value.find(({ id }) => id === 1)).toMatchObject({ status: 'pending' })
+  release.resolve('finished')
+  await app.idle()
+  expect(app.commands.save.task('pending').value).toMatchObject({
+    status: 'done',
+    result: 'finished',
+  })
+  app.dispose()
+})

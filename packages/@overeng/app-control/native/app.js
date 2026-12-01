@@ -2,7 +2,7 @@
 // Source: app.js.genie.ts
 // Generated from packages/@overeng/app-control/src/app.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:8530473f4b8e505535676b913390047dc2156cac5c12efde76e773116a35d1db
+// Bun 1.4.4; input sha256:584deb8f298bc0f00e4cb7616eb43179609aed515691dbbca168d013c11eb89e
 // packages/@overeng/app-control/src/app.ts
 import { Schema } from "effect";
 import {
@@ -92,6 +92,16 @@ var defineApp = (definition) => {
     throw new ControlError("InvalidInput", "The tasks query name is reserved");
   const tasks = new Map;
   const latest = new Map;
+  const recent = new Map;
+  const retainSettled = (task) => {
+    recent.set(task.id, task);
+    if (recent.size <= 100)
+      return;
+    const oldest = recent.values().next().value;
+    recent.delete(oldest.id);
+    if (latest.get(taskKey({ name: oldest.command ?? oldest.name, key: oldest.key })) !== oldest)
+      tasks.delete(oldest.id);
+  };
   const flights = new Map;
   const asyncCache = new Map;
   const active = new Map;
@@ -213,8 +223,12 @@ var defineApp = (definition) => {
   }) => {
     parseSync(TaskRef, { id: taskId + 1, name });
     const task = { id: ++taskId, name, ...details, status: "pending" };
+    const key = taskKey({ name: task.command ?? name, key: task.key });
+    const previous = latest.get(key);
+    if (previous !== undefined && previous.status !== "pending" && recent.has(previous.id) === false)
+      tasks.delete(previous.id);
     tasks.set(task.id, task);
-    latest.set(taskKey({ name: task.command ?? name, key: task.key }), task);
+    latest.set(key, task);
     return task;
   };
   const runTask = ({
@@ -237,6 +251,7 @@ var defineApp = (definition) => {
       task.status = "failed";
     }).finally(() => {
       pending.delete(completion);
+      retainSettled(task);
       const key = taskKey({ name: task.command ?? task.name, key: task.key });
       if (flights.get(key) === task)
         flights.delete(key);
@@ -366,6 +381,8 @@ var defineApp = (definition) => {
         } finally {
           if (task !== undefined && existing === undefined && flights.get(flightKey) === task)
             flights.delete(flightKey);
+          if (task !== undefined && existing === undefined)
+            retainSettled(task);
           commandActive = false;
           executingCommand = undefined;
           if (dirty !== false || task !== undefined)

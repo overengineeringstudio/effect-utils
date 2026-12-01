@@ -13,37 +13,62 @@ export const enable = async (
 ): Promise<Disposable> => {
   const resources = options.resources ?? []
   let disposed = false
-  const cleanup = async () => {
+  let transport: Disposable | undefined
+  const page = typeof window === 'undefined' ? undefined : window
+  const stop = () => {
+    void cleanup()
+  }
+  const cleanup = async (): Promise<void> => {
     if (disposed === true) return
     disposed = true
-    for (const resource of resources) {
-      // eslint-disable-next-line no-await-in-loop -- Dispose resources in their declared ownership order.
-      await resource.dispose()
+    const errors: unknown[] = []
+    try {
+      page?.removeEventListener('pagehide', stop)
+    } catch (error) {
+      errors.push(error)
     }
-    app.dispose()
+    for (const resource of [...(transport === undefined ? [] : [transport]), ...resources, app]) {
+      try {
+        // eslint-disable-next-line no-await-in-loop -- Dispose resources in their declared ownership order.
+        await resource.dispose()
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+    if (errors.length > 0) throw new AggregateError(errors, 'appctl cleanup failed')
   }
   if (options.connection === undefined && Reflect.get(globalThis, '__APPCTL_DEV__') !== true)
     return { dispose: cleanup }
-  const connect = async () => {
-    if (options.connection !== undefined) return options.connection
-    const url = new URL('/@appctl/owner.json', location.href)
-    url.searchParams.set('app', app.control.identity.app)
-    const response = await fetch(url, { cache: 'no-store', credentials: 'same-origin' })
-    if (response.ok === false) throw new Error('appctl owner config failed: ' + response.status)
-    return decodeOwnerConfig(await response.json())
-  }
-  const transport = await app.control.expose(broker(await connect()))
-  const resource = {
-    async dispose() {
-      if (disposed === true) return
-      if (typeof window !== 'undefined') window.removeEventListener('pagehide', stop)
-      await transport.dispose()
+  try {
+    let connection = options.connection
+    if (connection === undefined) {
+      const url = new URL('/@appctl/owner.json', location.href)
+      url.searchParams.set('app', app.control.identity.app)
+      const response = await fetch(url, { cache: 'no-store', credentials: 'same-origin' })
+      if (response.ok === false) throw new Error('appctl owner config failed: ' + response.status)
+      const config = decodeOwnerConfig(await response.json())
+      // Keep identity across repeated enables/HMR in one page, never across pages sharing Vite.
+      const owner = page ?? globalThis
+      const key = Symbol.for('@overeng/app-control/page-id')
+      let pageId: unknown = Reflect.get(owner, key)
+      if (typeof pageId !== 'string') {
+        pageId = crypto.randomUUID()
+        Reflect.set(owner, key, pageId)
+      }
+      connection = { ...config, instanceId: `${config.instanceId}-${pageId}` }
+    }
+    transport = await app.control.expose(broker(connection))
+    page?.addEventListener('pagehide', stop, { once: true })
+    return { dispose: cleanup }
+  } catch (error) {
+    let failures: [unknown, unknown] | undefined
+    try {
       await cleanup()
-    },
+    } catch (cleanupError) {
+      failures = [error, cleanupError]
+    }
+    if (failures !== undefined)
+      throw new AggregateError(failures, 'appctl enable and cleanup failed', { cause: error })
+    throw error
   }
-  const stop = () => {
-    void resource.dispose()
-  }
-  if (typeof window !== 'undefined') window.addEventListener('pagehide', stop, { once: true })
-  return resource
 }

@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import type { Socket } from 'node:net'
 import { dirname } from 'node:path'
 
+import { statePath, validateStateDirectory } from './native.ts'
 import {
   ControlError,
   Discovery,
@@ -29,12 +30,12 @@ interface Pending {
   resolve(value: RpcReply): void
   timer: NodeJS.Timeout
 }
-/** Resolves the per-user broker discovery file location. */
-export const statePath = (): string => `${process.env.XDG_RUNTIME_DIR ?? '/tmp'}/appctl/broker.json`
+export { statePath } from './native.ts'
 /** Starts the authenticated local broker and owns all accepted connections. */
 export const startBroker = async (
   options: { port?: number; token?: string; stateFile?: string | false | undefined } = {},
 ) => {
+  const path = options.stateFile === false ? undefined : (options.stateFile ?? statePath())
   const token = options.token ?? randomUUID()
   const instances = new Map<string, { socket: NodeWebSocket<SocketData>; instance: Instance }>()
   const pending = new Map<string, Pending>()
@@ -317,11 +318,11 @@ export const startBroker = async (
     for (const socket of connections) socket.destroy()
     await closed.promise
   }
-  const path = options.stateFile === false ? undefined : (options.stateFile ?? statePath())
   if (path !== undefined && path !== '') {
     const temporary = `${path}.${randomUUID()}`
     try {
       await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+      if (options.stateFile === undefined) await validateStateDirectory(path)
       await writeFile(temporary, JSON.stringify(discovery), { mode: 0o600, flag: 'wx' })
       await rename(temporary, path)
     } catch (error) {

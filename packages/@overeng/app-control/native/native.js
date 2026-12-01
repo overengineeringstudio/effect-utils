@@ -2,16 +2,42 @@
 // Source: native.js.genie.ts
 // Generated from packages/@overeng/app-control/src/native.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:acf2fc3628bb6ada8b18eeb0c97996e9bfc1c0ef12fed3be8dc83a528b9f289e
+// Bun 1.4.4; input sha256:e700b8fe2616d0661ac3e0e163a205108f5dc404fc811c5d883636a33929a2b8
 // packages/@overeng/app-control/src/native.ts
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { UiAttach, decodeOwnerConfig } from "./config.js";
-import { Discovery, decode } from "./protocol.js";
+import { ControlError, Discovery, decode } from "./protocol.js";
 import { broker } from "./transports/broker-client.js";
+var currentUid = () => {
+  const uid = process.getuid?.();
+  if (uid === undefined)
+    throw new ControlError("BrokerUnavailable", "Private broker discovery requires a user UID");
+  return uid;
+};
+var statePath = (env = process.env) => join(env.XDG_RUNTIME_DIR ?? tmpdir(), env.XDG_RUNTIME_DIR === undefined ? `appctl-${currentUid()}` : "appctl", "broker.json");
+var validateStateDirectory = async (path) => {
+  const directory = await lstat(dirname(path));
+  if (directory.isDirectory() === false || directory.uid !== currentUid() || (directory.mode & 511) !== 448)
+    throw new ControlError("BrokerUnavailable", "Broker discovery directory must be owned by the current user with mode 0700");
+};
+var readDiscovery = async ({
+  stateFile,
+  env = process.env
+} = {}) => {
+  const state = stateFile ?? statePath(env);
+  if (stateFile === undefined) {
+    await validateStateDirectory(state);
+    const file = await lstat(state);
+    if (file.isFile() === false || file.uid !== currentUid() || (file.mode & 63) !== 0)
+      throw new ControlError("BrokerUnavailable", "Broker discovery file must be private and owned by the current user");
+  }
+  return decode(Discovery, JSON.parse(await readFile(state, "utf8")));
+};
 var ownerConfig = async (app, options = {}) => {
   const env = options.env ?? process.env;
-  const state = env.APPCTL_STATE ?? (env.XDG_RUNTIME_DIR ?? "/tmp") + "/appctl/broker.json";
-  const discovery = decode(Discovery, JSON.parse(await readFile(state, "utf8")));
+  const discovery = await readDiscovery({ stateFile: env.APPCTL_STATE, env });
   const uiAttach = options.uiAttach ?? (env.APPCTL_UI_ATTACH !== undefined && env.APPCTL_UI_ATTACH !== "" ? decode(UiAttach, JSON.parse(env.APPCTL_UI_ATTACH)) : undefined);
   return decodeOwnerConfig({
     ...discovery,
@@ -38,5 +64,8 @@ var enable = async (app, options = {}) => {
 };
 export {
   enable,
-  ownerConfig
+  ownerConfig,
+  readDiscovery,
+  statePath,
+  validateStateDirectory
 };

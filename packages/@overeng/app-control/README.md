@@ -67,6 +67,7 @@ Configure Vite with `plugins: [appctl()]` from `@overeng/app-control/vite`. Remo
 
 Task commands reserve keyed single-flight before optimistic apply. Duplicate pending keys return the same TaskRef. On failure, rollback commits before the task fails once. Errors are `{tag,message,data?}` and declared tagged payloads are validated and discoverable. `commit` in the builder is the task-write spelling of `update`.
 Unexpected errors outside a declared error schema settle as `{tag:'TaskFailed',message}` using the original error message. They release keyed flights, run rollback and publish query Failure states just like declared errors; error normalization never leaves pending work stranded.
+The tasks query keeps the latest outcome per command/key. Broker task history and idle retain those outcomes, all pending work, and at most 100 recently settled tasks; older superseded receipts are discarded.
 
 ## Reducer-backed React
 
@@ -75,8 +76,9 @@ Unexpected errors outside a declared error schema settle as `{tag:'TaskFailed',m
 ## Broker and CLI
 
 `appctl broker` starts an authenticated loopback broker. `appctl --app inbox describe`, `query`, `invoke`, `snapshot`, `idle`, `tasks`, `logs` and `wait` expose the same protocol. Use `--json` for untruncated machine output. Parameterized snapshot selections and `--return-queries` accept JSON arrays. The broker and CLI run on Node 24 or Bun; no WebSocket package is needed. Limits: 1 MiB HTTP bodies, 8 MiB WebSocket messages and 16 MiB queued output. `/broker`, `/client` and `/transports/broker-client` support isolated integration hosts.
+Default discovery uses `$XDG_RUNTIME_DIR/appctl/broker.json`, or a per-user `appctl-<UID>` directory under the OS temporary directory. Default directories must be owned by the current user with mode `0700`; native readers also reject non-private files and symlinks. Explicit discovery-path overrides remain caller-owned.
 
-Source distributions include generated `native/` JavaScript for Node, including Vite configuration and the installed CLI: Node never needs to strip TypeScript inside `node_modules`. Browser bundlers retain TypeScript source entries. Regenerate the module-preserving mirrors with `devenv tasks run genie:run`; `genie:check` checks freshness. Effect and React remain external peers; `@types/react` is an optional peer for source-level type resolution in isolated package layouts.
+Source distributions include generated `native/` JavaScript for Node, including Vite configuration and the installed CLI: Node never needs to strip TypeScript inside `node_modules`. Browser bundlers retain TypeScript source entries. Regenerate the module-preserving mirrors with `devenv tasks run genie:run`; `genie:check` checks freshness. Effect remains an external peer. React and `@types/react` are optional peers, required only when using the React bindings.
 
 Both bindings re-export the public command, query, snapshot and control contract types, so exported app factories can keep inferred return types without references to private package source paths.
 
