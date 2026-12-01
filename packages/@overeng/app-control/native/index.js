@@ -2,7 +2,7 @@
 // Source: index.js.genie.ts
 // Generated from packages/@overeng/app-control/src/index.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:6ed0bb0670652ffaf0627ed28710e5479d4ad035de759a21468badf041eb7e9c
+// Bun 1.4.4; input sha256:d5f73c6cfbcdd1d9237c9af581bf5b011944156f90ed8db65e30ffaa846db191
 // packages/@overeng/app-control/src/index.ts
 export * from "./app.js";
 export * from "./schema.js";

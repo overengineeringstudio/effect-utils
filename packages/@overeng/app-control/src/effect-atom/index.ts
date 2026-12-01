@@ -27,8 +27,33 @@ import { canonical, type Control } from '../registry.ts'
 import { effectSchemas, type OpSchema, type Output } from '../schema.ts'
 export { enable } from '../enable.ts'
 export { TaskRef } from '../schema.ts'
-export type { AsyncValue } from '../async.ts'
-export type { Task } from '../app.ts'
+export type {
+  AsyncError,
+  AsyncQuery,
+  AsyncValue,
+  ProjectedQuery,
+  SourceInput,
+  SourceValues,
+} from '../async.ts'
+export type {
+  Command,
+  CommitSource,
+  Context as CommandContext,
+  Envelope,
+  Query,
+  QuerySelection,
+  Receipt,
+  RefetchCommands,
+  Snapshot,
+  SnapshotEntry,
+  StatePort,
+  Task,
+  TaskOptions,
+  TaskSelection,
+  TasksQuery,
+} from '../app.ts'
+export type { Control, Disposable, Identity, OpSpec, Transport } from '../registry.ts'
+export type { OpSchema, Output, StandardSchemaV1 } from '../schema.ts'
 /** Infer a factory's public app contract without exposing its private registry/state types. */
 export type AppOf<TFactory extends (...args: never[]) => unknown> = ReturnType<TFactory>
 

@@ -1,7 +1,36 @@
 import { Effect, Schema } from 'effect'
 
+import type * as Core from '../index.ts'
+import type * as Reducer from '../react/index.ts'
+import type {
+  Command,
+  Control,
+  Envelope,
+  Query,
+  QuerySelection,
+  Receipt,
+  Snapshot,
+  SnapshotEntry,
+  Task,
+  TasksQuery,
+} from './index.ts'
 import { AppTask, AtomApp } from './index.ts'
 
+/** Factory declarations must remain expressible through canonical public entrypoints. */
+export const makeTypedErrorApp = () =>
+  AtomApp.make('typed-errors', 0, () => ({
+    queries: { detail },
+    commands: {
+      save: AtomApp.command(Schema.String, {
+        apply: (input) => Effect.fail({ _tag: 'ApplyRejected', input }),
+        task: () => Effect.fail('TaskRejected'),
+        rollback: () => Effect.fail(42),
+      }),
+      child: AtomApp.command(Schema.Void, () =>
+        AppTask.start(Effect.fail(Symbol('ChildRejected'))),
+      ),
+    },
+  }))
 type Equal<TLeft, TRight> =
   (<T>() => T extends TLeft ? 1 : 2) extends <T>() => T extends TRight ? 1 : 2 ? true : false
 type Assert<TValue extends true> = TValue
@@ -11,19 +40,58 @@ type Assert<TValue extends true> = TValue
 const detail = AtomApp.asyncQuery(Schema.String, Schema.String, () => Effect.fail(42), {
   refetch: 'refetchDetail',
 })
-const app = AtomApp.make('typed-errors', 0, () => ({
-  queries: { detail },
-  commands: {
-    save: AtomApp.command(Schema.String, {
-      apply: (input) => Effect.fail({ _tag: 'ApplyRejected', input }),
-      task: () => Effect.fail('TaskRejected'),
-      rollback: () => Effect.fail(42),
-    }),
-    child: AtomApp.command(Schema.Void, () => AppTask.start(Effect.fail(Symbol('ChildRejected')))),
-  },
-}))
+const app = makeTypedErrorApp()
 
 /** Assert capturing heterogeneous errors preserves command input inference. */
 export type SaveInput = Assert<Equal<Parameters<typeof app.commands.save>[0], string>>
 /** Assert generic query errors preserve generated refetch command inference. */
 export type RefetchInput = Assert<Equal<Parameters<typeof app.commands.refetchDetail>[0], string>>
+
+type PublicContracts = [
+  Command<string>,
+  Control,
+  Envelope<number>,
+  Query<number>,
+  QuerySelection,
+  Receipt,
+  Snapshot,
+  SnapshotEntry,
+  Task,
+  TasksQuery,
+]
+/** Assert all inferred contracts are public from the core entrypoint. */
+export type CoreContracts = Assert<
+  Equal<
+    PublicContracts,
+    [
+      Core.Command<string>,
+      Core.Control,
+      Core.Envelope<number>,
+      Core.Query<number>,
+      Core.QuerySelection,
+      Core.Receipt,
+      Core.Snapshot,
+      Core.SnapshotEntry,
+      Core.Task,
+      Core.TasksQuery,
+    ]
+  >
+>
+/** Assert reducer factories share the same publicly nameable contracts. */
+export type ReducerContracts = Assert<
+  Equal<
+    PublicContracts,
+    [
+      Reducer.Command<string>,
+      Reducer.Control,
+      Reducer.Envelope<number>,
+      Reducer.Query<number>,
+      Reducer.QuerySelection,
+      Reducer.Receipt,
+      Reducer.Snapshot,
+      Reducer.SnapshotEntry,
+      Reducer.Task,
+      Reducer.TasksQuery,
+    ]
+  >
+>

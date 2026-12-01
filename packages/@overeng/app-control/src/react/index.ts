@@ -5,10 +5,8 @@ import {
   externalStore,
   type Command,
   type Context,
-  type Envelope,
   type Query,
   type QuerySelection,
-  type Receipt,
   type RefetchCommands,
   type Snapshot,
   type Task,
@@ -31,7 +29,38 @@ import { effectSchemas, type OpSchema, type TaskRef } from '../schema.ts'
 export { S }
 export { enable } from '../enable.ts'
 export { useQuery, useSnapshot, useTask } from '../effect-atom/index.ts'
-export type { AsyncError, AsyncValue, Envelope, QuerySelection, Receipt, Snapshot, Task, TaskRef }
+export type {
+  AsyncError,
+  AsyncQuery,
+  AsyncValue,
+  Command,
+  CommandContext,
+  CommitSource,
+  Control,
+  Disposable,
+  Envelope,
+  Identity,
+  OpSchema,
+  OpSpec,
+  Output,
+  ProjectedQuery,
+  Query,
+  QuerySelection,
+  Receipt,
+  RefetchCommands,
+  Snapshot,
+  SnapshotEntry,
+  SourceInput,
+  SourceValues,
+  StandardSchemaV1,
+  StatePort,
+  Task,
+  TaskOptions,
+  TaskRef,
+  TaskSelection,
+  TasksQuery,
+  Transport,
+} from '../effect-atom/index.ts'
 
 const schemas = effectSchemas(S)
 type Fields = { readonly [key: PropertyKey]: S.ConstraintDecoder<unknown> }

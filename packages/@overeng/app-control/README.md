@@ -77,6 +77,8 @@ Task commands reserve keyed single-flight before optimistic apply. Duplicate pen
 
 Source distributions include generated `native/` JavaScript for Node, including Vite configuration and the installed CLI: Node never needs to strip TypeScript inside `node_modules`. Browser bundlers retain TypeScript source entries. Regenerate the module-preserving mirrors with `devenv tasks run genie:run`; `genie:check` checks freshness. Effect and React remain external peers; `@types/react` is an optional peer for source-level type resolution in isolated package layouts.
 
+Both bindings re-export the public command, query, snapshot and control contract types, so exported app factories can keep inferred return types without references to private package source paths.
+
 ## Verification
 
 `CI=1 vitest run`, `tsc --noEmit`, and `node src/check-node.ts`. Tests include the reference Inbox, black-box protocol conformance and task/error/snapshot cases. The draft protocol contract lives at `context/app-control/spec.md` in effect-utils. J1 concept targets and J4 snapshot arrays remain provisional, pending review; command-with-task slots (J2) are selected.
