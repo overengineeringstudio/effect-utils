@@ -11,14 +11,41 @@ export type AsyncValue<TValue> =
   | { _tag: 'Failure'; stale: false; error: AsyncError }
   | { _tag: 'Failure'; stale: true; error: AsyncError; value: TValue }
 
-const field = ({ value, key }: { value: unknown; key: string }): unknown =>
-  value !== null && typeof value === 'object' ? Reflect.get(value, key) : undefined
+const field = ({ value, key }: { value: unknown; key: string }): unknown => {
+  try {
+    return value !== null && typeof value === 'object' ? Reflect.get(value, key) : undefined
+  } catch {
+    return undefined
+  }
+}
 const errorTag = (value: unknown): unknown =>
   field({ value, key: '_tag' }) ?? field({ value, key: 'tag' })
 
 /** A declared tagged error is preserved whole in data, not reduced to its message. */
 // eslint-disable-next-line overeng/named-args -- Preserve the shared positional error-normalization API.
 export const asyncError = (error: unknown, errors?: OpSchema): AsyncError => {
+  try {
+    return declaredAsyncError({ error, errors })
+  } catch {
+    return { tag: 'TaskFailed', message: errorMessage(error) }
+  }
+}
+const errorMessage = (error: unknown): string => {
+  const message = field({ value: error, key: 'message' })
+  if (typeof message === 'string') return message
+  try {
+    return String(error)
+  } catch {
+    return 'Unknown task failure'
+  }
+}
+const declaredAsyncError = ({
+  error,
+  errors,
+}: {
+  error: unknown
+  errors: OpSchema | undefined
+}): AsyncError => {
   const rawData =
     typeof field({ value: error, key: '_tag' }) === 'string'
       ? undefined
@@ -64,7 +91,7 @@ const nested = ({
 
 /** Wire and application validation for structured, optionally declared errors. */
 export const asyncErrorSchema = (errors?: OpSchema): OpSchema<AsyncError> => {
-  const schema = documentSchema<AsyncError>({
+  const declared = {
     type: 'object',
     additionalProperties: false,
     properties: {
@@ -72,11 +99,26 @@ export const asyncErrorSchema = (errors?: OpSchema): OpSchema<AsyncError> => {
       message: { type: 'string' },
       data:
         errors !== undefined
-          ? nested({ document: errors.jsonSchema(), pointer: '/properties/data' })
+          ? nested({ document: errors.jsonSchema(), pointer: '/anyOf/0/properties/data' })
           : {},
     },
     required: errors !== undefined ? ['tag', 'message', 'data'] : ['tag', 'message'],
-  })
+  }
+  const schema = documentSchema<AsyncError>(
+    errors === undefined
+      ? declared
+      : {
+          anyOf: [
+            declared,
+            {
+              type: 'object',
+              additionalProperties: false,
+              properties: { tag: { const: 'TaskFailed' }, message: { type: 'string' } },
+              required: ['tag', 'message'],
+            },
+          ],
+        },
+  )
   return standard<AsyncError>(
     {
       '~standard': {
@@ -85,7 +127,8 @@ export const asyncErrorSchema = (errors?: OpSchema): OpSchema<AsyncError> => {
         validate(value) {
           try {
             const parsed = parseSync(schema, value)
-            asyncError(parsed, errors)
+            if (parsed.tag !== 'TaskFailed' || parsed.data !== undefined)
+              declaredAsyncError({ error: parsed, errors })
             return { value: parsed }
           } catch (error) {
             return { issues: [{ message: String(error) }] }

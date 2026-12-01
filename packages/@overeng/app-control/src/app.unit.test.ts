@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { defineApp, type Snapshot, type Task } from './app.ts'
 import { asyncQuery, projectedQuery } from './async.ts'
-import { documentSchema, Empty } from './schema.ts'
+import { documentSchema, Empty, parseSync } from './schema.ts'
 
 const number = documentSchema<number>({ type: 'number' })
 const input = documentSchema<{ id: string }>({
@@ -299,4 +299,114 @@ it('retains the validated fetch error during a stale retry', async () => {
     retry.resolve(9)
     app.dispose()
   }
+})
+
+describe('unexpected errors with a declared error schema', () => {
+  it('fails apply once and releases the keyed flight so another command can run', async () => {
+    const state = store()
+    let attempts = 0
+    const app = defineApp({
+      identity: { app: 'unexpected-apply' },
+      state,
+      warn: () => {},
+      queries: { count: { schema: number, select: (value: number) => value } },
+      commands: {
+        save: {
+          input,
+          errors: errorSchema,
+          key: ({ id }) => id,
+          apply: () => {
+            if (++attempts === 1) throw new TypeError('apply broke')
+            state.set(1)
+          },
+          task: () => 'saved',
+        },
+      },
+    })
+    await expect(app.commands.save({ id: 'one' })).rejects.toThrow('apply broke')
+    expect(app.commands.save.task('one').value).toMatchObject({
+      status: 'failed',
+      error: { tag: 'TaskFailed', message: 'apply broke' },
+    })
+    const receipt = await app.commands.save({ id: 'one' })
+    await app.idle()
+    expect(receipt.result).toMatchObject({ id: 2 })
+    expect(app.commands.save.task('one').value).toMatchObject({ status: 'done', result: 'saved' })
+    expect(app.queries.count.get().value).toBe(1)
+    app.dispose()
+  })
+
+  it('commits rollback before publishing one failure with the original unexpected error', async () => {
+    const state = store()
+    let rollbacks = 0
+    const failedStates: number[] = []
+    const app = defineApp({
+      identity: { app: 'unexpected-task' },
+      state,
+      warn: () => {},
+      queries: { count: { schema: number, select: (value: number) => value } },
+      commands: {
+        save: {
+          input,
+          errors: errorSchema,
+          key: ({ id }) => id,
+          apply: () => state.set(1),
+          task: () => {
+            throw new TypeError('task broke')
+          },
+          rollback: () => {
+            rollbacks++
+            state.set(0)
+          },
+        },
+      },
+    })
+    const unsubscribe = app.subscribe(() => {
+      if (app.commands.save.task('one').value?.status === 'failed') failedStates.push(state.get())
+    })
+    await app.commands.save({ id: 'one' })
+    await app.idle()
+    expect(rollbacks).toBe(1)
+    expect(failedStates).toEqual([0])
+    expect(app.commands.save.task('one').value?.error).toEqual({
+      tag: 'TaskFailed',
+      message: 'task broke',
+    })
+    unsubscribe()
+    app.dispose()
+  })
+
+  it('settles an unexpected loader error as a valid Failure instead of leaving Loading', async () => {
+    const state = store()
+    const detail = asyncQuery(
+      input,
+      number,
+      async () => {
+        throw new TypeError('loader broke')
+      },
+      { error: errorSchema },
+    )
+    const app = defineApp({
+      identity: { app: 'unexpected-loader' },
+      state,
+      warn: () => {},
+      queries: { detail },
+      commands: {},
+    })
+    expect(app.queries.detail.get({ id: 'one' }).value._tag).toBe('Loading')
+    await app.idle()
+    const value = app.queries.detail.get({ id: 'one' }).value
+    expect(value).toEqual({
+      _tag: 'Failure',
+      stale: false,
+      error: { tag: 'TaskFailed', message: 'loader broke' },
+    })
+    expect(parseSync(detail.schema, value)).toEqual(value)
+    expect(app.queries.tasks.get().value).toHaveLength(1)
+    expect(app.queries.tasks.get().value[0]).toMatchObject({
+      status: 'failed',
+      error: { tag: 'TaskFailed', message: 'loader broke' },
+    })
+    app.dispose()
+  })
 })

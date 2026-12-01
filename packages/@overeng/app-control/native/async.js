@@ -2,13 +2,39 @@
 // Source: async.js.genie.ts
 // Generated from packages/@overeng/app-control/src/async.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:ca77a42208170254c9698f351550115948c42211d206f195d0663f023481bc44
+// Bun 1.4.4; input sha256:36eef110ecba8ff1fa90a4f813d72b283fbd9ad0349d1b1d87fbce3d1575be1b
 // packages/@overeng/app-control/src/async.ts
 import { ControlError, jsonEquals } from "./protocol.js";
 import { documentSchema, parseSync, standard } from "./schema.js";
-var field = ({ value, key }) => value !== null && typeof value === "object" ? Reflect.get(value, key) : undefined;
+var field = ({ value, key }) => {
+  try {
+    return value !== null && typeof value === "object" ? Reflect.get(value, key) : undefined;
+  } catch {
+    return;
+  }
+};
 var errorTag = (value) => field({ value, key: "_tag" }) ?? field({ value, key: "tag" });
 var asyncError = (error, errors) => {
+  try {
+    return declaredAsyncError({ error, errors });
+  } catch {
+    return { tag: "TaskFailed", message: errorMessage(error) };
+  }
+};
+var errorMessage = (error) => {
+  const message = field({ value: error, key: "message" });
+  if (typeof message === "string")
+    return message;
+  try {
+    return String(error);
+  } catch {
+    return "Unknown task failure";
+  }
+};
+var declaredAsyncError = ({
+  error,
+  errors
+}) => {
   const rawData = typeof field({ value: error, key: "_tag" }) === "string" ? undefined : field({ value: error, key: "data" });
   const data = errors !== undefined ? parseSync(errors, rawData === undefined ? error : rawData) : rawData;
   const tag = errors !== undefined ? errorTag(data) : errorTag(error);
@@ -40,15 +66,26 @@ var nested = ({
   return visit(document);
 };
 var asyncErrorSchema = (errors) => {
-  const schema = documentSchema({
+  const declared = {
     type: "object",
     additionalProperties: false,
     properties: {
       tag: { type: "string" },
       message: { type: "string" },
-      data: errors !== undefined ? nested({ document: errors.jsonSchema(), pointer: "/properties/data" }) : {}
+      data: errors !== undefined ? nested({ document: errors.jsonSchema(), pointer: "/anyOf/0/properties/data" }) : {}
     },
     required: errors !== undefined ? ["tag", "message", "data"] : ["tag", "message"]
+  };
+  const schema = documentSchema(errors === undefined ? declared : {
+    anyOf: [
+      declared,
+      {
+        type: "object",
+        additionalProperties: false,
+        properties: { tag: { const: "TaskFailed" }, message: { type: "string" } },
+        required: ["tag", "message"]
+      }
+    ]
   });
   return standard({
     "~standard": {
@@ -57,7 +94,8 @@ var asyncErrorSchema = (errors) => {
       validate(value) {
         try {
           const parsed = parseSync(schema, value);
-          asyncError(parsed, errors);
+          if (parsed.tag !== "TaskFailed" || parsed.data !== undefined)
+            declaredAsyncError({ error: parsed, errors });
           return { value: parsed };
         } catch (error) {
           return { issues: [{ message: String(error) }] };

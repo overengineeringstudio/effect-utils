@@ -404,11 +404,7 @@ export const defineApp = <
           task.status = 'done'
         },
         (error) => {
-          try {
-            if (task.error !== error) task.error = asyncError(error, errors)
-          } catch (invalid) {
-            task.error = asyncError(invalid)
-          }
+          if (task.error !== error) task.error = asyncError(error, errors)
           task.status = 'failed'
         },
       )
@@ -552,18 +548,22 @@ export const defineApp = <
             ? { id: task.id, name: task.name }
             : await parse(command.output ?? Null, value === undefined ? null : value)
       } catch (error) {
-        if (task !== undefined && existing === undefined) {
-          task.error = asyncError(error, command.errors)
-          task.status = 'failed'
-          if (flights.get(flightKey) === task) flights.delete(flightKey)
-        }
-        commandActive = false
-        executingCommand = undefined
-        if (dirty !== false || task !== undefined) refresh(true)
         const structured = asyncError(error, command.errors)
-        throw error instanceof ControlError
-          ? error
-          : new ControlError('CommandFailed', structured.message, -32000, structured)
+        try {
+          if (task !== undefined && existing === undefined) {
+            task.error = structured
+            task.status = 'failed'
+          }
+          throw error instanceof ControlError
+            ? error
+            : new ControlError('CommandFailed', structured.message, -32000, structured)
+        } finally {
+          if (task !== undefined && existing === undefined && flights.get(flightKey) === task)
+            flights.delete(flightKey)
+          commandActive = false
+          executingCommand = undefined
+          if (dirty !== false || task !== undefined) refresh(true)
+        }
       }
       if (task !== undefined && existing === undefined && slots !== undefined) {
         runTask({

@@ -2,7 +2,7 @@
 // Source: app.js.genie.ts
 // Generated from packages/@overeng/app-control/src/app.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:84a1335c1e0b424b56c9942aa4e642fd6c080a5b1e8902cfaf52d161b71f2c25
+// Bun 1.4.4; input sha256:8530473f4b8e505535676b913390047dc2156cac5c12efde76e773116a35d1db
 // packages/@overeng/app-control/src/app.ts
 import { Schema } from "effect";
 import {
@@ -232,12 +232,8 @@ var defineApp = (definition) => {
       task.result = result;
       task.status = "done";
     }, (error) => {
-      try {
-        if (task.error !== error)
-          task.error = asyncError(error, errors);
-      } catch (invalid) {
-        task.error = asyncError(invalid);
-      }
+      if (task.error !== error)
+        task.error = asyncError(error, errors);
       task.status = "failed";
     }).finally(() => {
       pending.delete(completion);
@@ -360,18 +356,21 @@ var defineApp = (definition) => {
         value = slots !== undefined ? existing !== undefined ? undefined : await slots.apply?.(context, decoded) : await ("run" in command ? command.run(context, decoded) : undefined);
         value = task !== undefined ? { id: task.id, name: task.name } : await parse(command.output ?? Null, value === undefined ? null : value);
       } catch (error) {
-        if (task !== undefined && existing === undefined) {
-          task.error = asyncError(error, command.errors);
-          task.status = "failed";
-          if (flights.get(flightKey) === task)
-            flights.delete(flightKey);
-        }
-        commandActive = false;
-        executingCommand = undefined;
-        if (dirty !== false || task !== undefined)
-          refresh(true);
         const structured = asyncError(error, command.errors);
-        throw error instanceof ControlError ? error : new ControlError("CommandFailed", structured.message, -32000, structured);
+        try {
+          if (task !== undefined && existing === undefined) {
+            task.error = structured;
+            task.status = "failed";
+          }
+          throw error instanceof ControlError ? error : new ControlError("CommandFailed", structured.message, -32000, structured);
+        } finally {
+          if (task !== undefined && existing === undefined && flights.get(flightKey) === task)
+            flights.delete(flightKey);
+          commandActive = false;
+          executingCommand = undefined;
+          if (dirty !== false || task !== undefined)
+            refresh(true);
+        }
       }
       if (task !== undefined && existing === undefined && slots !== undefined) {
         runTask({

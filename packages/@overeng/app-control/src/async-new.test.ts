@@ -24,7 +24,10 @@ const error = { tag: 'Rejected', message: 'Not allowed', data: payload }
 test('tagged errors preserve their validated data and reject mismatched payloads', () => {
   expect(asyncError(payload, rejected)).toEqual(error)
   expect(parseSync(asyncErrorSchema(rejected), error)).toEqual(error)
-  expect(() => asyncError({ ...payload, id: 1 }, rejected)).toThrow()
+  expect(asyncError({ ...payload, id: 1 }, rejected)).toEqual({
+    tag: 'TaskFailed',
+    message: 'Not allowed',
+  })
   expect(() => parseSync(asyncErrorSchema(rejected), { ...error, tag: 'Offline' })).toThrow()
   expect(() =>
     validateDocument(asyncErrorSchema(rejected).jsonSchema(), {

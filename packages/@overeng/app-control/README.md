@@ -66,6 +66,7 @@ Configure Vite with `plugins: [appctl()]` from `@overeng/app-control/vite`. Remo
 `useQuery` returns `{value,revision}`. `useSnapshot(app,selections?)` reads a coherent frame. Selections may be query names or `{name,input}`; snapshot, invoke `returnQueries` and idle return `queries: [{name,input,value}]` under one revision. `AsyncValue` keeps stale values and structured errors through retries. A generated refetch command returns a TaskRef; `refetchActive()` refreshes subscribed keys.
 
 Task commands reserve keyed single-flight before optimistic apply. Duplicate pending keys return the same TaskRef. On failure, rollback commits before the task fails once. Errors are `{tag,message,data?}` and declared tagged payloads are validated and discoverable. `commit` in the builder is the task-write spelling of `update`.
+Unexpected errors outside a declared error schema settle as `{tag:'TaskFailed',message}` using the original error message. They release keyed flights, run rollback and publish query Failure states just like declared errors; error normalization never leaves pending work stranded.
 
 ## Reducer-backed React
 
