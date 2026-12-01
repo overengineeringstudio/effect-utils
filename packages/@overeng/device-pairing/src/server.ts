@@ -66,7 +66,7 @@ export class PairingService {
     })
   }
   redeem(input: unknown) {
-    return Effect.gen(this, function* () {
+    return Effect.gen({ self: this }, function* () {
       const request = yield* Schema.decodeUnknownEffect(Redeem, strict)(input).pipe(Effect.mapError(() => new PairingError({ code: 'invalid_invite' })))
       return yield* this.operation((db, now) => {
         const fail = (): never => { throw new PairingError({ code: 'invalid_invite' }) }
