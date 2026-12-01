@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"kind":{"type":"string","enum":["fabric"]},"node":{"type":"string","minLength":1,"maxLength":200},"fingerprint":{"type":"string","pattern":"^sha256:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$(?![\\s\\S])"}},"required":["kind","node","fingerprint"],"additionalProperties":false}
