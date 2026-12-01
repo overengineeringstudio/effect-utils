@@ -1,21 +1,56 @@
 {
-  "$genie": { "source": "package.json.genie.ts", "warning": "DO NOT EDIT - changes will be overwritten", "workspaceClosureDirs": ["packages/@overeng/device-pairing"] },
+  "$genie": {
+    "source": "package.json.genie.ts",
+    "warning": "DO NOT EDIT - changes will be overwritten",
+    "workspaceClosureDirs": [
+      "packages/@overeng/device-pairing"
+    ]
+  },
   "name": "@overeng/device-pairing",
   "version": "0.1.0",
   "type": "module",
   "private": true,
-  "license": "Apache-2.0",
   "exports": {
-    ".": { "types": "./dist/src/wire.d.ts", "default": "./src/wire.ts" },
-    "./wire": { "types": "./dist/src/wire.d.ts", "default": "./src/wire.ts" },
-    "./client": { "types": "./dist/src/client.d.ts", "default": "./src/client.ts" },
-    "./cli": { "types": "./dist/src/cli.d.ts", "default": "./src/cli.ts" },
-    "./server": { "types": "./dist/src/server.d.ts", "default": "./src/server.ts" },
-    "./sqlite": { "types": "./dist/src/sqlite.d.ts", "default": "./src/sqlite.ts" },
+    ".": {
+      "types": "./dist/src/wire.d.ts",
+      "default": "./src/wire.ts"
+    },
+    "./cli": {
+      "types": "./dist/src/cli.d.ts",
+      "default": "./src/cli.ts"
+    },
+    "./client": {
+      "types": "./dist/src/client.d.ts",
+      "default": "./src/client.ts"
+    },
+    "./conformance/generate": "./conformance/generate.mjs",
     "./conformance/vectors": "./conformance/vectors.json",
-    "./conformance/generate": "./conformance/generate.mjs"
+    "./server": {
+      "types": "./dist/src/server.d.ts",
+      "default": "./src/server.ts"
+    },
+    "./sqlite": {
+      "types": "./dist/src/sqlite.d.ts",
+      "default": "./src/sqlite.ts"
+    },
+    "./wire": {
+      "types": "./dist/src/wire.d.ts",
+      "default": "./src/wire.ts"
+    }
   },
-  "scripts": { "generate:pairing": "node conformance/generate.mjs" },
-  "dependencies": { "effect": "4.1.0", "qrcode-terminal": "0.12.0" },
-  "devDependencies": { "@effect/vitest": "4.1.0", "@types/bun": "1.4.2", "@types/node": "26.5.0", "@types/qrcode-terminal": "0.12.2", "typescript": "7.0.2", "vitest": "5.0.3" }
+  "scripts": {
+    "generate:pairing": "node conformance/generate.mjs"
+  },
+  "dependencies": {
+    "@types/qrcode-terminal": "0.12.2",
+    "effect": "4.1.0",
+    "qrcode-terminal": "0.12.0"
+  },
+  "devDependencies": {
+    "@effect/vitest": "4.1.0",
+    "@types/bun": "1.4.2",
+    "@types/node": "26.5.0",
+    "typescript": "7.0.2",
+    "vitest": "5.0.3"
+  }
 }

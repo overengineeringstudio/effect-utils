@@ -1,6 +1,6 @@
 {
   "schema": "effect-utils/buck2-pnpm-sha256/v2",
-  "lockfileFingerprint": "sha256:93a87d02e92cddf1671ea038d1c046d8faa1127300b652388d6c7f537973189d",
+  "lockfileFingerprint": "sha256:07f20cbf2434b0e26ea371a3087e77046b068ab2954390a90835b06bd8a2ec63",
   "packages": {
     "@adobe/css-tools@4.5.0": {
       "bins": {},
@@ -3356,6 +3356,15 @@
       "sha256": "db919544cdd5c9bd50928619fee0498341e4c0845b03d38752b510cff3994e07",
       "sizeBytes": 2390
     },
+    "@types/qrcode-terminal@0.12.2": {
+      "bins": {},
+      "classification": "public",
+      "integrity": "sha512-v+RcIEJ+Uhd6ygSQ0u5YYY7ZM+la7GgPbs0V/7l/kFs2uO4S8BcIUEMoP7za4DNIqNnUD5npf0A/7kBhrCKG5Q==",
+      "packageIdentity": "@types/qrcode-terminal@0.12.2",
+      "registryUrl": "https://registry.npmjs.org/@types/qrcode-terminal/-/qrcode-terminal-0.12.2.tgz",
+      "sha256": "eff2de39841710e35f2624ac5ccf408382e7a569b042fad63e47ece58b69b849",
+      "sizeBytes": 1623
+    },
     "@types/react-dom@19.2.7": {
       "bins": {},
       "classification": "public",
@@ -6257,6 +6266,17 @@
       "sha256": "5acca41a42576ff888cf16cbcf505efbe3b0d4f55232edf3a931298a4b5ca662",
       "sizeBytes": 21247
     },
+    "qrcode-terminal@0.12.0": {
+      "bins": {
+        "qrcode-terminal": "bin/qrcode-terminal.js"
+      },
+      "classification": "public",
+      "integrity": "sha512-EXtzRZmC+YGmGlDFbXKxQiMZNwCLEO6BANKXG4iCtSIM0yqc/pappSx3RIKr4r0uh5JsBckOXeKrB3Iz7mdQpQ==",
+      "packageIdentity": "qrcode-terminal@0.12.0",
+      "registryUrl": "https://registry.npmjs.org/qrcode-terminal/-/qrcode-terminal-0.12.0.tgz",
+      "sha256": "3a6260c4e0d80bd527a3f930e90ea2348c03646621f25aa0bd960ee205a0a706",
+      "sizeBytes": 52699
+    },
     "queue-microtask@1.2.3": {
       "bins": {},
       "classification": "public",
@@ -7257,5 +7277,5 @@
   "source": "pnpm-lock.yaml",
   "generator": "buck2/dependencies/pnpm-lock.sha256.json.genie.ts",
   "regenerate": "devenv tasks run genie:run",
-  "fingerprint": "sha256:bb05a02d5d0ff1c1d04181e7dc4015d662fb0cc921ed531df5cc5af215d0e4ae"
+  "fingerprint": "sha256:3dfd702cca99e86478b96ab18e05801e39a55500831dba485f4cff5bf3422066"
 }

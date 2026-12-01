@@ -16,7 +16,11 @@ export interface PairingOptions {
 }
 export class PairingService {
   private readonly now: () => number
-  constructor(readonly store: PairingStore, readonly options: PairingOptions) {
+  readonly store: PairingStore
+  readonly options: PairingOptions
+  constructor(store: PairingStore, options: PairingOptions) {
+    this.store = store
+    this.options = options
     if (options.receiptKey.byteLength !== 32) throw new PairingError({ code: 'invalid_request' })
     this.now = options.now ?? Date.now
   }

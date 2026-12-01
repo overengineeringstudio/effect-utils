@@ -18,6 +18,6 @@ export default packageJson({
   scripts: { 'generate:pairing': 'node conformance/generate.mjs' },
 }, catalog.compose({
   workspace: workspaceMember({ memberPath: 'packages/@overeng/device-pairing' }),
-  dependencies: { external: { ...catalog.pick('effect'), 'qrcode-terminal': '0.12.0' } },
-  devDependencies: { external: { ...catalog.pick('@types/node', '@types/bun', 'typescript', 'vitest', '@effect/vitest'), '@types/qrcode-terminal': '0.12.2' } },
+  dependencies: { external: { ...catalog.pick('effect'), 'qrcode-terminal': '0.12.0', '@types/qrcode-terminal': '0.12.2' } },
+  devDependencies: { external: { ...catalog.pick('@types/node', '@types/bun', 'typescript', 'vitest', '@effect/vitest') } },
 }))
