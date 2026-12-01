@@ -181,3 +181,69 @@ test('P9 refetch retains stale values and validated error.data in Loading and pr
     await app.close()
   }
 })
+
+test('passive render snapshots never start loaders or publish to existing subscribers', async () => {
+  const loads: string[] = []
+  const detail = AtomApp.asyncQuery(Schema.Struct({ id: Schema.String }), Schema.String, ({ id }) =>
+    Effect.sync(() => {
+      loads.push(id)
+      return id
+    }),
+  )
+  const preview = AtomApp.projectedQuery({ detail }, (_state: number, values) => values.detail, {
+    value: Schema.String,
+  })
+  const app = AtomApp.make('render-lifecycle', 0, ({ state }) => ({
+    queries: {
+      value: Atom.make((get) => get(state)).pipe(AtomApp.query(Schema.Finite)),
+      detail,
+      preview,
+    },
+    commands: {},
+  }))
+  let rendering = false
+  const publications: boolean[] = []
+  const stopList = app.queries.value.subscribe(() => publications.push(rendering))
+  const stops: (() => void)[] = [stopList]
+  try {
+    const revision = app.queries.value.peek().revision
+    rendering = true
+    expect(app.queries.detail.peek({ id: 'one' }).value).toEqual({
+      _tag: 'Loading',
+      stale: false,
+    })
+    expect(app.queries.preview.peek({ id: 'one' }).value).toEqual({
+      _tag: 'Loading',
+      stale: false,
+    })
+    const frame = app.peekSnapshot([
+      { name: 'detail', input: { id: 'one' } },
+      { name: 'preview', input: { id: 'two' } },
+    ])
+    rendering = false
+    expect(frame.revision).toBe(revision)
+    expect(frame.queries.map((entry) => entry.value)).toEqual([
+      { _tag: 'Loading', stale: false },
+      { _tag: 'Loading', stale: false },
+    ])
+    expect(loads).toEqual([])
+    expect(publications).toEqual([])
+    expect(app.queries.tasks.peek().value).toEqual([])
+    // Both hook subscription paths activate only after rendering has finished.
+    stops.push(app.queries.preview.subscribe(() => {}, { id: 'one' }))
+    stops.push(app.watch(() => {}, [{ name: 'preview', input: { id: 'two' } }]))
+    await app.idle()
+    expect(loads).toEqual(['one', 'two'])
+    expect(publications.length).toBeGreaterThan(0)
+    expect(publications.every((duringRender) => duringRender === false)).toBe(true)
+    expect(app.queries.preview.peek({ id: 'two' }).value).toEqual({
+      _tag: 'Success',
+      stale: false,
+      value: 'two',
+    })
+  } finally {
+    rendering = false
+    for (const stop of stops) stop()
+    await app.close()
+  }
+})

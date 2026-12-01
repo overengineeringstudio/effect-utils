@@ -98,6 +98,7 @@ export interface ReducerApp<TQueries, TCommands extends Record<string, Fields>> 
   } & RefetchCommands<TQueries>
   control: Control
   snapshot(selections?: readonly QuerySelection[]): Snapshot
+  peekSnapshot(selections?: readonly QuerySelection[]): Snapshot
   subscribe(listener: () => void): () => void
   watch(listener: (frame: Snapshot) => void, selections?: readonly QuerySelection[]): () => void
   idle(returnQueries?: readonly QuerySelection[]): Promise<Snapshot & { tasks: Task[] }>
@@ -243,6 +244,7 @@ export const reducerApp = <
     commands: core.commands as unknown as ReducerApp<TQueries, TCommands>['commands'],
     control: core.control,
     snapshot: core.snapshot,
+    peekSnapshot: core.peekSnapshot,
     subscribe: core.subscribe,
     watch: core.watch,
     idle: core.idle,

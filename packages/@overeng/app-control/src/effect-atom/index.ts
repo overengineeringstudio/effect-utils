@@ -465,7 +465,7 @@ export function useQuery<TValue, TInput = void>(
   >(undefined)
   const key = canonical(args)
   const snapshot = () => {
-    const next = query.get(...args)
+    const next = query.peek(...args)
     if (
       cached.current === undefined ||
       cached.current.key !== key ||
@@ -487,7 +487,7 @@ export function useQuery<TValue, TInput = void>(
 }
 
 interface SnapshotSource {
-  snapshot(selections?: readonly QuerySelection[]): Snapshot
+  peekSnapshot(selections?: readonly QuerySelection[]): Snapshot
   watch(listener: (frame: Snapshot) => void, selections?: readonly QuerySelection[]): () => void
 }
 
@@ -502,7 +502,7 @@ export const useSnapshot = (
     undefined,
   )
   const snapshot = () => {
-    const next = app.snapshot(selections)
+    const next = app.peekSnapshot(selections)
     if (
       cached.current === undefined ||
       cached.current.app !== app ||

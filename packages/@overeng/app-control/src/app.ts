@@ -58,6 +58,8 @@ export interface Snapshot {
 /** Typed local query handle with commit notifications. */
 export interface Query<TValue, TInput = void> {
   get(...args: [TInput] extends [void] ? [] : [input: TInput]): Envelope<TValue>
+  /** Read without starting loaders or publishing commits; subscriptions activate sources. */
+  peek(...args: [TInput] extends [void] ? [] : [input: TInput]): Envelope<TValue>
   subscribe(listener: () => void, input?: TInput): () => void
 }
 /** Command result together with requested post-command query values. */
@@ -83,6 +85,8 @@ export interface TaskSelection {
 export interface TasksQuery {
   get(): Envelope<readonly Task[]>
   get(selection: TaskSelection): Envelope<Task | undefined>
+  peek(): Envelope<readonly Task[]>
+  peek(selection: TaskSelection): Envelope<Task | undefined>
   subscribe(listener: () => void): () => void
 }
 /** Typed command handle sharing invocation and task state with the wire surface. */
@@ -274,10 +278,24 @@ export const defineApp = <
       throw new ControlError('UnknownOp', 'Async source does not belong to this app', -32601)
     return canonical([source.id, input])
   }
-  const sourceEntry = ({ query, input }: { query: AsyncQuery; input: unknown }) => {
+  const sourceEntry = ({
+    query,
+    input,
+    activate = true,
+  }: {
+    query: AsyncQuery
+    input: unknown
+    activate?: boolean
+  }) => {
     const decoded = parseSync(query.input, input)
     const key = sourceKey({ query, input: decoded })
-    if (asyncCache.has(key) === false) startFetch({ query, input: decoded })
+    if (asyncCache.has(key) === false) {
+      if (activate === false) {
+        const loading = { _tag: 'Loading', stale: false } as const
+        return { value: loading, published: loading, pending: false }
+      }
+      startFetch({ query, input: decoded })
+    }
     return asyncCache.get(key)!
   }
   const normalizeSelection = (selection: QuerySelection) => {
@@ -297,16 +315,25 @@ export const defineApp = <
       ),
     }
   }
-  const read = ({ name, input = {} }: { name: string; input?: unknown }): Envelope => {
+  const read = ({
+    name,
+    input = {},
+    activate = true,
+  }: {
+    name: string
+    input?: unknown
+    activate?: boolean
+  }): Envelope => {
     if (name === 'tasks') return { value: taskValues(), revision }
     const query = definition.queries[name]
     if (query === undefined) throw new ControlError('UnknownOp', name, -32601)
-    if (query.kind === 'async') return { value: sourceEntry({ query, input }).published, revision }
+    if (query.kind === 'async')
+      return { value: sourceEntry({ query, input, activate }).published, revision }
     if (query.kind === 'projected') {
       const decoded = parseSync(query.input, input)
       const entries = Object.entries(query.sources).map(
         ([sourceName, source]) =>
-          [sourceName, sourceEntry({ query: source, input: decoded })] as const,
+          [sourceName, sourceEntry({ query: source, input: decoded, activate })] as const,
       )
       const states = Object.fromEntries(
         entries.map(([sourceName, entry]) => [sourceName, entry.published]),
@@ -319,19 +346,29 @@ export const defineApp = <
     parseSync(Empty, input)
     return projections.get(name)!
   }
-  const snapshot = (selections: readonly QuerySelection[] = [...projections.keys()]): Snapshot => {
+  const captureSnapshot = ({
+    selections = [...projections.keys()],
+    activate,
+  }: {
+    selections: readonly QuerySelection[] | undefined
+    activate: boolean
+  }): Snapshot => {
     const selected = selections.map(normalizeSelection)
-    // Prime every source before reading the frame: starting a fetch can publish Loading.
-    for (const { name, input } of selected) read({ name, input })
+    // Imperative reads prime every source before capturing one committed frame.
+    for (const { name, input } of selected) read({ name, input, activate })
     return {
       revision,
       queries: selected.map(({ name, input }) => ({
         name,
         input,
-        value: read({ name, input }).value,
+        value: read({ name, input, activate }).value,
       })),
     }
   }
+  const snapshot = (selections?: readonly QuerySelection[]) =>
+    captureSnapshot({ selections, activate: true })
+  const peekSnapshot = (selections?: readonly QuerySelection[]) =>
+    captureSnapshot({ selections, activate: false })
   const reserveTask = ({
     name,
     details = {},
@@ -712,18 +749,20 @@ export const defineApp = <
       }
     }
   }
+  const readTasks = ((selection?: TaskSelection) => {
+    const task =
+      selection !== undefined
+        ? latest.get(taskKey({ name: selection.command, key: selection.key }))
+        : undefined
+    return {
+      value:
+        selection !== undefined ? (task !== undefined ? { ...task } : undefined) : taskValues(),
+      revision,
+    }
+  }) as TasksQuery['get']
   const tasksQuery: TasksQuery = {
-    get: ((selection?: TaskSelection) => {
-      const task =
-        selection !== undefined
-          ? latest.get(taskKey({ name: selection.command, key: selection.key }))
-          : undefined
-      return {
-        value:
-          selection !== undefined ? (task !== undefined ? { ...task } : undefined) : taskValues(),
-        revision,
-      }
-    }) as TasksQuery['get'],
+    get: readTasks,
+    peek: readTasks,
     subscribe,
   }
   // These mapped types live once in the core; stack libraries do not re-cast handles.
@@ -733,6 +772,7 @@ export const defineApp = <
         name,
         {
           get: (input?: unknown) => read({ name, input }),
+          peek: (input?: unknown) => read({ name, input, activate: false }),
           // eslint-disable-next-line overeng/named-args -- Implements the public positional Query.subscribe contract.
           subscribe: (listener: () => void, input?: unknown) =>
             subscribeQuery({ name, listener, input }),
@@ -768,6 +808,7 @@ export const defineApp = <
     control,
     idle,
     snapshot,
+    peekSnapshot,
     subscribe,
     refetchActive: context.refetchActive,
     // eslint-disable-next-line overeng/named-args -- Preserve the public positional watch subscription API.

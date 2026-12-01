@@ -8,7 +8,7 @@ Status: draft protocol v3.1 / TypeScript library contract. Vision and requiremen
 
 Queries return `{value,revision}`. `asyncQuery(input,value,load,options)` caches by validated input. Its `AsyncValue` is Loading, Success or Failure; stale values survive refetch and failures, including the previous structured error while retrying. `projectedQuery({sources},select,options)` combines committed local state and source values, with input/value inferred from the source unless overridden. Descriptions use options or schema annotations, never positional strings.
 
-Snapshot selections are names or `{name,input}`. `snapshot`, command `returnQueries` and idle `returnQueries` produce one top-level `revision` and an array `queries: [{name,input,value}]`, preserving multiple inputs of the same query. The entire frame observes one committed state. Subscriptions drive `useQuery`, `useSnapshot` and active-key tracking.
+Snapshot selections are names or `{name,input}`. `snapshot`, command `returnQueries` and idle `returnQueries` produce one top-level `revision` and an array `queries: [{name,input,value}]`, preserving multiple inputs of the same query. The entire frame observes one committed state. Query `peek` and application `peekSnapshot` are passive: uncached sources appear Loading without starting work, allocating tasks or publishing. React hooks use these passive reads during render; commit-phase subscriptions activate loaders and track active keys. Imperative `get` and `snapshot` retain eager loading.
 
 ## Commands and tasks
 
