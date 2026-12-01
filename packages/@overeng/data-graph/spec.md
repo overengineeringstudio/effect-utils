@@ -12,7 +12,7 @@ A `NodeDef` is a `Derive` or `Observe` template with a non-empty branded `kind`,
 
 An action manifest binds the canonical recipe descriptor and sorted named input descriptors. `actionKey({ recipe, inputs })` exposes this identity without storage access. Recipes include version and configuration; all acceptance-policy and model/configuration changes that affect behavior must change the recipe. Input descriptor identity includes metadata, not just bytes. Consumers are responsible for complete recipe identity and determinism.
 
-`materialize(ref, { refresh? })` resolves each instance once per pull, selects every upstream before consulting deterministic cache, and returns selected output descriptors and a postorder trace (`Executed`, `Reused`, `Rejected`). `Derive` reuses only previously accepted actions. Named output digest equality cuts off downstream work even when an upstream recipe changes. Arbitrary valid names including `__proto__` and `constructor` are data, not object-prototype operations.
+`materialize(ref, { refresh?, concurrency? })` resolves each instance once per pull, selects every upstream before consulting deterministic cache, and returns selected output descriptors and a deterministic postorder trace (`Executed`, `Reused`, `Rejected`). Independent dependency branches execute concurrently; `concurrency` is a positive safe integer bounding active node work per pull (default 8, use 1 for serial execution). Dependency traversal does not occupy execution slots. `Derive` reuses only previously accepted actions. Named output digest equality cuts off downstream work even when an upstream recipe changes. Arbitrary valid names including `__proto__` and `constructor` are data, not object-prototype operations.
 
 `Observe` requires explicit refresh for its initial selection and whenever recipe or selected-input action changes. Otherwise it reuses its current selected head. Nondeterministic model results are `Observe` nodes with explicit refresh, not cached deterministic computations. An accepted identical observation changes confirmation time only: semantic output and materialization descriptors remain equal. Failed refresh never advances confirmation. Rejection preserves the historical selected head and exposes a rejected outcome; serving stale-but-accepted content is a consumer decision.
 
@@ -31,7 +31,15 @@ An action manifest binds the canonical recipe descriptor and sorted named input 
 
 Writes publish bytes, then manifests, then atomic individual pins. CAS verifies object integrity. Missing/corrupt objects fail closed rather than silently executing over a broken cache. An unpublished manifest is not a selection. An accepted deterministic action pin without its head can recover the head on the next pull. Individual pins are not a multi-object transaction. Defects, interruption, process crash, and storage failure may leave no completed attempt.
 
-Single-writer ownership is required. Pulls sharing a filesystem root serialize through one process-local Effect semaphore, including separately constructed layers. Root aliases through symlinks must not be used as separate owners. Cross-process/multi-writer use is unsupported and requires a future bakeoff between fenced ownership and conditional head updates: an older owner must never overwrite a newer selection. No content-address primitive is changed to pretend otherwise.
+Single-process writer ownership is required. Pulls sharing a filesystem root share a committing writer, including separately constructed layers. Executors and immutable output ingestion run outside that lock. Node locks serialize execution/selection for a logical node; action locks deduplicate deterministic work across scopes and pulls. Separate explicit Observe refreshes remain separate invocations. Before selecting an executed or cached result, the writer rechecks the complete selected input descriptors. A concurrently changed input fails with `GraphError` without selecting the stale result; the caller may request a new pull. Immutable unselected bytes may remain. This is not a graph-wide transaction: independent branches can have selected heads even when another branch fails.
+
+Root aliases through symlinks must not be used as separate owners. Cross-process/multi-writer use is unsupported and requires fenced ownership or conditional head updates: an older owner must never overwrite a newer selection. Per-pull concurrency is not a process-wide resource or provider budget; consumers own admission across independent pulls. Custom `GraphStoreApi` adapters can supply `withNodeLock`; without it, node/action locks are shared only by callers using the same service object.
+
+### Large outputs
+
+Accepted outputs may retain the existing `{ bytes, mediaType, codec?, schemaVersion? }` shape, or use `{ path, mediaType, codec?, schemaVersion?, expected? }` or `{ stream: AsyncIterable<Uint8Array>, mediaType, codec?, schemaVersion?, expected? }`. Files remain caller-owned and must stay readable until the pull finishes; streams are consumed once. Do not create files in an executor-local Scope that closes before ingestion.
+
+The filesystem adapter stages file/stream content with incremental SHA-256 and byte-length accounting, optionally checks `expected` digest and length, and atomically publishes only complete verified objects. It does not buffer the whole output. Large output and input-closure verification on cache hits also streams instead of retaining bytes in the pull read cache. `GraphStore.get` deliberately still returns bytes for consumers explicitly requesting a buffered read. Custom stores may omit the optional file/stream/verification operations; unsupported output kinds fail explicitly and legacy byte outputs continue to work.
 
 No automatic GC until durable attempt roots and publication/evidence closures exist. Unreachable or superseded objects must not be treated as disposable by implication.
 
@@ -52,10 +60,14 @@ CI=1 ../../../node_modules/.bin/vitest run --config vitest.config.ts
 ```
 
 `src/spike.ts` remains a small executable example of the shared scenario, not a second implementation.
+`src/parallel.integration.test.ts` uses barriers to prove sibling overlap, diamond and cross-pull deduplication, failure recovery, cycle rejection, and stale-input commit rejection. `src/output.integration.test.ts` materializes a >100 MiB bounded synthetic stream and file output, rejects buffered large-object reads, and verifies warm reuse and corruption detection.
+
+Run `src/parallel.bench.ts` with the package's Node TypeScript runtime to compare eight independent 25 ms executors at concurrency 1 and 8. Each run uses a cold scoped CAS and prints elapsed time plus measured peak executor concurrency; elapsed values are observations, not portable performance guarantees.
+
 
 ## Non-goals
 
-Durable Workflow execution, retries, background scheduling, dynamic dependencies, transport, parallel node execution, multi-writer arbitration, query/UI inventory, automatic GC, semantic canonicalization, consumer authorization, and external-service determinism. Consumer services are closed over or provided before node registration. Typed output builders and alternative storage adapters must not weaken the persisted contract.
+Durable Workflow execution, retries, background scheduling, dynamic dependencies, transport, multi-writer arbitration, query/UI inventory, automatic GC, semantic canonicalization, consumer authorization, and external-service determinism. Consumer services are closed over or provided before node registration. Typed output builders and alternative storage adapters must not weaken the persisted contract.
 
 ## Selection status and freshness tiers
 

@@ -4,7 +4,7 @@
 # Projection source: packages/@overeng/data-graph/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:8577f9ee1aa432b5472b4d7bb51a6a9c501fa98fd9dc5051c4d2cb866c7ba623
+# Semantic fingerprint: sha256:672549022b8de5d03bcb733ea90888336348dfa4ede37f82e4975df497e6f33f
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -25,6 +25,9 @@ export_materialization_inputs([
     "src/identity.unit.test.ts",
     "src/mod.integration.test.ts",
     "src/mod.ts",
+    "src/output.integration.test.ts",
+    "src/parallel.bench.ts",
+    "src/parallel.integration.test.ts",
     "src/properties.integration.test.ts",
     "src/recovery.integration.test.ts",
     "src/scale.integration.test.ts",
@@ -76,6 +79,9 @@ package_view(
         "src/identity.unit.test.ts": "src/identity.unit.test.ts",
         "src/mod.integration.test.ts": "src/mod.integration.test.ts",
         "src/mod.ts": "src/mod.ts",
+        "src/output.integration.test.ts": "src/output.integration.test.ts",
+        "src/parallel.bench.ts": "src/parallel.bench.ts",
+        "src/parallel.integration.test.ts": "src/parallel.integration.test.ts",
         "src/properties.integration.test.ts": "src/properties.integration.test.ts",
         "src/recovery.integration.test.ts": "src/recovery.integration.test.ts",
         "src/scale.integration.test.ts": "src/scale.integration.test.ts",
@@ -111,6 +117,9 @@ package_view(
         "src/identity.unit.test.ts": "src/identity.unit.test.ts",
         "src/mod.integration.test.ts": "src/mod.integration.test.ts",
         "src/mod.ts": "src/mod.ts",
+        "src/output.integration.test.ts": "src/output.integration.test.ts",
+        "src/parallel.bench.ts": "src/parallel.bench.ts",
+        "src/parallel.integration.test.ts": "src/parallel.integration.test.ts",
         "src/properties.integration.test.ts": "src/properties.integration.test.ts",
         "src/recovery.integration.test.ts": "src/recovery.integration.test.ts",
         "src/scale.integration.test.ts": "src/scale.integration.test.ts",
@@ -144,6 +153,9 @@ package_view(
         "src/identity.unit.test.ts": "src/identity.unit.test.ts",
         "src/mod.integration.test.ts": "src/mod.integration.test.ts",
         "src/mod.ts": "src/mod.ts",
+        "src/output.integration.test.ts": "src/output.integration.test.ts",
+        "src/parallel.bench.ts": "src/parallel.bench.ts",
+        "src/parallel.integration.test.ts": "src/parallel.integration.test.ts",
         "src/properties.integration.test.ts": "src/properties.integration.test.ts",
         "src/recovery.integration.test.ts": "src/recovery.integration.test.ts",
         "src/scale.integration.test.ts": "src/scale.integration.test.ts",

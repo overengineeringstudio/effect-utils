@@ -14,6 +14,9 @@ import {
   makeFileSystemContentStore,
   pinManifest,
   putBytes,
+  putFile,
+  putStream,
+  verifyStored,
   putManifest,
   type ContentAddressError,
   type ContentDigest,
@@ -68,6 +71,13 @@ export interface GraphStoreApi {
   readonly withWriteLock: <TValue, TError, TEnvironment>(
     effect: Effect.Effect<TValue, TError, TEnvironment>,
   ) => Effect.Effect<TValue, TError, TEnvironment>
+  readonly withNodeLock?: <TValue, TError, TEnvironment>(
+    id: string,
+    effect: Effect.Effect<TValue, TError, TEnvironment>,
+  ) => Effect.Effect<TValue, TError, TEnvironment>
+  readonly putFile?: (output: OutputFile) => Effect.Effect<ContentDescriptor, ContentAddressError>
+  readonly putStream?: (output: OutputStream) => Effect.Effect<ContentDescriptor, ContentAddressError>
+  readonly verify?: (descriptor: ContentDescriptor) => Effect.Effect<void, ContentAddressError>
   readonly put: (
     bytes: Uint8Array,
     mediaType: string,
@@ -88,6 +98,28 @@ export interface GraphStoreApi {
 }
 // Separate layers for the same filesystem root share one process-local writer.
 const writers = new Map<string, Semaphore.Semaphore>()
+const nodeWriters = new Map<string, Map<string, { lock: Semaphore.Semaphore; users: number }>>()
+const customNodeWriters = new WeakMap<GraphStoreApi, Map<string, { lock: Semaphore.Semaphore; users: number }>>()
+const withNodeLock = <TValue, TError, TEnvironment>(
+  locks: Map<string, { lock: Semaphore.Semaphore; users: number }>,
+  id: string,
+  effect: Effect.Effect<TValue, TError, TEnvironment>,
+): Effect.Effect<TValue, TError, TEnvironment> =>
+  Effect.suspend(() => {
+    let entry = locks.get(id)
+    if (entry === undefined) {
+      entry = { lock: Semaphore.makeUnsafe(1), users: 0 }
+      locks.set(id, entry)
+    }
+    const owned = entry
+    owned.users++
+    return owned.lock.withPermits(1)(effect).pipe(
+      Effect.ensuring(Effect.sync(() => {
+        owned.users--
+        if (owned.users === 0) locks.delete(id)
+      })),
+    )
+  })
 /** Supplies CAS operations and serializes writers sharing a filesystem root. */
 export class GraphStore extends Context.Service<GraphStore, GraphStoreApi>()(
   'DataGraph.GraphStore',
@@ -101,8 +133,18 @@ export class GraphStore extends Context.Service<GraphStore, GraphStoreApi>()(
       writers.set(identity, writer)
     }
     const lock = writer
+    let locks = nodeWriters.get(identity)
+    if (locks === undefined) {
+      locks = new Map()
+      nodeWriters.set(identity, locks)
+    }
+    const nodes = locks
     return Layer.succeed(this, {
       withWriteLock: (effect) => lock.withPermits(1)(effect),
+      withNodeLock: (id, effect) => withNodeLock(nodes, id, effect),
+      putFile: (output) => putFile({ store, ...output }),
+      putStream: (output) => putStream({ store, ...output }),
+      verify: (descriptor) => verifyStored({ store, descriptor }),
       put: (bytes, mediaType, codec, schemaVersion) =>
         putBytes({
           store,
@@ -130,11 +172,28 @@ export interface OutputBytes {
   readonly codec?: string
   readonly schemaVersion?: number
 }
+/** Files remain caller-owned and must stay readable until materialize completes. */
+export interface OutputFile {
+  readonly path: string
+  readonly mediaType: string
+  readonly codec?: string
+  readonly schemaVersion?: number
+  readonly expected?: ContentDescriptor
+}
+/** Streams are consumed once with bounded memory before selection can advance. */
+export interface OutputStream {
+  readonly stream: AsyncIterable<Uint8Array>
+  readonly mediaType: string
+  readonly codec?: string
+  readonly schemaVersion?: number
+  readonly expected?: ContentDescriptor
+}
+export type Output = OutputBytes | OutputFile | OutputStream
 /** Rejections retain evidence but never replace the selected successful outputs. */
 export type Execution =
   | {
       readonly _tag: 'Accepted'
-      readonly outputs: Readonly<Record<string, OutputBytes>>
+      readonly outputs: Readonly<Record<string, Output>>
       readonly receipts: ReadonlyArray<ContentDescriptor>
     }
   | {
@@ -237,6 +296,13 @@ const readVerified = Effect.fn('DataGraph.readVerified')(function* (descriptor: 
   if (Option.isSome(reads) === true) reads.value.set(identity, bytes)
   return bytes
 })
+/** Large opaque objects are verified without retaining their bytes in the pull cache. */
+const verifyObject = Effect.fn('DataGraph.verifyObject')(function* (descriptor: ContentDescriptor) {
+  const store = yield* GraphStore
+  if (store.verify !== undefined && descriptor.byteLength > 1024 * 1024)
+    yield* store.verify(descriptor)
+  else yield* readVerified(descriptor)
+})
 const readJson = Effect.fn('DataGraph.readJson')(function* <TSchema extends Schema.Codec<unknown>>(
   schema: TSchema,
   descriptor: ContentDescriptor,
@@ -289,7 +355,7 @@ const readSelectionEvidence = Effect.fn('DataGraph.readSelectionEvidence')(funct
   const status = wrapper.entries.find((entry) => entry.role === 'status')
   if (wrapper.role !== 'data-graph.selection-status' || status === undefined)
     return yield* new GraphError({ nodeId: nodeId(key), message: 'Invalid selection status' })
-  for (const entry of wrapper.entries) yield* store.get(entry.descriptor)
+  for (const entry of wrapper.entries) yield* verifyObject(entry.descriptor)
   const decoded = yield* readJson(StoredSelectionEvidence, status.descriptor)
   return Option.some(
     decoded._tag === 'SelectionEvidence'
@@ -343,7 +409,7 @@ const recordAttempt = Effect.fn('DataGraph.recordAttempt')(function* (
   receipts: ReadonlyArray<ContentDescriptor>,
 ) {
   const store = yield* GraphStore
-  for (const descriptor of receipts) yield* store.get(descriptor)
+  for (const descriptor of receipts) yield* verifyObject(descriptor)
   const status = yield* writeJson(Schema.Json, { _tag: statusTag, attemptId: randomUUID(), reason })
   const attempt = yield* store.manifest(
     manifest({
@@ -369,8 +435,8 @@ export const Head = Schema.TaggedStruct('Head', {
 })
 /** Decoded selection record; historical outputs remain independently addressable. */
 export type Head = typeof Head.Type
-/** Resolves a selected head and rejects identity or manifest mismatches. */
-export const getHead = Effect.fn('DataGraph.getHead')(function* (key: NodeKey) {
+/** Reads the small mutable selection record; immutable closure verification is separate. */
+const readHeadSelection = Effect.fn('DataGraph.readHeadSelection')(function* (key: NodeKey) {
   const store = yield* GraphStore
   const pinned = yield* store.lookup(headPin(key))
   if (Option.isNone(pinned) === true) return Option.none<Head>()
@@ -384,8 +450,14 @@ export const getHead = Effect.fn('DataGraph.getHead')(function* (key: NodeKey) {
   const bound = wrapper.entries.find((entry) => entry.role === 'materialization')
   if (bound?.descriptor.digest !== head.materialization.digest)
     return yield* new GraphError({ nodeId: nodeId(key), message: 'Head materialization mismatch' })
-  yield* readOutputs(head.materialization, key.kind, head.action)
   return Option.some(head)
+})
+/** Resolves a selected head and verifies its entire immutable materialization closure. */
+export const getHead = Effect.fn('DataGraph.getHead')(function* (key: NodeKey) {
+  const selected = yield* readHeadSelection(key)
+  if (Option.isSome(selected))
+    yield* readOutputs(selected.value.materialization, key.kind, selected.value.action)
+  return selected
 })
 const selectHead = Effect.fn('DataGraph.selectHead')(function* (head: Head) {
   const store = yield* GraphStore
@@ -446,10 +518,10 @@ const readOutputs = Effect.fn('DataGraph.readOutputs')(function* (
   const actionRecord = yield* readJson(ContentManifest, boundAction.descriptor)
   if (actionRecord.role !== 'data-graph.action')
     return yield* new GraphError({ nodeId: kind, message: 'Invalid action manifest' })
-  for (const entry of actionRecord.entries) yield* readVerified(entry.descriptor)
+  for (const entry of actionRecord.entries) yield* verifyObject(entry.descriptor)
   const outputs: Record<string, ContentDescriptor> = Object.create(null)
   for (const entry of record.entries) {
-    yield* readVerified(entry.descriptor)
+    yield* verifyObject(entry.descriptor)
     if (entry.role === 'output' && entry.logicalPath !== undefined) {
       if (Object.hasOwn(outputs, entry.logicalPath) === true)
         return yield* new GraphError({
@@ -494,18 +566,27 @@ const registerDefinition = ({
   return undefined
 }
 
-/** Serialized pull; explicit refresh IDs authorize observations, never time-based hashes. */
+/** Parallel immutable work; explicit refresh IDs authorize observations. */
 const materializeUnlocked = Effect.fn('DataGraph.materializeUnlocked')(function* (
   target: NodeRef,
-  options: { readonly refresh?: ReadonlyArray<string> } = {},
+  options: MaterializeOptions = {},
 ) {
   const store = yield* GraphStore
-  const trace: NodeOutcome[] = []
+  const dependencies = new Map<string, ReadonlyArray<string>>()
   const completed = new Map<string, NodeOutcome>()
-  const visiting = new Set<string>()
   const definitions = new Map<NodeKind, NodeDef>()
   const refresh = new Set(options.refresh ?? [])
-  const visit = (reference: NodeRef): Effect.Effect<NodeOutcome, GraphFailure, GraphStore> =>
+  const concurrency = options.concurrency ?? 8
+  if (!Number.isSafeInteger(concurrency) || concurrency < 1)
+    return yield* new GraphError({ nodeId: nodeId({ kind: target.node.kind, scope: target.scope }), message: 'Concurrency must be a positive safe integer' })
+  const slots = Semaphore.makeUnsafe(concurrency)
+  let localLocks = customNodeWriters.get(store)
+  if (localLocks === undefined) {
+    localLocks = new Map()
+    customNodeWriters.set(store, localLocks)
+  }
+  const locks = localLocks
+  const visit = (reference: NodeRef, ancestors: ReadonlySet<string> = new Set()): Effect.Effect<NodeOutcome, GraphFailure, GraphStore> =>
     Effect.gen(function* () {
       const { node, scope } = reference
       const key = { kind: node.kind, scope }
@@ -523,22 +604,25 @@ const materializeUnlocked = Effect.fn('DataGraph.materializeUnlocked')(function*
         return yield* invalid('Output names must be unique, non-empty, trimmed strings without NUL')
       const conflict = registerDefinition({ definitions, node, id })
       if (conflict !== undefined) return yield* conflict
-      if (visiting.has(id) === true) return yield* invalid('Declared dependency cycle')
+      if (ancestors.has(id) === true) return yield* invalid('Declared dependency cycle')
       const previousResult = completed.get(id)
       if (previousResult !== undefined) return previousResult
-      visiting.add(id)
+      const path = new Set(ancestors).add(id)
       const inputs: Record<string, ContentDescriptor> = Object.create(null)
       const declared = node.inputs(scope)
-      for (const name of Object.keys(declared).toSorted()) {
+      const upstreamIds: string[] = []
+      yield* Effect.forEach(Object.keys(declared).toSorted(), (name) => Effect.gen(function* () {
         if (name.length === 0 || name.trim() !== name)
           return yield* invalid('Input names must be non-empty trimmed strings')
         const upstream = declared[name]
         if (upstream === undefined) return yield* invalid('Missing declared input')
-        const resolved = yield* visit(upstream)
+        upstreamIds.push(nodeId({ kind: upstream.node.kind, scope: upstream.scope }))
+        const resolved = yield* visit(upstream, path)
         const output = resolved.outputs[upstream.output]
         if (output === undefined) return yield* invalid('Missing upstream output')
         inputs[name] = output
-      }
+      }), { concurrency: 'unbounded', discard: true })
+      dependencies.set(id, upstreamIds)
       const recipe = node.recipe(scope)
       if (recipe.kind !== node.kind) return yield* invalid('Recipe kind must match node kind')
       const recipeDescriptor = descriptorForCanonicalJson({
@@ -552,154 +636,201 @@ const materializeUnlocked = Effect.fn('DataGraph.materializeUnlocked')(function*
         value: actionRecord,
         schemaVersion: 1,
       })
-      const previous = yield* getHead(key)
-      const finish = ({
-        outcome,
-        descriptor,
-        outputs,
-      }: {
-        readonly outcome: Outcome
-        readonly descriptor: ContentDescriptor
-        readonly outputs: Readonly<Record<string, ContentDescriptor>>
-      }): NodeOutcome => {
-        const result = {
-          nodeId: id,
-          kind: node.kind,
+      const compute = Effect.gen(function* () {
+        const completedResult = completed.get(id)
+        if (completedResult !== undefined) return completedResult
+        const commit = <TValue, TError, TEnvironment>(effect: Effect.Effect<TValue, TError, TEnvironment>) =>
+          store.withWriteLock(Effect.gen(function* () {
+            for (const [name, upstream] of Object.entries(declared)) {
+              const current = yield* readHeadSelection({ kind: upstream.node.kind, scope: upstream.scope })
+              if (Option.isNone(current))
+                return yield* invalid('Upstream selection disappeared during execution')
+              const materialization = yield* readJson(ContentManifest, current.value.materialization)
+              const selectedOutput = materialization.entries.find(
+                (entry) => entry.role === 'output' && entry.logicalPath === upstream.output,
+              )?.descriptor
+              if (selectedOutput === undefined ||
+                  canonicalJsonString({ schema: ContentDescriptor, value: selectedOutput }) !==
+                  canonicalJsonString({ schema: ContentDescriptor, value: inputs[name]! }))
+                return yield* invalid('Upstream selection changed during execution; pull again')
+            }
+            return yield* effect
+          }))
+        const previous = yield* getHead(key)
+        const finish = ({
           outcome,
-          materialization: descriptor,
+          descriptor,
           outputs,
+        }: {
+          readonly outcome: Outcome
+          readonly descriptor: ContentDescriptor
+          readonly outputs: Readonly<Record<string, ContentDescriptor>>
+        }): NodeOutcome => {
+          const result = {
+            nodeId: id,
+            kind: node.kind,
+            outcome,
+            materialization: descriptor,
+            outputs,
+          }
+          completed.set(id, result)
+          return result
         }
-        visiting.delete(id)
-        completed.set(id, result)
-        trace.push(result)
-        return result
-      }
-      if (node._tag === 'Observe' && refresh.has(id) === false) {
-        if (Option.isNone(previous) === true)
-          return yield* invalid(
-            'Observation requires an explicit refresh before its first selection',
-          )
-        if (previous.value.action.digest !== action.digest)
-          return yield* invalid('Observation recipe or inputs changed; explicit refresh required')
-        return finish({
-          outcome: { _tag: 'Reused' },
-          descriptor: previous.value.materialization,
-          outputs: yield* outputsOf(previous.value.materialization, node, action),
-        })
-      }
-      if (node._tag === 'Derive') {
-        const cached = yield* store.lookup(`data-graph/actions/${hex(action.digest)}`)
-        if (Option.isSome(cached) === true) {
-          const outputs = yield* outputsOf(cached.value, node, action)
-          if (
-            Option.isNone(previous) === true ||
-            previous.value.action.digest !== action.digest ||
-            previous.value.materialization.digest !== cached.value.digest
-          )
-            yield* selectHead(
-              Head.make({ schemaVersion: 1, key, action, materialization: cached.value }),
+        if (node._tag === 'Observe' && refresh.has(id) === false) {
+          if (Option.isNone(previous) === true)
+            return yield* invalid(
+              'Observation requires an explicit refresh before its first selection',
             )
-          return finish({ outcome: { _tag: 'Reused' }, descriptor: cached.value, outputs })
+          if (previous.value.action.digest !== action.digest)
+            return yield* invalid('Observation recipe or inputs changed; explicit refresh required')
+          const outputs = yield* outputsOf(previous.value.materialization, node, action)
+          return yield* commit(Effect.sync(() => finish({
+            outcome: { _tag: 'Reused' },
+            descriptor: previous.value.materialization,
+            outputs,
+          })))
         }
-      }
-      yield* writeJson(Recipe, recipe)
-      yield* store.manifest(actionRecord)
-      const execution = yield* node.execute({ scope, inputs }).pipe(Effect.result)
-      if (execution._tag === 'Failure') {
-        yield* recordAttempt(key, action, 'Failed', String(execution.failure), [])
-        return yield* execution.failure
-      }
-      if (execution.success._tag === 'Rejected') {
-        const attempt = yield* recordAttempt(
-          key,
-          action,
-          'Rejected',
-          execution.success.reason,
-          execution.success.receipts,
+        if (node._tag === 'Derive') {
+          const cached = yield* store.lookup(`data-graph/actions/${hex(action.digest)}`)
+          if (Option.isSome(cached) === true) {
+            const outputs = yield* outputsOf(cached.value, node, action)
+            return yield* commit(Effect.gen(function* () {
+              if (
+                Option.isNone(previous) === true ||
+                previous.value.action.digest !== action.digest ||
+                previous.value.materialization.digest !== cached.value.digest
+              )
+                yield* selectHead(
+                  Head.make({ schemaVersion: 1, key, action, materialization: cached.value }),
+                )
+              return finish({ outcome: { _tag: 'Reused' }, descriptor: cached.value, outputs })
+            }))
+          }
+        }
+        yield* writeJson(Recipe, recipe)
+        yield* store.manifest(actionRecord)
+        const execution = yield* node.execute({ scope, inputs }).pipe(Effect.result)
+        if (execution._tag === 'Failure') {
+          yield* store.withWriteLock(recordAttempt(key, action, 'Failed', String(execution.failure), []))
+          return yield* execution.failure
+        }
+        if (execution.success._tag === 'Rejected') {
+          const attempt = yield* store.withWriteLock(recordAttempt(
+            key,
+            action,
+            'Rejected',
+            execution.success.reason,
+            execution.success.receipts,
+          ))
+          if (node._tag === 'Derive')
+            return yield* invalid('Deterministic executor rejected its output; attempt recorded')
+          if (Option.isNone(previous) === true)
+            return yield* invalid(
+              `Observation rejected without a selected head; attempt ${attempt.digest}`,
+            )
+          return finish({
+            outcome: { _tag: 'Rejected', attempt },
+            descriptor: previous.value.materialization,
+            outputs: yield* readOutputs(previous.value.materialization, node.kind),
+          })
+        }
+        const accepted = execution.success
+        if (
+          Object.keys(accepted.outputs).toSorted().join('\0') !==
+          [...node.outputs].toSorted().join('\0')
         )
-        if (node._tag === 'Derive')
-          return yield* invalid('Deterministic executor rejected its output; attempt recorded')
-        if (Option.isNone(previous) === true)
-          return yield* invalid(
-            `Observation rejected without a selected head; attempt ${attempt.digest}`,
+          return yield* invalid('Executor outputs must exactly match declared outputs')
+        const outputs: Record<string, ContentDescriptor> = Object.create(null)
+        for (const name of [...node.outputs].toSorted()) {
+          const payload = accepted.outputs[name]
+          if (payload === undefined) return yield* invalid('Missing executor output')
+          if ('bytes' in payload)
+            outputs[name] = yield* store.put(payload.bytes, payload.mediaType, payload.codec, payload.schemaVersion)
+          else if ('path' in payload) {
+            if (store.putFile === undefined) return yield* invalid('GraphStore does not support file outputs')
+            outputs[name] = yield* store.putFile(payload)
+          } else {
+            if (store.putStream === undefined) return yield* invalid('GraphStore does not support stream outputs')
+            outputs[name] = yield* store.putStream(payload)
+          }
+        }
+        for (const descriptor of accepted.receipts) yield* verifyObject(descriptor)
+        const descriptor = yield* store.manifest(
+          manifest({
+            role: 'data-graph.materialization',
+            entries: [
+              { role: 'action', descriptor: action },
+              ...Object.keys(outputs)
+                .toSorted()
+                .map((name) => ({ role: 'output', logicalPath: name, descriptor: outputs[name]! })),
+              ...accepted.receipts.map((receipt) => ({ role: 'receipt', descriptor: receipt })),
+            ],
+          }),
+        )
+        const priorOutputs: Record<string, ContentDescriptor> =
+          Option.isSome(previous) === true
+            ? yield* readOutputs(previous.value.materialization, node.kind)
+            : Object.create(null)
+        const changedOutputs = [...new Set([...Object.keys(outputs), ...Object.keys(priorOutputs)])]
+          .toSorted()
+          .filter((name) => outputs[name]?.digest !== priorOutputs[name]?.digest)
+        yield* commit(Effect.gen(function* () {
+          if (node._tag === 'Derive')
+            yield* store.pin(`data-graph/actions/${hex(action.digest)}`, descriptor)
+          yield* selectHead(
+            Head.make({
+              schemaVersion: 1,
+              key,
+              action,
+              materialization: descriptor,
+              ...(node._tag === 'Observe' ? { lastConfirmedAt: yield* Clock.currentTimeMillis } : {}),
+            }),
           )
+        }))
         return finish({
-          outcome: { _tag: 'Rejected', attempt },
-          descriptor: previous.value.materialization,
-          outputs: yield* readOutputs(previous.value.materialization, node.kind),
+          outcome: { _tag: 'Executed', changedOutputs },
+          descriptor: descriptor,
+          outputs: outputs,
         })
-      }
-      const accepted = execution.success
-      if (
-        Object.keys(accepted.outputs).toSorted().join('\0') !==
-        [...node.outputs].toSorted().join('\0')
-      )
-        return yield* invalid('Executor outputs must exactly match declared outputs')
-      const outputs: Record<string, ContentDescriptor> = Object.create(null)
-      for (const name of [...node.outputs].toSorted()) {
-        const payload = accepted.outputs[name]
-        if (payload === undefined) return yield* invalid('Missing executor output')
-        outputs[name] = yield* store.put(
-          payload.bytes,
-          payload.mediaType,
-          payload.codec,
-          payload.schemaVersion,
-        )
-      }
-      for (const descriptor of accepted.receipts) yield* store.get(descriptor)
-      const descriptor = yield* store.manifest(
-        manifest({
-          role: 'data-graph.materialization',
-          entries: [
-            { role: 'action', descriptor: action },
-            ...Object.keys(outputs)
-              .toSorted()
-              .map((name) => ({ role: 'output', logicalPath: name, descriptor: outputs[name]! })),
-            ...accepted.receipts.map((receipt) => ({ role: 'receipt', descriptor: receipt })),
-          ],
-        }),
-      )
-      const priorOutputs: Record<string, ContentDescriptor> =
-        Option.isSome(previous) === true
-          ? yield* readOutputs(previous.value.materialization, node.kind)
-          : Object.create(null)
-      const changedOutputs = [...new Set([...Object.keys(outputs), ...Object.keys(priorOutputs)])]
-        .toSorted()
-        .filter((name) => outputs[name]?.digest !== priorOutputs[name]?.digest)
-      if (node._tag === 'Derive')
-        yield* store.pin(`data-graph/actions/${hex(action.digest)}`, descriptor)
-      yield* selectHead(
-        Head.make({
-          schemaVersion: 1,
-          key,
-          action,
-          materialization: descriptor,
-          ...(node._tag === 'Observe' ? { lastConfirmedAt: yield* Clock.currentTimeMillis } : {}),
-        }),
-      )
-      return finish({
-        outcome: { _tag: 'Executed', changedOutputs },
-        descriptor: descriptor,
-        outputs: outputs,
       })
+      const actionIdentity = `action:${action.digest}`
+      const computation = node._tag === 'Derive'
+        ? (store.withNodeLock === undefined
+          ? withNodeLock(locks, actionIdentity, slots.withPermits(1)(compute))
+          : store.withNodeLock(actionIdentity, slots.withPermits(1)(compute)))
+        : slots.withPermits(1)(compute)
+      return yield* (store.withNodeLock === undefined
+        ? withNodeLock(locks, id, computation)
+        : store.withNodeLock(id, computation))
     })
   const result = yield* visit(target)
   const output = result.outputs[target.output]
   if (output === undefined)
     return yield* new GraphError({ nodeId: result.nodeId, message: 'Missing requested output' })
+  const trace: NodeOutcome[] = []
+  const emitted = new Set<string>()
+  const append = (id: string): void => {
+    if (emitted.has(id)) return
+    emitted.add(id)
+    for (const upstream of dependencies.get(id) ?? []) append(upstream)
+    trace.push(completed.get(id)!)
+  }
+  append(result.nodeId)
   return { ...result, output, trace } satisfies MaterializeResult
 })
 
-/** Serializes a pull and publishes only verified successful selections. */
+/** Parallelism bounds active node work, not recursive dependency traversal. */
+export interface MaterializeOptions {
+  readonly refresh?: ReadonlyArray<string>
+  readonly concurrency?: number
+}
+/** Publishes verified successful selections through a single committing writer. */
 export const materialize = Effect.fn('DataGraph.materialize')(function* (
   target: NodeRef,
-  options: { readonly refresh?: ReadonlyArray<string> } = {},
+  options: MaterializeOptions = {},
 ) {
-  const store = yield* GraphStore
-  return yield* store.withWriteLock(
-    Effect.suspend(() =>
-      materializeUnlocked(target, options).pipe(Effect.provideService(PullReads, new Map())),
-    ),
+  return yield* Effect.suspend(() =>
+    materializeUnlocked(target, options).pipe(Effect.provideService(PullReads, new Map())),
   )
 })
 
@@ -762,7 +893,7 @@ export const getSelectionStatus = Effect.fn('DataGraph.getSelectionStatus')(func
           const attemptedAction = yield* readJson(ContentManifest, descriptor)
           if (attemptedAction.role !== 'data-graph.action')
             return yield* new GraphError({ nodeId: id, message: 'Invalid attempt action manifest' })
-          for (const entry of attemptedAction.entries) yield* store.get(entry.descriptor)
+          for (const entry of attemptedAction.entries) yield* verifyObject(entry.descriptor)
         }
         if (decoded.attempt !== undefined) {
           const attempt = yield* readJson(ContentManifest, decoded.attempt)
@@ -775,7 +906,7 @@ export const getSelectionStatus = Effect.fn('DataGraph.getSelectionStatus')(func
               nodeId: id,
               message: 'Invalid attempt manifest or action binding',
             })
-          for (const entry of attempt.entries) yield* store.get(entry.descriptor)
+          for (const entry of attempt.entries) yield* verifyObject(entry.descriptor)
         }
         latestAttempt = Option.some(decoded)
       }

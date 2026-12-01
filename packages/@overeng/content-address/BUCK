@@ -4,7 +4,7 @@
 # Projection source: packages/@overeng/content-address/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:c05bce37f5f23a23ed0b3df4de50e9bfb739cda0c29341b0b49150c3f816361d
+# Semantic fingerprint: sha256:c3a95fe010f35ffec41bcee0d832d67604a871ba830d0d6ab1ae5f20ba016704
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -27,6 +27,7 @@ export_materialization_inputs([
     "src/mod.ts",
     "src/mod.unit.test.ts",
     "src/schema.ts",
+    "src/stream.integration.test.ts",
     "src/vectors.ts",
 ])
 
@@ -75,6 +76,7 @@ package_view(
         "src/mod.ts": "src/mod.ts",
         "src/mod.unit.test.ts": "src/mod.unit.test.ts",
         "src/schema.ts": "src/schema.ts",
+        "src/stream.integration.test.ts": "src/stream.integration.test.ts",
         "src/vectors.ts": "src/vectors.ts",
         "tsconfig.json": "tsconfig.json",
     },
@@ -107,6 +109,7 @@ package_view(
         "src/mod.ts": "src/mod.ts",
         "src/mod.unit.test.ts": "src/mod.unit.test.ts",
         "src/schema.ts": "src/schema.ts",
+        "src/stream.integration.test.ts": "src/stream.integration.test.ts",
         "src/vectors.ts": "src/vectors.ts",
         "tsconfig.json": "tsconfig.json",
     },
@@ -137,6 +140,7 @@ package_view(
         "src/mod.ts": "src/mod.ts",
         "src/mod.unit.test.ts": "src/mod.unit.test.ts",
         "src/schema.ts": "src/schema.ts",
+        "src/stream.integration.test.ts": "src/stream.integration.test.ts",
         "src/vectors.ts": "src/vectors.ts",
         "tsconfig.json": "tsconfig.json",
         "vitest.config.ts": "vitest.config.ts",

@@ -1,5 +1,5 @@
-import { randomBytes } from 'node:crypto'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash, randomBytes } from 'node:crypto'
+import { type FileHandle, mkdir, mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import { Effect, Option, Schema } from 'effect'
@@ -16,7 +16,7 @@ import { ContentAddressEngine } from './engine.ts'
 import {
   CasUri,
   Codec,
-  type ContentDescriptor,
+  ContentDescriptor,
   ContentDigest,
   ContentManifest,
   ContentPin,
@@ -407,6 +407,244 @@ export const putBytes = Effect.fn('ContentAddress.putBytes')(function* ({
   yield* writeFileAtomic({ path: objectPathForStore({ store, descriptor }), bytes })
   return descriptor
 })
+
+/** Metadata used when ingesting a stream or file. `expected` checks the digest and byte length. */
+export interface ContentIngestOptions {
+  readonly store: FileSystemContentStore
+  readonly mediaType: MediaType | string
+  readonly codec?: Codec | string
+  readonly schemaVersion?: number
+  readonly expected?: ContentDescriptor
+}
+
+const decodeDescriptor = Schema.decodeUnknownSync(ContentDescriptor)
+
+const verifyDigest = ({
+  descriptor,
+  actualDigest,
+  actualByteLength,
+}: {
+  readonly descriptor: ContentDescriptor
+  readonly actualDigest: ContentDigest
+  readonly actualByteLength: number
+}): Effect.Effect<void, ContentDescriptorMismatchError> =>
+  actualDigest === descriptor.digest && actualByteLength === descriptor.byteLength
+    ? Effect.void
+    : Effect.fail(
+        new ContentDescriptorMismatchError({
+          expectedDigest: descriptor.digest,
+          actualDigest,
+          expectedByteLength: descriptor.byteLength,
+          actualByteLength,
+          mediaType: descriptor.mediaType,
+          message: 'Content bytes do not match descriptor digest or byte length',
+        }),
+      )
+
+const closeFile = (file: FileHandle) =>
+  Effect.tryPromise({
+    try: () => file.close(),
+    catch: catchIo({ operation: 'close', path: String(file.fd) }),
+  }).pipe(Effect.orDie)
+
+const fileChunks = async function* (file: FileHandle): AsyncGenerator<Uint8Array> {
+  const buffer = new Uint8Array(64 * 1024)
+  while (true) {
+    const { bytesRead } = await file.read(buffer, 0, buffer.byteLength, null)
+    if (bytesRead === 0) return
+    yield buffer.subarray(0, bytesRead)
+  }
+}
+
+/** Stage and incrementally hash a stream, publishing only complete, verified bytes by atomic rename. */
+export const putStream = Effect.fn('ContentAddress.putStream')(
+  ({
+    store,
+    stream,
+    mediaType,
+    codec,
+    schemaVersion,
+    expected,
+  }: ContentIngestOptions & {
+    readonly stream: AsyncIterable<Uint8Array>
+  }): Effect.Effect<ContentDescriptor, ContentStoreIoError | ContentDescriptorMismatchError> =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* Effect.tryPromise({
+          try: () => mkdir(store.root, { recursive: true }),
+          catch: catchIo({ operation: 'mkdir', path: store.root }),
+        })
+        const staging = yield* Effect.acquireRelease(
+          Effect.tryPromise({
+            try: () => mkdtemp(join(store.root, '.staging-')),
+            catch: catchIo({ operation: 'stage', path: store.root }),
+          }),
+          (path) =>
+            Effect.tryPromise({
+              try: () => rm(path, { recursive: true, force: true }),
+              catch: catchIo({ operation: 'cleanup', path }),
+            }).pipe(Effect.orDie),
+        )
+        const stagedPath = join(staging, 'object')
+        const hash = createHash('sha256')
+        let byteLength = 0
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const file = yield* Effect.acquireRelease(
+              Effect.tryPromise({
+                try: () => open(stagedPath, 'wx'),
+                catch: catchIo({ operation: 'open', path: stagedPath }),
+              }),
+              closeFile,
+            )
+            let nextPending = false
+            const iterator = yield* Effect.acquireRelease(
+              Effect.try({
+                try: () => stream[Symbol.asyncIterator](),
+                catch: catchIo({ operation: 'stream', path: stagedPath }),
+              }),
+              (iterator) =>
+                Effect.tryPromise({
+                  try: async () => {
+                    const closing = iterator.return?.()
+                    // An async generator may queue return() behind a non-cancellable next().
+                    // Do not let a caller-owned producer prevent our file/staging cleanup.
+                    if (nextPending === true) {
+                      void closing?.catch(() => {})
+                    } else {
+                      await closing
+                    }
+                  },
+                  catch: catchIo({ operation: 'stream-close', path: stagedPath }),
+                }).pipe(Effect.orDie),
+            )
+            while (true) {
+              const next = yield* Effect.tryPromise({
+                try: async () => {
+                  nextPending = true
+                  try {
+                    return await iterator.next()
+                  } finally {
+                    nextPending = false
+                  }
+                },
+                catch: catchIo({ operation: 'stream', path: stagedPath }),
+              })
+              if (next.done === true) break
+              const chunk = next.value
+              // Settle writes before closing the handle on interruption; handle partial writes.
+              yield* Effect.tryPromise({
+                try: async () => {
+                  let offset = 0
+                  while (offset < chunk.byteLength) {
+                    const { bytesWritten } = await file.write(
+                      chunk, offset, chunk.byteLength - offset, null,
+                    )
+                    if (bytesWritten === 0) throw new Error('Content store write made no progress')
+                    offset += bytesWritten
+                  }
+                },
+                catch: catchIo({ operation: 'write', path: stagedPath }),
+              }).pipe(Effect.uninterruptible)
+              hash.update(chunk)
+              byteLength += chunk.byteLength
+            }
+          }),
+        )
+        const digest = decodeDigest(`sha256:${hash.digest('hex')}`)
+        if (expected !== undefined) {
+          yield* verifyDigest({ descriptor: expected, actualDigest: digest, actualByteLength: byteLength })
+        }
+        const descriptor = decodeDescriptor({
+          _tag: 'ContentDescriptor',
+          digest,
+          byteLength,
+          mediaType,
+          ...(codec === undefined ? {} : { codec }),
+          ...(schemaVersion === undefined ? {} : { schemaVersion }),
+        })
+        const path = objectPathForStore({ store, descriptor })
+        yield* Effect.tryPromise({
+          try: () => mkdir(dirname(path), { recursive: true }),
+          catch: catchIo({ operation: 'mkdir', path: dirname(path) }),
+        })
+        yield* Effect.tryPromise({
+          try: () => rename(stagedPath, path),
+          catch: catchIo({ operation: 'rename', path }),
+        }).pipe(Effect.uninterruptible)
+        return descriptor
+      }),
+    ),
+)
+
+/** Ingest a file with bounded read buffers, closing the owned source handle on every exit. */
+export const putFile = Effect.fn('ContentAddress.putFile')(
+  ({
+    path,
+    ...options
+  }: ContentIngestOptions & {
+    readonly path: string
+  }): Effect.Effect<ContentDescriptor, ContentStoreIoError | ContentDescriptorMismatchError> =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const file = yield* Effect.acquireRelease(
+          Effect.tryPromise({
+            try: () => open(path, 'r'),
+            catch: catchIo({ operation: 'open', path }),
+          }),
+          closeFile,
+        )
+        return yield* putStream({ ...options, stream: fileChunks(file) })
+      }),
+    ),
+)
+
+/** Stream and verify a stored object without allocating its complete contents. */
+export const verifyStored = Effect.fn('ContentAddress.verifyStored')(
+  ({
+    store,
+    descriptor,
+  }: {
+    readonly store: FileSystemContentStore
+    readonly descriptor: ContentDescriptor
+  }): Effect.Effect<void, ContentStoreIoError | ContentObjectMissingError | ContentDescriptorMismatchError> =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = objectPathForStore({ store, descriptor })
+        const file = yield* Effect.acquireRelease(
+          Effect.tryPromise({
+            try: () => open(path, 'r'),
+            catch: (cause) =>
+              typeof cause === 'object' && cause !== null && 'code' in cause && cause.code === 'ENOENT'
+                ? new ContentObjectMissingError({
+                    path,
+                    digest: descriptor.digest,
+                    message: `Content object is missing for digest ${descriptor.digest}`,
+                  })
+                : catchIo({ operation: 'open', path })(cause),
+          }),
+          closeFile,
+        )
+        const hash = createHash('sha256')
+        let byteLength = 0
+        const buffer = new Uint8Array(64 * 1024)
+        while (true) {
+          const { bytesRead } = yield* Effect.tryPromise({
+            try: () => file.read(buffer, 0, buffer.byteLength, null),
+            catch: catchIo({ operation: 'read', path }),
+          }).pipe(Effect.uninterruptible)
+          if (bytesRead === 0) break
+          hash.update(buffer.subarray(0, bytesRead))
+          byteLength += bytesRead
+        }
+        yield* verifyDigest({
+          descriptor,
+          actualDigest: decodeDigest(`sha256:${hash.digest('hex')}`),
+          actualByteLength: byteLength,
+        })
+      }),
+    ),
+)
 
 /** Read bytes for a descriptor and fail closed if the object content no longer matches. */
 export const getBytes = Effect.fn('ContentAddress.getBytes')(function* ({
