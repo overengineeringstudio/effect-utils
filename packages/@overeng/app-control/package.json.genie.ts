@@ -27,17 +27,23 @@ export default packageJson(
     packageManager: 'pnpm@12.24.0',
     license: 'MIT',
     description: 'Typed application commands, observable queries, and development remote control',
+    peerDependenciesMeta: { '@types/react': { optional: true } },
     exports: Object.fromEntries(
       Object.entries(entries).map(([name, [path, environment]]) => [
         name,
         exportEntry(
-          { types: `./dist/src/${path}.d.ts`, default: `./src/${path}.ts` },
+          {
+            types: `./src/${path}.ts`,
+            ...(environment === 'node'
+              ? { default: `./native/${path}.js` }
+              : { node: `./native/${path}.js`, default: `./src/${path}.ts` }),
+          },
           { environment },
         ),
       ]),
     ),
     bin: { appctl: './bin/appctl' },
-    files: ['src', 'dist', 'bin', 'README.md'],
+    files: ['src', 'dist', 'native/**/*.js', 'bin', 'README.md'],
     scripts: {
       test: 'CI=1 vitest run',
       typecheck: 'tsc --noEmit',
@@ -66,6 +72,6 @@ export default packageJson(
         'vitest',
       ),
     },
-    peerDependencies: { external: catalog.pick('effect', 'react') },
+    peerDependencies: { external: catalog.pick('effect', 'react', '@types/react') },
   }),
 )

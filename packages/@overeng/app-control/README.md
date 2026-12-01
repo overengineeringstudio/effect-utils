@@ -73,7 +73,9 @@ Task commands reserve keyed single-flight before optimistic apply. Duplicate pen
 
 ## Broker and CLI
 
-`appctl broker` starts an authenticated loopback broker. `appctl --app inbox describe`, `query`, `invoke`, `snapshot`, `idle`, `tasks`, `logs` and `wait` expose the same protocol. Use `--json` for untruncated machine output. Parameterized snapshot selections and `--return-queries` accept JSON arrays. The broker and CLI run on Node 24 (native erasable TypeScript) or Bun; no WebSocket package is needed. Limits: 1 MiB HTTP bodies, 8 MiB WebSocket messages and 16 MiB queued output. `/broker`, `/client` and `/transports/broker-client` support isolated integration hosts.
+`appctl broker` starts an authenticated loopback broker. `appctl --app inbox describe`, `query`, `invoke`, `snapshot`, `idle`, `tasks`, `logs` and `wait` expose the same protocol. Use `--json` for untruncated machine output. Parameterized snapshot selections and `--return-queries` accept JSON arrays. The broker and CLI run on Node 24 or Bun; no WebSocket package is needed. Limits: 1 MiB HTTP bodies, 8 MiB WebSocket messages and 16 MiB queued output. `/broker`, `/client` and `/transports/broker-client` support isolated integration hosts.
+
+Source distributions include generated `native/` JavaScript for Node, including Vite configuration and the installed CLI: Node never needs to strip TypeScript inside `node_modules`. Browser bundlers retain TypeScript source entries. Regenerate the module-preserving mirrors with `devenv tasks run genie:run`; `genie:check` checks freshness. Effect and React remain external peers; `@types/react` is an optional peer for source-level type resolution in isolated package layouts.
 
 ## Verification
 

@@ -1,5 +1,6 @@
 import type { Buck2TypeScriptAdmission } from '../../../genie/buck2/typescript-admissions.ts'
 import { buck2TypeScriptPackageProjection } from '../../../genie/buck2/typescript-package-projection.ts'
+import { nativeModules } from './native-module.ts'
 
 export const buck2TypeScriptAdmission = {
   dependencyImporter: '//buck2/dependencies:importer_packages_overeng_app_control_e7bf432cf278',
@@ -7,7 +8,7 @@ export const buck2TypeScriptAdmission = {
   packagePath: 'packages/@overeng/app-control',
   projectionSource: 'packages/@overeng/app-control/BUCK.genie.ts',
   sourceRoots: ['src', 'test'],
-  runtimeFiles: ['bin/appctl'],
+  runtimeFiles: ['bin/appctl', ...nativeModules.map((module) => `native/${module}.js`)],
   testDataRoots: [{ root: 'test', extensions: ['.json'] }],
   workspaceSiblings: [],
   authorities: [

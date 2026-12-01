@@ -29,6 +29,7 @@
     "**/.cache/**",
     "**/.turbo/**",
     "packages/@overeng/effect-iroh-browser/wasm/**",
+    "packages/@overeng/app-control/native/**/*.js",
     "genie/weaver-registry/**"
   ],
   "categories": {

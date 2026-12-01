@@ -13,40 +13,45 @@
   "license": "MIT",
   "exports": {
     ".": {
-      "types": "./dist/src/index.d.ts",
+      "types": "./src/index.ts",
+      "node": "./native/index.js",
       "default": "./src/index.ts"
     },
     "./broker": {
-      "types": "./dist/src/broker.d.ts",
-      "default": "./src/broker.ts"
+      "types": "./src/broker.ts",
+      "default": "./native/broker.js"
     },
     "./cli": {
-      "types": "./dist/src/cli.d.ts",
-      "default": "./src/cli.ts"
+      "types": "./src/cli.ts",
+      "default": "./native/cli.js"
     },
     "./client": {
-      "types": "./dist/src/client.d.ts",
-      "default": "./src/client.ts"
+      "types": "./src/client.ts",
+      "default": "./native/client.js"
     },
     "./effect-atom": {
-      "types": "./dist/src/effect-atom/index.d.ts",
+      "types": "./src/effect-atom/index.ts",
+      "node": "./native/effect-atom/index.js",
       "default": "./src/effect-atom/index.ts"
     },
     "./enable": {
-      "types": "./dist/src/enable.d.ts",
+      "types": "./src/enable.ts",
+      "node": "./native/enable.js",
       "default": "./src/enable.ts"
     },
     "./react": {
-      "types": "./dist/src/react/index.d.ts",
+      "types": "./src/react/index.ts",
+      "node": "./native/react/index.js",
       "default": "./src/react/index.ts"
     },
     "./transports/broker-client": {
-      "types": "./dist/src/transports/broker-client.d.ts",
+      "types": "./src/transports/broker-client.ts",
+      "node": "./native/transports/broker-client.js",
       "default": "./src/transports/broker-client.ts"
     },
     "./vite": {
-      "types": "./dist/src/vite.d.ts",
-      "default": "./src/vite.ts"
+      "types": "./src/vite.ts",
+      "default": "./native/vite.js"
     }
   },
   "bin": {
@@ -55,6 +60,7 @@
   "files": [
     "src",
     "dist",
+    "native/**/*.js",
     "bin",
     "README.md"
   ],
@@ -75,8 +81,14 @@
     "vitest": "5.0.3"
   },
   "peerDependencies": {
+    "@types/react": "^19.2.18",
     "effect": "^4.1.0",
     "react": "^19.2.8"
+  },
+  "peerDependenciesMeta": {
+    "@types/react": {
+      "optional": true
+    }
   },
   "publishConfig": {
     "access": "public",
