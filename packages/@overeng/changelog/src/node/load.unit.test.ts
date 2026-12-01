@@ -164,6 +164,42 @@ describe('changelog loading', () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   )
 
+  it.effect(
+    'requires an explicit projection when configured and accepts all for the full manifest',
+    () =>
+      Effect.gen(function* () {
+        const { config } = yield* makeProduct({
+          '.changelog/2026-11-20-chat.ts': plain,
+        })
+        const configured = { ...config, projections: { empty: { include: () => false } } }
+        const error = yield* Effect.flip(
+          buildChangelog({ config: configured, machineVersion: 'v' }),
+        )
+        expect(error._tag).toBe('ChangelogCompileError')
+        expect(error.message).toContain('configured projections require an explicit projection')
+        expect(error.message).toContain('projection: "all"')
+
+        const built = yield* buildChangelog({
+          config: configured,
+          machineVersion: 'v',
+          projection: 'all',
+        })
+        expect(built.manifest.entries.map((entry) => entry.id)).toEqual(['2026-11-20-chat'])
+
+        const invalid = yield* makeProduct({
+          '.changelog/2026-11-20-chat.ts': 'throw new Error("entry must not be loaded")\n',
+        })
+        const beforeLoading = yield* Effect.flip(
+          buildChangelog({
+            config: { ...invalid.config, projections: configured.projections },
+            machineVersion: 'v',
+          }),
+        )
+        expect(beforeLoading._tag).toBe('ChangelogCompileError')
+        expect(beforeLoading.message).toBe(error.message)
+      }).pipe(Effect.provide(NodeServices.layer)),
+  )
+
   it.effect('fails the build when a screenshot entry was never rendered', () =>
     Effect.gen(function* () {
       const { config } = yield* makeProduct({
@@ -172,6 +208,40 @@ describe('changelog loading', () => {
       })
       const error = yield* Effect.flip(buildChangelog({ config, machineVersion: 'v' }))
       expect(error.message).toContain('none is rendered')
+    }).pipe(Effect.provide(NodeServices.layer)),
+  )
+  it.effect('excludes private text and screenshot assets before loading images', () =>
+    Effect.gen(function* () {
+      const { config } = yield* makeProduct({
+        '.changelog/2026-11-20-chat.ts': plain,
+        '.changelog/2026-11-22-board.ts': pictured.replaceAll('board', 'PRIVATE_SENTINEL'),
+        '.changelog/2026-11-22-board.scene.ts': 'export const scene = async () => {}\n',
+      })
+      const privateConfig = {
+        ...config,
+        projections: undefined,
+        contract: makeChangelogContract({
+          product: 'demo',
+          text: NonEmptyTrimmedString,
+          fields: { area: Schema.String },
+        }),
+      }
+      const built = yield* buildChangelog({
+        config: privateConfig,
+        machineVersion: 'v',
+        projection: { include: (entry) => entry.area === 'chat' },
+      })
+      expect(built.bytes).not.toContain('PRIVATE_SENTINEL')
+      expect(built.assets).toEqual([])
+      expect(built.manifest.entries).toHaveLength(1)
+      const error = yield* Effect.flip(
+        buildChangelog({
+          config: privateConfig,
+          machineVersion: 'v',
+          projection: { include: () => true, forbid: (entry) => entry.area !== 'chat' },
+        }),
+      )
+      expect(error.message).toContain('forbidden')
     }).pipe(Effect.provide(NodeServices.layer)),
   )
 })

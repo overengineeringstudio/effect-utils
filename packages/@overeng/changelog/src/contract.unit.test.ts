@@ -20,7 +20,7 @@ const vista = makeChangelogContract({
   product: 'vista',
   text: NonEmptyTrimmedString,
   fields: {
-    contributors: Schema.optional(
+    contributors: Schema.optionalKey(
       Schema.NonEmptyArray(Schema.Struct({ agentId: NonEmptyTrimmedString })),
     ),
   },

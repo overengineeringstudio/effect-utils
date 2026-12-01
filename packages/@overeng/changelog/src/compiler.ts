@@ -83,6 +83,36 @@ export interface EntryRegistration<Text, Fields> {
   readonly images?: ReadonlyArray<PublishedImage> | undefined
 }
 
+/**
+ * Product-owned publication policy. Inclusion selects entries; the independent guard rejects
+ * selected forbidden entries instead of silently hiding a misconfigured publication boundary.
+ */
+export interface ChangelogProjection<Text, Fields> {
+  readonly include: (source: EntrySource<Text, Fields>) => boolean
+  readonly forbid?: ((source: EntrySource<Text, Fields>) => boolean) | undefined
+}
+
+/** Applies a projection before publishing either manifest text or screenshot assets. */
+export const includesProjectedEntry = <Text, Fields>({
+  source,
+  file,
+  projection,
+}: {
+  readonly source: EntrySource<Text, Fields>
+  readonly file: string
+  readonly projection?: ChangelogProjection<Text, Fields> | undefined
+}): boolean => {
+  if (projection === undefined) return true
+  if (projection.include(source) !== true) return false
+  if (projection.forbid !== undefined && projection.forbid(source) !== false) {
+    throw new ChangelogCompileError({
+      message: `entry forbidden by selected changelog projection: ${file}`,
+      file,
+    })
+  }
+  return true
+}
+
 /** Ring numbers run 1…n without gaps so captions read in order. */
 const assertRingNumbers = ({ file, numbers }: { file: string; numbers: ReadonlyArray<number> }) => {
   const sorted = numbers.toSorted((a, b) => a - b)
@@ -99,14 +129,16 @@ export const compileChangelog = <Text, Fields>({
   contract,
   registrations,
   machineVersion,
+  projection,
 }: {
   readonly contract: ChangelogContract<Text, Fields>
   readonly registrations: ReadonlyArray<EntryRegistration<Text, Fields>>
   readonly machineVersion: string
+  readonly projection?: ChangelogProjection<Text, Fields> | undefined
 }): { readonly manifest: Manifest<Text, Fields>; readonly bytes: string } => {
   const seen = new Set<string>()
   const entries = registrations
-    .map(({ file, source, images }): Entry<Text, Fields> => {
+    .flatMap(({ file, source, images }): ReadonlyArray<Entry<Text, Fields>> => {
       const identity = identityFromFilename(file)
       if (seen.has(identity.id) === true) {
         throw new ChangelogCompileError({
@@ -115,8 +147,10 @@ export const compileChangelog = <Text, Fields>({
         })
       }
       seen.add(identity.id)
-      const { screenshot, ...rest } = contract.decodeEntrySource(source)
-      if (screenshot === undefined) return { ...identity, ...rest } as Entry<Text, Fields>
+      const decoded = contract.decodeEntrySource(source)
+      if (includesProjectedEntry({ source: decoded, file, projection }) === false) return []
+      const { screenshot, ...rest } = decoded
+      if (screenshot === undefined) return [{ ...identity, ...rest } as Entry<Text, Fields>]
       const rings = screenshot.annotations.flatMap((annotation) =>
         annotation.kind === 'ring' ? [annotation] : [],
       )
@@ -128,15 +162,17 @@ export const compileChangelog = <Text, Fields>({
           file,
         })
       }
-      return {
-        ...identity,
-        ...rest,
-        screenshot: {
-          alt: screenshot.alt,
-          images: [first, ...more],
-          callouts: rings.toSorted((a, b) => a.n - b.n).map(({ n, caption }) => ({ n, caption })),
-        },
-      } as Entry<Text, Fields>
+      return [
+        {
+          ...identity,
+          ...rest,
+          screenshot: {
+            alt: screenshot.alt,
+            images: [first, ...more],
+            callouts: rings.toSorted((a, b) => a.n - b.n).map(({ n, caption }) => ({ n, caption })),
+          },
+        } as Entry<Text, Fields>,
+      ]
     })
     .toSorted((left, right) => (left.id < right.id ? 1 : left.id > right.id ? -1 : 0))
   const manifest = contract.decodeManifest({

@@ -100,7 +100,7 @@
     },
     {
       "collectionTarget": "effect_utils//packages/@overeng/changelog:test_collect",
-      "excludes": ["src/node/check.integration.test.ts"],
+      "excludes": ["src/node/check.integration.test.ts", "src/node/cli.integration.test.ts"],
       "packageName": "changelog",
       "packagePath": "packages/@overeng/changelog",
       "runner": "vitest",
@@ -109,7 +109,12 @@
         "src/contract.unit.test.ts",
         "src/enforcement.unit.test.ts",
         "src/node/check.integration.test.ts",
-        "src/node/load.unit.test.ts"
+        "src/node/cli.integration.test.ts",
+        "src/node/load.unit.test.ts",
+        "src/projection.unit.test.ts",
+        "src/react.client.unit.test.tsx",
+        "src/react.unit.test.tsx",
+        "src/seen.unit.test.ts"
       ],
       "sourceOwners": {},
       "target": "effect_utils//packages/@overeng/changelog:test",
@@ -119,10 +124,15 @@
         "src/contract.unit.test.ts",
         "src/enforcement.unit.test.ts",
         "src/node/check.integration.test.ts",
-        "src/node/load.unit.test.ts"
+        "src/node/cli.integration.test.ts",
+        "src/node/load.unit.test.ts",
+        "src/projection.unit.test.ts",
+        "src/react.client.unit.test.tsx",
+        "src/react.unit.test.tsx",
+        "src/seen.unit.test.ts"
       ],
       "unboundedAfter": [],
-      "unboundedFiles": ["src/node/check.integration.test.ts"],
+      "unboundedFiles": ["src/node/check.integration.test.ts", "src/node/cli.integration.test.ts"],
       "unboundedTaskName": "test:changelog:unbounded"
     },
     {
