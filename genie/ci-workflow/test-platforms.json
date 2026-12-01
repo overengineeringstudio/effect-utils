@@ -188,6 +188,10 @@
         "rationale": "Manifest, drift and provider lifecycle assertions with local HTTP endpoints; no host-specific lifecycle behavior. Credentialed live coverage is owned by the source/unbounded complement."
       },
       {
+        "task": "test:app-control",
+        "rationale": "Portable application protocol, keyed task lifecycle, Node broker and Inbox conformance assertions over isolated loopback fixtures."
+      },
+      {
         "task": "test:changelog",
         "rationale": "changelog contract decoding, compilation, manifest and screenshot loading and annotation geometry assertions over temporary directories; no Darwin-specific host lifecycle regression."
       },

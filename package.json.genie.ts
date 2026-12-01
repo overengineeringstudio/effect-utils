@@ -6,6 +6,7 @@ import agentSessionIngestPkg from './packages/@overeng/agent-session-ingest/pack
 import aiGatewayConformancePkg from './packages/@overeng/ai-gateway-conformance/package.json.genie.ts'
 import aiGatewayEdgePkg from './packages/@overeng/ai-gateway-edge/package.json.genie.ts'
 import alchemyGitHubPkg from './packages/@overeng/alchemy-github/package.json.genie.ts'
+import appControlPkg from './packages/@overeng/app-control/package.json.genie.ts'
 import buck2ToolsPkg from './packages/@overeng/buck2-tools/package.json.genie.ts'
 import changelogPkg from './packages/@overeng/changelog/package.json.genie.ts'
 import ciToolsPkg from './packages/@overeng/ci-tools/package.json.genie.ts'
@@ -16,10 +17,9 @@ import effectAiClaudeCliPkg from './packages/@overeng/effect-ai-claude-cli/packa
 import effectAiGatewayPkg from './packages/@overeng/effect-ai-gateway/package.json.genie.ts'
 import effectAutomergePkg from './packages/@overeng/effect-automerge/package.json.genie.ts'
 import effectDistributedLockPkg from './packages/@overeng/effect-distributed-lock/package.json.genie.ts'
-import effectIrohPkg from './packages/@overeng/effect-iroh/package.json.genie.ts'
 import effectIrohAutomergePkg from './packages/@overeng/effect-iroh-automerge/package.json.genie.ts'
 import effectIrohBrowserPkg from './packages/@overeng/effect-iroh-browser/package.json.genie.ts'
-import gameLawsPkg from './packages/@overeng/game-laws/package.json.genie.ts'
+import effectIrohPkg from './packages/@overeng/effect-iroh/package.json.genie.ts'
 import effectPathPkg from './packages/@overeng/effect-path/package.json.genie.ts'
 import effectReactPkg from './packages/@overeng/effect-react/package.json.genie.ts'
 import effectRpcExplorerReactPkg from './packages/@overeng/effect-rpc-explorer-react/package.json.genie.ts'
@@ -31,6 +31,7 @@ import effectRustFixtureConsumerPkg from './packages/@overeng/effect-rust-fixtur
 import effectRustPkg from './packages/@overeng/effect-rust/package.json.genie.ts'
 import effectSchemaFormAriaPkg from './packages/@overeng/effect-schema-form-aria/package.json.genie.ts'
 import effectSchemaFormPkg from './packages/@overeng/effect-schema-form/package.json.genie.ts'
+import gameLawsPkg from './packages/@overeng/game-laws/package.json.genie.ts'
 import genieFractalPkg from './packages/@overeng/genie-fractal/package.json.genie.ts'
 import genieSmalltalkPkg from './packages/@overeng/genie-smalltalk/package.json.genie.ts'
 import geniePkg from './packages/@overeng/genie/package.json.genie.ts'
@@ -74,6 +75,7 @@ export const rootWorkspacePackages = [
   aiGatewayConformancePkg,
   aiGatewayEdgePkg,
   alchemyGitHubPkg,
+  appControlPkg,
   buck2ToolsPkg,
   changelogPkg,
   contentAddressPkg,

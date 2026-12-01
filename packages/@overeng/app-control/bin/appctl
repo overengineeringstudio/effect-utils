@@ -1,0 +1,4 @@
+#!/usr/bin/env node
+import { runCli, failure } from '@overeng/app-control/cli'
+try { await runCli(process.argv.slice(2)) }
+catch (error) { process.stderr.write(`${JSON.stringify(failure(null, error))}\n`); process.exitCode = 1 }

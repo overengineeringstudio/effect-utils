@@ -4,6 +4,7 @@ import { buck2TypeScriptAdmission as agentSessionIngestAdmission } from '../../p
 import { buck2TypeScriptAdmission as aiGatewayConformanceAdmission } from '../../packages/@overeng/ai-gateway-conformance/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as aiGatewayEdgeAdmission } from '../../packages/@overeng/ai-gateway-edge/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as alchemyGitHubAdmission } from '../../packages/@overeng/alchemy-github/BUCK.genie.ts'
+import { buck2TypeScriptAdmission as appControlAdmission } from '../../packages/@overeng/app-control/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as buck2ToolsAdmission } from '../../packages/@overeng/buck2-tools/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as changelogAdmission } from '../../packages/@overeng/changelog/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as ciToolsAdmission } from '../../packages/@overeng/ci-tools/BUCK.genie.ts'
@@ -14,10 +15,9 @@ import { buck2TypeScriptAdmission as effectAiClaudeCliAdmission } from '../../pa
 import { buck2TypeScriptAdmission as effectAiGatewayAdmission } from '../../packages/@overeng/effect-ai-gateway/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectAutomergeAdmission } from '../../packages/@overeng/effect-automerge/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectDistributedLockAdmission } from '../../packages/@overeng/effect-distributed-lock/BUCK.genie.ts'
-import { buck2TypeScriptAdmission as effectIrohAdmission } from '../../packages/@overeng/effect-iroh/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectIrohAutomergeAdmission } from '../../packages/@overeng/effect-iroh-automerge/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectIrohBrowserAdmission } from '../../packages/@overeng/effect-iroh-browser/BUCK.genie.ts'
-import { buck2TypeScriptAdmission as gameLawsAdmission } from '../../packages/@overeng/game-laws/BUCK.genie.ts'
+import { buck2TypeScriptAdmission as effectIrohAdmission } from '../../packages/@overeng/effect-iroh/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectPathAdmission } from '../../packages/@overeng/effect-path/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectReactAdmission } from '../../packages/@overeng/effect-react/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectRpcExplorerReactAdmission } from '../../packages/@overeng/effect-rpc-explorer-react/BUCK.genie.ts'
@@ -29,6 +29,7 @@ import { buck2TypeScriptAdmission as effectRustFixtureConsumerAdmission } from '
 import { buck2TypeScriptAdmission as effectRustAdmission } from '../../packages/@overeng/effect-rust/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectSchemaFormAriaAdmission } from '../../packages/@overeng/effect-schema-form-aria/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectSchemaFormAdmission } from '../../packages/@overeng/effect-schema-form/BUCK.genie.ts'
+import { buck2TypeScriptAdmission as gameLawsAdmission } from '../../packages/@overeng/game-laws/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as genieFractalAdmission } from '../../packages/@overeng/genie-fractal/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as genieSmalltalkAdmission } from '../../packages/@overeng/genie-smalltalk/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as genieAdmission } from '../../packages/@overeng/genie/BUCK.genie.ts'
@@ -107,6 +108,7 @@ export const buck2TypeScriptAdmissions = {
   aiGatewayConformance: aiGatewayConformanceAdmission,
   aiGatewayEdge: aiGatewayEdgeAdmission,
   alchemyGitHub: alchemyGitHubAdmission,
+  appControl: appControlAdmission,
   buck2Tools: buck2ToolsAdmission,
   changelog: changelogAdmission,
   ciTools: ciToolsAdmission,

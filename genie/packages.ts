@@ -13,6 +13,7 @@ export const internalPackages = [
   'ai-gateway-conformance',
   'ai-gateway-edge',
   'alchemy-github',
+  'app-control',
   'buck2-tools',
   'changelog',
   'content-address',

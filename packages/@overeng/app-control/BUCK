@@ -1,0 +1,336 @@
+# Generated file - DO NOT EDIT
+# Source: BUCK.genie.ts
+
+# Projection source: packages/@overeng/app-control/BUCK.genie.ts
+# Projection schema version: 13
+# Projection generator: effect-utils/genie/buck2-typescript-package-projection
+# Semantic fingerprint: sha256:60966336bf5a881d035d697deb276046e1839d39108ea0236cd4e38be85458d6
+# Regenerate: devenv tasks run genie:run
+
+load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
+load("//buck2:editor_view.bzl", "editor_view_inputs")
+load("//buck2:static_checks.bzl", "STATIC_SOURCE_EXCLUDES", "STATIC_SOURCE_GLOBS", "static_source_set")
+load("//buck2:javascript.bzl", "vitest_collect", "vitest_test")
+load("//buck2:typescript.bzl", "tsgo_emit", "tsgo_typecheck")
+load("//buck2:package_tools.bzl", "npm_package_archive")
+
+export_file(
+    name = "package.json",
+    src = "package.json",
+    visibility = ["PUBLIC"],
+)
+
+export_materialization_inputs([
+    "src/app.ts",
+    "src/app.unit.test.ts",
+    "src/async-new.test.ts",
+    "src/async.ts",
+    "src/broker.integration.test.ts",
+    "src/broker.ts",
+    "src/check-node.ts",
+    "src/cli.ts",
+    "src/client.ts",
+    "src/config.integration.test.ts",
+    "src/config.ts",
+    "src/effect-atom/binding.unit.test.ts",
+    "src/effect-atom/index.ts",
+    "src/effect-atom/typing.type-test.ts",
+    "src/enable.ts",
+    "src/index.ts",
+    "src/native.ts",
+    "src/node-websocket.integration.test.ts",
+    "src/node.integration.test.ts",
+    "src/poll.ts",
+    "src/poll.unit.test.ts",
+    "src/projection.unit.test.ts",
+    "src/protocol.ts",
+    "src/protocol.unit.test.ts",
+    "src/react/index.ts",
+    "src/react/react.unit.test.ts",
+    "src/react/typing.type-test.ts",
+    "src/registry.ts",
+    "src/schema.ts",
+    "src/schema.type-test.ts",
+    "src/schema.unit.test.ts",
+    "src/transports/broker-client.ts",
+    "src/transports/node-websocket.ts",
+    "src/vite.ts",
+    "test/conformance.ts",
+    "test/fixtures/details.json",
+    "test/fixtures/remote.json",
+    "test/fixtures/seed.json",
+    "test/fixtures/sync-seed.json",
+    "test/p9.integration.test.ts",
+    "test/reference.integration.test.ts",
+    "test/reference/domain.ts",
+    "test/reference/inbox.ts",
+])
+
+static_source_set(
+    name = "static_sources",
+    node_modules = ":node_modules",
+    prefix = "packages/@overeng/app-control",
+    srcs = ["BUCK"] + glob(STATIC_SOURCE_GLOBS, exclude = STATIC_SOURCE_EXCLUDES),
+    visibility = ["PUBLIC"],
+)
+
+static_source_set(
+    name = "repository_validation_sources",
+    prefix = "packages/@overeng/app-control",
+    srcs = ["BUCK", "package.json", "tsconfig.json"] + glob(["**/*.genie.ts"]),
+    visibility = ["PUBLIC"],
+)
+
+static_source_set(
+    name = "nix_sources",
+    prefix = "packages/@overeng/app-control",
+    srcs = glob(["**/*.nix"]),
+    visibility = ["PUBLIC"],
+)
+
+alias(
+    name = "node_modules",
+    actual = "//buck2/dependencies:view_packages_overeng_app_control_e7bf432cf278",
+    visibility = ["PUBLIC"],
+)
+
+alias(
+    name = "editor_inputs",
+    actual = ":node_modules",
+    visibility = ["PUBLIC"],
+)
+
+package_view(
+    name = "package_tree",
+    dependency_view = "//buck2/dependencies:view_packages_overeng_app_control_e7bf432cf278",
+    files = {
+        "bin/appctl": "bin/appctl",
+        "package.json": "package.json",
+        "src/app.ts": "src/app.ts",
+        "src/app.unit.test.ts": "src/app.unit.test.ts",
+        "src/async-new.test.ts": "src/async-new.test.ts",
+        "src/async.ts": "src/async.ts",
+        "src/broker.integration.test.ts": "src/broker.integration.test.ts",
+        "src/broker.ts": "src/broker.ts",
+        "src/check-node.ts": "src/check-node.ts",
+        "src/cli.ts": "src/cli.ts",
+        "src/client.ts": "src/client.ts",
+        "src/config.integration.test.ts": "src/config.integration.test.ts",
+        "src/config.ts": "src/config.ts",
+        "src/effect-atom/binding.unit.test.ts": "src/effect-atom/binding.unit.test.ts",
+        "src/effect-atom/index.ts": "src/effect-atom/index.ts",
+        "src/effect-atom/typing.type-test.ts": "src/effect-atom/typing.type-test.ts",
+        "src/enable.ts": "src/enable.ts",
+        "src/index.ts": "src/index.ts",
+        "src/native.ts": "src/native.ts",
+        "src/node-websocket.integration.test.ts": "src/node-websocket.integration.test.ts",
+        "src/node.integration.test.ts": "src/node.integration.test.ts",
+        "src/poll.ts": "src/poll.ts",
+        "src/poll.unit.test.ts": "src/poll.unit.test.ts",
+        "src/projection.unit.test.ts": "src/projection.unit.test.ts",
+        "src/protocol.ts": "src/protocol.ts",
+        "src/protocol.unit.test.ts": "src/protocol.unit.test.ts",
+        "src/react/index.ts": "src/react/index.ts",
+        "src/react/react.unit.test.ts": "src/react/react.unit.test.ts",
+        "src/react/typing.type-test.ts": "src/react/typing.type-test.ts",
+        "src/registry.ts": "src/registry.ts",
+        "src/schema.ts": "src/schema.ts",
+        "src/schema.type-test.ts": "src/schema.type-test.ts",
+        "src/schema.unit.test.ts": "src/schema.unit.test.ts",
+        "src/transports/broker-client.ts": "src/transports/broker-client.ts",
+        "src/transports/node-websocket.ts": "src/transports/node-websocket.ts",
+        "src/vite.ts": "src/vite.ts",
+        "test/conformance.ts": "test/conformance.ts",
+        "test/fixtures/details.json": "test/fixtures/details.json",
+        "test/fixtures/remote.json": "test/fixtures/remote.json",
+        "test/fixtures/seed.json": "test/fixtures/seed.json",
+        "test/fixtures/sync-seed.json": "test/fixtures/sync-seed.json",
+        "test/p9.integration.test.ts": "test/p9.integration.test.ts",
+        "test/reference.integration.test.ts": "test/reference.integration.test.ts",
+        "test/reference/domain.ts": "test/reference/domain.ts",
+        "test/reference/inbox.ts": "test/reference/inbox.ts",
+        "tsconfig.json": "tsconfig.json",
+    },
+    workspace_dist = {
+    },
+    generated_dependencies = {
+    },
+    workspace_dependency_views = {
+    },
+    strip_project_references = True,
+    runtime = "//packages/@overeng/buck2-tools:package_tree_runtime",
+    runtime_entry = "package-tree.ts",
+    visibility = ["PUBLIC"],
+)
+
+package_view(
+    name = "product_package_tree",
+    dependency_view = "//buck2/dependencies:product_view_packages_overeng_app_control_e7bf432cf278",
+    files = {
+        "bin/appctl": "bin/appctl",
+        "package.json": "package.json",
+        "src/app.ts": "src/app.ts",
+        "src/app.unit.test.ts": "src/app.unit.test.ts",
+        "src/async-new.test.ts": "src/async-new.test.ts",
+        "src/async.ts": "src/async.ts",
+        "src/broker.integration.test.ts": "src/broker.integration.test.ts",
+        "src/broker.ts": "src/broker.ts",
+        "src/check-node.ts": "src/check-node.ts",
+        "src/cli.ts": "src/cli.ts",
+        "src/client.ts": "src/client.ts",
+        "src/config.integration.test.ts": "src/config.integration.test.ts",
+        "src/config.ts": "src/config.ts",
+        "src/effect-atom/binding.unit.test.ts": "src/effect-atom/binding.unit.test.ts",
+        "src/effect-atom/index.ts": "src/effect-atom/index.ts",
+        "src/effect-atom/typing.type-test.ts": "src/effect-atom/typing.type-test.ts",
+        "src/enable.ts": "src/enable.ts",
+        "src/index.ts": "src/index.ts",
+        "src/native.ts": "src/native.ts",
+        "src/node-websocket.integration.test.ts": "src/node-websocket.integration.test.ts",
+        "src/node.integration.test.ts": "src/node.integration.test.ts",
+        "src/poll.ts": "src/poll.ts",
+        "src/poll.unit.test.ts": "src/poll.unit.test.ts",
+        "src/projection.unit.test.ts": "src/projection.unit.test.ts",
+        "src/protocol.ts": "src/protocol.ts",
+        "src/protocol.unit.test.ts": "src/protocol.unit.test.ts",
+        "src/react/index.ts": "src/react/index.ts",
+        "src/react/react.unit.test.ts": "src/react/react.unit.test.ts",
+        "src/react/typing.type-test.ts": "src/react/typing.type-test.ts",
+        "src/registry.ts": "src/registry.ts",
+        "src/schema.ts": "src/schema.ts",
+        "src/schema.type-test.ts": "src/schema.type-test.ts",
+        "src/schema.unit.test.ts": "src/schema.unit.test.ts",
+        "src/transports/broker-client.ts": "src/transports/broker-client.ts",
+        "src/transports/node-websocket.ts": "src/transports/node-websocket.ts",
+        "src/vite.ts": "src/vite.ts",
+        "test/conformance.ts": "test/conformance.ts",
+        "test/fixtures/details.json": "test/fixtures/details.json",
+        "test/fixtures/remote.json": "test/fixtures/remote.json",
+        "test/fixtures/seed.json": "test/fixtures/seed.json",
+        "test/fixtures/sync-seed.json": "test/fixtures/sync-seed.json",
+        "test/p9.integration.test.ts": "test/p9.integration.test.ts",
+        "test/reference.integration.test.ts": "test/reference.integration.test.ts",
+        "test/reference/domain.ts": "test/reference/domain.ts",
+        "test/reference/inbox.ts": "test/reference/inbox.ts",
+        "tsconfig.json": "tsconfig.json",
+    },
+    workspace_dist = {
+    },
+    generated_dependencies = {
+    },
+    workspace_dependency_views = {
+    },
+    strip_project_references = True,
+    runtime = "//packages/@overeng/buck2-tools:package_tree_runtime",
+    runtime_entry = "package-tree.ts",
+    visibility = ["PUBLIC"],
+)
+
+package_view(
+    name = "test_package_tree",
+    dependency_view = "//buck2/dependencies:view_packages_overeng_app_control_e7bf432cf278",
+    files = {
+        "bin/appctl": "bin/appctl",
+        "package.json": "package.json",
+        "src/app.ts": "src/app.ts",
+        "src/app.unit.test.ts": "src/app.unit.test.ts",
+        "src/async-new.test.ts": "src/async-new.test.ts",
+        "src/async.ts": "src/async.ts",
+        "src/broker.integration.test.ts": "src/broker.integration.test.ts",
+        "src/broker.ts": "src/broker.ts",
+        "src/check-node.ts": "src/check-node.ts",
+        "src/cli.ts": "src/cli.ts",
+        "src/client.ts": "src/client.ts",
+        "src/config.integration.test.ts": "src/config.integration.test.ts",
+        "src/config.ts": "src/config.ts",
+        "src/effect-atom/binding.unit.test.ts": "src/effect-atom/binding.unit.test.ts",
+        "src/effect-atom/index.ts": "src/effect-atom/index.ts",
+        "src/effect-atom/typing.type-test.ts": "src/effect-atom/typing.type-test.ts",
+        "src/enable.ts": "src/enable.ts",
+        "src/index.ts": "src/index.ts",
+        "src/native.ts": "src/native.ts",
+        "src/node-websocket.integration.test.ts": "src/node-websocket.integration.test.ts",
+        "src/node.integration.test.ts": "src/node.integration.test.ts",
+        "src/poll.ts": "src/poll.ts",
+        "src/poll.unit.test.ts": "src/poll.unit.test.ts",
+        "src/projection.unit.test.ts": "src/projection.unit.test.ts",
+        "src/protocol.ts": "src/protocol.ts",
+        "src/protocol.unit.test.ts": "src/protocol.unit.test.ts",
+        "src/react/index.ts": "src/react/index.ts",
+        "src/react/react.unit.test.ts": "src/react/react.unit.test.ts",
+        "src/react/typing.type-test.ts": "src/react/typing.type-test.ts",
+        "src/registry.ts": "src/registry.ts",
+        "src/schema.ts": "src/schema.ts",
+        "src/schema.type-test.ts": "src/schema.type-test.ts",
+        "src/schema.unit.test.ts": "src/schema.unit.test.ts",
+        "src/transports/broker-client.ts": "src/transports/broker-client.ts",
+        "src/transports/node-websocket.ts": "src/transports/node-websocket.ts",
+        "src/vite.ts": "src/vite.ts",
+        "test/conformance.ts": "test/conformance.ts",
+        "test/fixtures/details.json": "test/fixtures/details.json",
+        "test/fixtures/remote.json": "test/fixtures/remote.json",
+        "test/fixtures/seed.json": "test/fixtures/seed.json",
+        "test/fixtures/sync-seed.json": "test/fixtures/sync-seed.json",
+        "test/p9.integration.test.ts": "test/p9.integration.test.ts",
+        "test/reference.integration.test.ts": "test/reference.integration.test.ts",
+        "test/reference/domain.ts": "test/reference/domain.ts",
+        "test/reference/inbox.ts": "test/reference/inbox.ts",
+        "tsconfig.json": "tsconfig.json",
+        "vitest.config.ts": "vitest.config.ts",
+    },
+    workspace_dist = {
+    },
+    generated_dependencies = {
+    },
+    workspace_dependency_views = {
+    },
+    strip_project_references = True,
+    runtime = "//packages/@overeng/buck2-tools:package_tree_runtime",
+    runtime_entry = "package-tree.ts",
+    visibility = ["PUBLIC"],
+)
+
+editor_view_inputs(
+    name = "editor_view_inputs",
+    editor_inputs = ":editor_inputs",
+    package_tree = ":package_tree",
+    visibility = ["PUBLIC"],
+)
+
+tsgo_typecheck(
+    name = "typecheck",
+    package_tree = ":package_tree",
+    visibility = ["PUBLIC"],
+)
+
+tsgo_emit(
+    name = "dist",
+    package_tree = ":package_tree",
+    declaration_sources = {
+    },
+    declaration_entrypoint = "src/index.d.ts",
+    visibility = ["PUBLIC"],
+)
+
+npm_package_archive(
+    name = "dist-package",
+    package_tree = ":package_tree",
+    dist = ":dist",
+    typecheck = ":typecheck",
+    workspace_manifests = [
+    ],
+    output = "overeng-app-control.tgz",
+    visibility = ["PUBLIC"],
+)
+
+vitest_test(
+    name = "test",
+    package_tree = ":test_package_tree",
+    visibility = ["PUBLIC"],
+)
+
+vitest_collect(
+    name = "test_collect",
+    package_tree = ":test_package_tree",
+    visibility = ["PUBLIC"],
+)
