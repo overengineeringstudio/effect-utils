@@ -117,6 +117,7 @@
         "src/protocol.unit.test.ts",
         "src/react/react.unit.test.ts",
         "src/schema.unit.test.ts",
+        "test/async-hook.integration.test.ts",
         "test/p9.integration.test.ts",
         "test/reference.integration.test.ts"
       ],
@@ -136,6 +137,7 @@
         "src/protocol.unit.test.ts",
         "src/react/react.unit.test.ts",
         "src/schema.unit.test.ts",
+        "test/async-hook.integration.test.ts",
         "test/p9.integration.test.ts",
         "test/reference.integration.test.ts"
       ],

@@ -66,6 +66,9 @@ export default packageJson(
       external: catalog.pick(
         'effect',
         'react',
+        'react-dom',
+        '@types/react-dom',
+        'happy-dom',
         '@types/react',
         '@types/node',
         'typescript',

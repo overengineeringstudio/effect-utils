@@ -4,7 +4,7 @@
 # Projection source: packages/@overeng/app-control/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:42e864c82c5e1182c9beb2ebe45d0c56766dabcfae632d351fe4088dfa951497
+# Semantic fingerprint: sha256:58b73229d6c3a7279a73f9b7c63e7bea1234b996a0f40a1f4ae1ffe9c54dec63
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -55,6 +55,7 @@ export_materialization_inputs([
     "src/transports/broker-client.ts",
     "src/transports/node-websocket.ts",
     "src/vite.ts",
+    "test/async-hook.integration.test.ts",
     "test/conformance.ts",
     "test/fixtures/details.json",
     "test/fixtures/remote.json",
@@ -158,6 +159,7 @@ package_view(
         "src/transports/broker-client.ts": "src/transports/broker-client.ts",
         "src/transports/node-websocket.ts": "src/transports/node-websocket.ts",
         "src/vite.ts": "src/vite.ts",
+        "test/async-hook.integration.test.ts": "test/async-hook.integration.test.ts",
         "test/conformance.ts": "test/conformance.ts",
         "test/fixtures/details.json": "test/fixtures/details.json",
         "test/fixtures/remote.json": "test/fixtures/remote.json",
@@ -239,6 +241,7 @@ package_view(
         "src/transports/broker-client.ts": "src/transports/broker-client.ts",
         "src/transports/node-websocket.ts": "src/transports/node-websocket.ts",
         "src/vite.ts": "src/vite.ts",
+        "test/async-hook.integration.test.ts": "test/async-hook.integration.test.ts",
         "test/conformance.ts": "test/conformance.ts",
         "test/fixtures/details.json": "test/fixtures/details.json",
         "test/fixtures/remote.json": "test/fixtures/remote.json",
@@ -320,6 +323,7 @@ package_view(
         "src/transports/broker-client.ts": "src/transports/broker-client.ts",
         "src/transports/node-websocket.ts": "src/transports/node-websocket.ts",
         "src/vite.ts": "src/vite.ts",
+        "test/async-hook.integration.test.ts": "test/async-hook.integration.test.ts",
         "test/conformance.ts": "test/conformance.ts",
         "test/fixtures/details.json": "test/fixtures/details.json",
         "test/fixtures/remote.json": "test/fixtures/remote.json",

@@ -84,4 +84,4 @@ Both bindings re-export the public command, query, snapshot and control contract
 
 ## Verification
 
-`CI=1 vitest run`, `tsc --noEmit`, and `node src/check-node.ts`. Tests include the reference Inbox, black-box protocol conformance and task/error/snapshot cases. The draft protocol contract lives at `context/app-control/spec.md` in effect-utils. J1 concept targets and J4 snapshot arrays remain provisional, pending review; command-with-task slots (J2) are selected.
+`CI=1 vitest run`, `tsc --noEmit`, and `node src/check-node.ts`. Tests include the reference Inbox, black-box protocol conformance, task/error/snapshot cases, and real mounted React query/snapshot activation from Loading to Success without another application trigger. The draft protocol contract lives at `context/app-control/spec.md` in effect-utils. J1 concept targets and J4 snapshot arrays remain provisional, pending review; command-with-task slots (J2) are selected.
