@@ -59,10 +59,6 @@
   ],
   "neutral": [
     {
-      "task": "test:device-pairing",
-      "rationale": "Platform-neutral pairing wire conformance and transactional SQLite token, invite and receipt contracts on Node."
-    },
-    {
       "task": "test:alchemy-github:unbounded",
       "rationale": "Credentialed sandbox provider lifecycle lane plus manual read-only App adoption; no platform-specific behavior. The sandbox CI gate fails closed when enabled without credentials."
     },
@@ -210,6 +206,10 @@
       {
         "task": "test:devbar",
         "rationale": "devbar bounded parsing, schema, API, rendering or build-contract assertions; no Darwin-specific host lifecycle regression. Host-sensitive source complements are classified independently."
+      },
+      {
+        "task": "test:device-pairing",
+        "rationale": "Platform-neutral pairing wire conformance and transactional SQLite token, invite, endpoint-binding and receipt contracts on Node."
       },
       {
         "task": "test:effect-ai-claude-cli",

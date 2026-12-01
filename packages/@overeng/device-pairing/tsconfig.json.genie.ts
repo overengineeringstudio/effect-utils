@@ -13,6 +13,6 @@ export default tsconfigJson({
     lib: ['ES2024', 'ESNext.Disposable', 'DOM'],
     noEmit: true,
   },
-  include: ['src/**/*'],
+  include: ['src/**/*', 'conformance/vectors.json'],
   references: [],
 })

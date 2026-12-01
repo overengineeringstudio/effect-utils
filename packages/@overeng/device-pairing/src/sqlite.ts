@@ -9,7 +9,11 @@ export interface PairingDatabase {
     run(...values: SQLInputValue[]): unknown
   }
 }
-export interface PairingStore { transaction<T>(body: (db: PairingDatabase) => T): T }
+/** Serialize authority operations under a database write transaction. */
+export interface PairingStore {
+  transaction<T>(body: (db: PairingDatabase) => T): T
+}
+/** Initialize pairing tables and adapt a synchronous SQLite driver. */
 export const sqlitePairingStore = (db: PairingDatabase): PairingStore => {
   db.exec(`CREATE TABLE IF NOT EXISTS pairing_devices (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, platform TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
@@ -20,9 +24,31 @@ export const sqlitePairingStore = (db: PairingDatabase): PairingStore => {
     CREATE TABLE IF NOT EXISTS pairing_audit (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, subject TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS pairing_migrations (id TEXT PRIMARY KEY);`)
-  return { transaction: (body) => {
-    db.exec('BEGIN IMMEDIATE')
-    try { const result = body(db); db.exec('COMMIT'); return result }
-    catch (error) { db.exec('ROLLBACK'); throw error }
-  } }
+  // One-shot additive expansion; PairingService backfills NULL rows with its configured HTTPS authority.
+  const hasEndpoint = () =>
+    db
+      .prepare('PRAGMA table_info(pairing_invitations)')
+      .all()
+      .some((row) => row.name === 'endpoint')
+  if (hasEndpoint() === false) {
+    // A concurrent opener may win the ALTER; only its absence afterwards is a failure.
+    try {
+      db.exec('ALTER TABLE pairing_invitations ADD COLUMN endpoint TEXT')
+    } catch (error) {
+      if (hasEndpoint() === false) throw error
+    }
+  }
+  return {
+    transaction: (body) => {
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const result = body(db)
+        db.exec('COMMIT')
+        return result
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+    },
+  }
 }

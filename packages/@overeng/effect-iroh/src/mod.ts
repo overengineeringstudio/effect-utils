@@ -109,6 +109,17 @@ export interface IrohBiStream {
   /** Writes are backpressured; successful upstream completion sends QUIC FIN. */
   readonly write: Sink.Sink<void, Uint8Array, never, IrohTransportError>
   readonly close: Effect.Effect<void>
+  /** Nonempty u32-BE frames. Serialize sends and finish once after the final frame. */
+  readonly frames: (options?: { readonly maxFrameBytes?: number }) => {
+    readonly receive: Effect.Effect<
+      Option.Option<Uint8Array>,
+      IrohTransportError | IrohProtocolError
+    >
+    readonly send: (
+      payload: Uint8Array,
+    ) => Effect.Effect<void, IrohTransportError | IrohProtocolError>
+    readonly finish: Effect.Effect<void, IrohTransportError>
+  }
   readonly messages: <S extends Schema.Constraint>(options: {
     readonly schema: S
     readonly maxFrameBytes?: number
@@ -194,6 +205,43 @@ const makeBi = ({
       sendFinished = true
     },
   })
+  const frames: IrohBiStream['frames'] = ({ maxFrameBytes = 1024 * 1024 } = {}) => {
+    const protocolError = (message: string) =>
+      new IrohProtocolError({ operation: 'frame', message, cause: undefined })
+    const validLimit =
+      Number.isSafeInteger(maxFrameBytes) && maxFrameBytes > 0 && maxFrameBytes <= 0xffffffff
+    const validateLimit =
+      validLimit === true
+        ? Effect.void
+        : Effect.fail(protocolError('maxFrameBytes must be a positive u32'))
+    const checkSize = (size: number) =>
+      size > 0 && size <= maxFrameBytes
+        ? Effect.void
+        : Effect.fail(
+            protocolError(`Frame length ${size} exceeds limit ${maxFrameBytes} or is empty`),
+          )
+    return {
+      receive: Effect.gen(function* () {
+        yield* validateLimit
+        const first = yield* readChunk(4)
+        if (first.length === 0) return Option.none()
+        const header = first.length === 4 ? first : first.concat(yield* exact(4 - first.length))
+        const size = header[0]! * 0x1000000 + header[1]! * 0x10000 + header[2]! * 0x100 + header[3]!
+        yield* checkSize(size)
+        return Option.some(Uint8Array.from(yield* exact(size)))
+      }),
+      send: Effect.fn('Iroh.sendFrame')(function* (payload: Uint8Array) {
+        yield* validateLimit
+        yield* checkSize(payload.length)
+        const header = new Uint8Array(4)
+        new DataView(header.buffer).setUint32(0, payload.length, false)
+        // Keep large route bodies out of an otherwise unnecessary header+payload copy.
+        yield* writeBytes(header)
+        yield* writeBytes(payload)
+      }),
+      finish,
+    }
+  }
   return {
     close: Effect.tryPromise({
       try: async () => {
@@ -225,6 +273,7 @@ const makeBi = ({
       }),
     ),
     write: Sink.forEach(writeBytes).pipe(Sink.mapEffect(() => finish)),
+    frames,
     messages: <S extends Schema.Constraint>({
       schema,
       maxFrameBytes = 1024 * 1024,
@@ -235,6 +284,7 @@ const makeBi = ({
       const json = Schema.fromJsonString(schema)
       const decode = Schema.decodeUnknownEffect(json)
       const encode = Schema.encodeEffect(json)
+      const framed = frames({ maxFrameBytes })
       const protocolError = ({
         operation,
         message,
@@ -242,35 +292,14 @@ const makeBi = ({
       }: {
         operation: string
         message: string
-        cause?: unknown
+        cause: unknown
       }) => new IrohProtocolError({ operation, message, cause })
-      const checkSize = (size: number) =>
-        size > 0 && size <= maxFrameBytes
-          ? Effect.void
-          : Effect.fail(
-              protocolError({
-                operation: 'frame',
-                message: `Frame length ${size} exceeds limit ${maxFrameBytes} or is empty`,
-              }),
-            )
-      const validLimit =
-        Number.isSafeInteger(maxFrameBytes) && maxFrameBytes > 0 && maxFrameBytes <= 0xffffffff
       const read = Stream.fromEffectRepeat(
         Effect.gen(function* () {
-          if (validLimit === false)
-            return yield* protocolError({
-              operation: 'frame',
-              message: 'maxFrameBytes must be a positive u32',
-            })
-          const first = yield* readChunk(4)
-          if (first.length === 0) return yield* Cause.done()
-          const rest = first.length < 4 ? yield* exact(4 - first.length) : []
-          const header = Uint8Array.from([...first, ...rest])
-          const size = new DataView(header.buffer).getUint32(0, false)
-          yield* checkSize(size)
-          const payload = Uint8Array.from(yield* exact(size))
+          const frame = yield* framed.receive
+          if (Option.isNone(frame) === true) return yield* Cause.done()
           const text = yield* Effect.try({
-            try: () => new TextDecoder('utf-8', { fatal: true }).decode(payload),
+            try: () => new TextDecoder('utf-8', { fatal: true }).decode(frame.value),
             catch: (cause) =>
               protocolError({ operation: 'decode', message: 'Frame is not valid UTF-8', cause }),
           })
@@ -287,11 +316,6 @@ const makeBi = ({
       )
       const write = Sink.forEach(
         Effect.fn('Iroh.encodeFrame')(function* (value: S['Type']) {
-          if (validLimit === false)
-            return yield* protocolError({
-              operation: 'frame',
-              message: 'maxFrameBytes must be a positive u32',
-            })
           const text = yield* encode(value).pipe(
             Effect.mapError((cause) =>
               protocolError({
@@ -301,14 +325,9 @@ const makeBi = ({
               }),
             ),
           )
-          const payload = encoder.encode(text)
-          yield* checkSize(payload.length)
-          const frame = new Uint8Array(4 + payload.length)
-          new DataView(frame.buffer).setUint32(0, payload.length, false)
-          frame.set(payload, 4)
-          yield* writeBytes(frame)
+          yield* framed.send(encoder.encode(text))
         }),
-      ).pipe(Sink.mapEffect(() => finish))
+      ).pipe(Sink.mapEffect(() => framed.finish))
       return { read, write }
     },
   }
@@ -354,6 +373,10 @@ export class IrohEndpoint extends Context.Service<
   IrohEndpoint,
   {
     readonly address: Effect.Effect<NodeAddr, IrohTransportError>
+    /** Raw 32-byte ed25519 public key authenticated by every connection. */
+    readonly publicKey: Effect.Effect<Uint8Array, IrohTransportError>
+    /** Official base32 EndpointTicket for the current address hints. */
+    readonly ticket: Effect.Effect<string, IrohTransportError>
     readonly online: Effect.Effect<void, IrohTransportError>
     readonly connect: (options: {
       readonly addr: NodeAddr
@@ -367,9 +390,8 @@ export class IrohEndpoint extends Context.Service<
     const native = yield* Effect.try({
       try: (): typeof Native => {
         const require = createRequire(import.meta.url)
-        // npm 1.1.0 has a stale main field; the actual published loader is here.
         // oxlint-disable-next-line import/no-dynamic-require -- callers may select a rebuilt native binding.
-        return require(options.nativeLibraryPath ?? '@number0/iroh/index.js')
+        return require(options.nativeLibraryPath ?? '@number0/iroh')
       },
       catch: (cause) =>
         new IrohInitError({
@@ -458,6 +480,14 @@ export class IrohEndpoint extends Context.Service<
           }
         },
         catch: (cause) => transportError({ operation: 'address', cause }),
+      }),
+      publicKey: Effect.try({
+        try: () => Uint8Array.from(endpoint.id().toBytes()),
+        catch: (cause) => transportError({ operation: 'publicKey', cause }),
+      }),
+      ticket: Effect.try({
+        try: () => native.EndpointTicket.fromAddr(endpoint.addr()).toString(),
+        catch: (cause) => transportError({ operation: 'ticket', cause }),
       }),
       online: nativeCall({
         operation: 'online',

@@ -4,7 +4,7 @@
 # Projection source: BUCK.genie.ts
 # Projection schema version: 1
 # Projection generator: effect-utils/genie/buck2-root-aggregate-projection
-# Semantic fingerprint: sha256:b746e1aeba9a003d745368b05d587c98b9fadadeef1da4cd35bb81ba78e2e486
+# Semantic fingerprint: sha256:7999d7ee34c06d0aaf81ec4c446a6b6422827f77e3142f0e7db6b9682ec6d785
 # Regenerate: devenv tasks run genie:run
 load("//buck2:weaver.bzl", "weaver_checks")
 load("//buck2:check_aggregate.bzl", "check_aggregate")
@@ -196,6 +196,7 @@ check_aggregate(
         "//packages/@overeng/content-address:typecheck",
         "//packages/@overeng/data-graph:typecheck",
         "//packages/@overeng/devbar:typecheck",
+        "//packages/@overeng/device-pairing:typecheck",
         "//packages/@overeng/meters:typecheck",
         "//packages/@overeng/effect-rpc-observer:typecheck",
         "//packages/@overeng/rpc-devtools:typecheck",
@@ -275,6 +276,7 @@ check_aggregate(
         "//packages/@overeng/content-address:dist",
         "//packages/@overeng/data-graph:dist",
         "//packages/@overeng/devbar:dist",
+        "//packages/@overeng/device-pairing:dist",
         "//packages/@overeng/meters:dist",
         "//packages/@overeng/effect-rpc-observer:dist",
         "//packages/@overeng/rpc-devtools:dist",
@@ -338,6 +340,7 @@ check_aggregate(
         "effect_utils//packages/@overeng/content-address:test",
         "effect_utils//packages/@overeng/data-graph:test",
         "effect_utils//packages/@overeng/devbar:test",
+        "effect_utils//packages/@overeng/device-pairing:test",
         "effect_utils//packages/@overeng/effect-ai-claude-cli:test",
         "effect_utils//packages/@overeng/effect-ai-gateway:test",
         "effect_utils//packages/@overeng/effect-automerge:test",

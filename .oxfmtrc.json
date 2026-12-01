@@ -30,6 +30,7 @@
     "**/tsconfig.json",
     "**/tsconfig.*.json",
     "packages/@overeng/effect-iroh-browser/wasm/**",
-    "packages/@overeng/otelite/tests/conformance/**"
+    "packages/@overeng/otelite/tests/conformance/**",
+    "packages/@overeng/device-pairing/conformance/*.json"
   ]
 }

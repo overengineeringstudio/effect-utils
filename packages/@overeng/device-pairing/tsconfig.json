@@ -55,7 +55,8 @@
     "noEmit": true
   },
   "include": [
-    "src/**/*"
+    "src/**/*",
+    "conformance/vectors.json"
   ],
   "references": []
 }

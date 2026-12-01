@@ -1,6 +1,6 @@
 {
   "schema": "effect-utils/buck2-pnpm-sha256/v2",
-  "lockfileFingerprint": "sha256:07f20cbf2434b0e26ea371a3087e77046b068ab2954390a90835b06bd8a2ec63",
+  "lockfileFingerprint": "sha256:78aa52ce4f56445419a8b4f5851e290e5a7256fa01fef8f46bbd2c862727353d",
   "packages": {
     "@adobe/css-tools@4.5.0": {
       "bins": {},
@@ -1329,113 +1329,113 @@
       "sha256": "cbf9621f69b822ce97f71e842fea8e7bf9c7e986f01285689ede282092727d3d",
       "sizeBytes": 7360
     },
-    "@number0/iroh-android-arm-eabi@1.1.0": {
+    "@number0/iroh-android-arm-eabi@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-PcrwZUGdqEnR0/tus0ehulEa68wVrJRJzFjZN5iBV1Jjhgy00oQ5hKtRdCam1lYAQp3jWmRGktLHF2ejj0xAMg==",
-      "packageIdentity": "@number0/iroh-android-arm-eabi@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh-android-arm-eabi/-/iroh-android-arm-eabi-1.1.0.tgz",
-      "sha256": "1f025014e4b9fe00f8f173df6751118e4ce56b5b539c0585706a0159321ecc88",
-      "sizeBytes": 6433037
+      "integrity": "sha512-T8Hp4G1ewh/7AUI8DBHi596Rlr9zZZzPA3CpN58XSSQBxUEpiqxtZoYmEa3w6QgVw1o5IQrEgAUxLN7ogBtnig==",
+      "packageIdentity": "@number0/iroh-android-arm-eabi@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh-android-arm-eabi/-/iroh-android-arm-eabi-1.2.0.tgz",
+      "sha256": "b4145e2ef90c3de2f9aa307f69eb8f7ef5b2d9a7bb0a157e57e370a7d15487f0",
+      "sizeBytes": 6006901
     },
-    "@number0/iroh-android-arm64@1.1.0": {
+    "@number0/iroh-android-arm64@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-wmnWLRNIHYARAecXbXPwZwduoFkmI+Bt75RSa+NZ3mdXiU+hBwWbHt7x0OEDtG8sMOgGgM22nqWemeU9r+UPqA==",
-      "packageIdentity": "@number0/iroh-android-arm64@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh-android-arm64/-/iroh-android-arm64-1.1.0.tgz",
-      "sha256": "aa3bc9fe47f107d304f0c0b901a4a1548bdaa96a8e42a0ab2826706292106fae",
-      "sizeBytes": 6927214
+      "integrity": "sha512-etoVzrsoPAij+XhD+BECISJKYUG6eW+XS43I5P4SD+nqAIJ6XnMTy/Brwayuj8ERoRaFLClL8bb++v5883TcrA==",
+      "packageIdentity": "@number0/iroh-android-arm64@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh-android-arm64/-/iroh-android-arm64-1.2.0.tgz",
+      "sha256": "a2dd361ec9b16ae80427b6dfa3bb0500feaf2dd547f9db3a94343b2848b46272",
+      "sizeBytes": 6527912
     },
-    "@number0/iroh-darwin-arm64@1.1.0": {
+    "@number0/iroh-darwin-arm64@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-CM6gaQ+6r9K0HRswc2gOKeGL8XYUHUbz7ESkgOltBFin9OsYKmIo+JVYFxlahH8C7ypGEKq1ybU22Ifcf2kXnQ==",
-      "packageIdentity": "@number0/iroh-darwin-arm64@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh-darwin-arm64/-/iroh-darwin-arm64-1.1.0.tgz",
-      "sha256": "12a238c6ae9b4564227072ca679a24ac02b343c01d365025b4795f614b316f50",
-      "sizeBytes": 5799208
+      "integrity": "sha512-91oxmPrYiCnU0APp/Ky0mgNOxaIukQDFUvxth32TDq38vJs0lDX9ppAsWrkCA+4A/kJnAt1hc7YhIKcIGD3xOA==",
+      "packageIdentity": "@number0/iroh-darwin-arm64@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh-darwin-arm64/-/iroh-darwin-arm64-1.2.0.tgz",
+      "sha256": "62f512a7fb72851290268a420ab6d0e28705ca435fdb11a04a43062eb6b27644",
+      "sizeBytes": 5418197
     },
-    "@number0/iroh-linux-arm-gnueabihf@1.1.0": {
+    "@number0/iroh-linux-arm-gnueabihf@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-5K4Kaz4gzyPo5s5LLAFO0zLXc2F0EZ3BXeMKzQc5zuPaeHQt4XqdwxozXVtn0/3EiUYqFNH1JIowagpwahxAlw==",
-      "packageIdentity": "@number0/iroh-linux-arm-gnueabihf@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-arm-gnueabihf/-/iroh-linux-arm-gnueabihf-1.1.0.tgz",
-      "sha256": "718bdc809f2a4c4d69dd94eede3b5f2c9270439e322b1f5ad16d5e0def73fa3d",
-      "sizeBytes": 7573913
+      "integrity": "sha512-PTi5YyxjkLluzVec5Q0NJqRUaYcVT76sZ0SaM10HFGlwlTIniYO7DYUGTLs+XcByUBcE7Ph5xkyvoLmB1mOF4A==",
+      "packageIdentity": "@number0/iroh-linux-arm-gnueabihf@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-arm-gnueabihf/-/iroh-linux-arm-gnueabihf-1.2.0.tgz",
+      "sha256": "f7bd15bc4c973a5d983845ad2461446a47487b65ea4afd30ef7b85f445009974",
+      "sizeBytes": 7349094
     },
-    "@number0/iroh-linux-arm-musleabihf@1.1.0": {
+    "@number0/iroh-linux-arm-musleabihf@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-Bz/vWWauI9t96imq8Jq1a2La4u5K9jVTjuCgm6gjpcFIp7wivfv4syZ4HlbgVD61C3Aqjb89lnlhzMd5qE/w0w==",
-      "packageIdentity": "@number0/iroh-linux-arm-musleabihf@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-arm-musleabihf/-/iroh-linux-arm-musleabihf-1.1.0.tgz",
-      "sha256": "f40bcd41dea3656df066bb912136bcf074f3df937fa04e40fd9679f72a4a7b5e",
-      "sizeBytes": 7544087
+      "integrity": "sha512-IwOPvWOEyX6ZMHjctDaZyWVV2kJSXx57DRN2l5Qg/cEQjY5zWO4IMFvjw075IKrQk+VpU6RrEEI++2w2Gci1dA==",
+      "packageIdentity": "@number0/iroh-linux-arm-musleabihf@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-arm-musleabihf/-/iroh-linux-arm-musleabihf-1.2.0.tgz",
+      "sha256": "78586ed8a15626f6d683e0d4ef91bb0ce734e4a6cdfb20ec01f38aceb27441e1",
+      "sizeBytes": 7304505
     },
-    "@number0/iroh-linux-arm64-gnu@1.1.0": {
+    "@number0/iroh-linux-arm64-gnu@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-AZHpCKQEcJdXya9llNld5u+S2Cz+ehWgGzILtpEJ1qljNYJAClDovzA+5ehUVaXEc+P7ZUNQ+pIjMcWXM0cAug==",
-      "packageIdentity": "@number0/iroh-linux-arm64-gnu@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-arm64-gnu/-/iroh-linux-arm64-gnu-1.1.0.tgz",
-      "sha256": "3ad94e90f6c9777c4b93b1fb22c0a92e50c938967bc020b6ea2d538f7c9430e8",
-      "sizeBytes": 7288780
+      "integrity": "sha512-LEenFEMMWLnlyFy8++cYq+s7/nibFgFzs1kGDk7WvFDyxT3U2z0W0+hjENzDiS1iCtH8+zesdDdFxuQtxjJHYg==",
+      "packageIdentity": "@number0/iroh-linux-arm64-gnu@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-arm64-gnu/-/iroh-linux-arm64-gnu-1.2.0.tgz",
+      "sha256": "250161a02ac8f86f318da007eb3dffcdae3c1eece5dafa5b4e4df7e96378dbcd",
+      "sizeBytes": 7059358
     },
-    "@number0/iroh-linux-arm64-musl@1.1.0": {
+    "@number0/iroh-linux-arm64-musl@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-4ZS/U2L4+zk2E5cn5WmxxuUDTkdwWiyxRq0NFArRQNFbuH7mjtQok2aDIbOIFOIrTTB4x1hwb4Gt0OJw4om4SQ==",
-      "packageIdentity": "@number0/iroh-linux-arm64-musl@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-arm64-musl/-/iroh-linux-arm64-musl-1.1.0.tgz",
-      "sha256": "5f7aa93ed43685480333f019db44e8055a3828a5f58276b21c6396153c8cd9e6",
-      "sizeBytes": 6543540
+      "integrity": "sha512-YgCWpz80VOTJRtAUsTKFgLYtd7tfWwrRCD0uk3/xG4z+AjiY5c49toeDFTJJ/3SF5Q8qmjWGjpcUk6B1E55D4w==",
+      "packageIdentity": "@number0/iroh-linux-arm64-musl@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-arm64-musl/-/iroh-linux-arm64-musl-1.2.0.tgz",
+      "sha256": "882b093a210d87a2cd159496c3e464f9b12bff3ce3e2a38970940451d7a5e2e6",
+      "sizeBytes": 6352575
     },
-    "@number0/iroh-linux-x64-gnu@1.1.0": {
+    "@number0/iroh-linux-x64-gnu@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-P2mo734gUjrfJgwbma1fHAyfeWqtY5IHTx53b1peei2/05JKZ2JJ4LS/YzI4qYW20mVtLKD9GS0T3q/iFYVC9Q==",
-      "packageIdentity": "@number0/iroh-linux-x64-gnu@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-x64-gnu/-/iroh-linux-x64-gnu-1.1.0.tgz",
-      "sha256": "b1407978f4e67f3061ad09e9dbe85a2a9f649dc1da1a37046bcb45f59d6635d5",
-      "sizeBytes": 7464158
+      "integrity": "sha512-SkZUe/dqv7J1kY3Af0Cu07ldfdstEDOz6F3yIKwMw/EpabhaE3fvdDbiDQoiMxbwgIiJMspChHRMZeC88Td3QQ==",
+      "packageIdentity": "@number0/iroh-linux-x64-gnu@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-x64-gnu/-/iroh-linux-x64-gnu-1.2.0.tgz",
+      "sha256": "9a136d7ce91813100b4be239565603d2f2f1c8f2fa6a2ac04b87bf8b7fd53423",
+      "sizeBytes": 7253550
     },
-    "@number0/iroh-linux-x64-musl@1.1.0": {
+    "@number0/iroh-linux-x64-musl@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-GTnr8v59AeS5iGmXLyqcgLCsTAFW2w6tdfDzjyyCYr6iO3h4vZuBv9HG3CwaVU+vOzzig9ojDzauDLgl96nniw==",
-      "packageIdentity": "@number0/iroh-linux-x64-musl@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-x64-musl/-/iroh-linux-x64-musl-1.1.0.tgz",
-      "sha256": "08586fb54225ca28da282f95060e1512f669b0980d1a3410fc437509d521dcb0",
-      "sizeBytes": 6886043
+      "integrity": "sha512-UnZHStWdFZgylftmX2IHF+VKkrkbEhK+amkOf7A9Z3JPrqkbF5em3UW3uyDK3qfhcc9Ijc3nnYKxym+BkOLPjQ==",
+      "packageIdentity": "@number0/iroh-linux-x64-musl@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh-linux-x64-musl/-/iroh-linux-x64-musl-1.2.0.tgz",
+      "sha256": "65894f063191b664529bc86bd6b51a991f24da48de841fd15f463e7e3d721112",
+      "sizeBytes": 6716669
     },
-    "@number0/iroh-win32-arm64-msvc@1.1.0": {
+    "@number0/iroh-win32-arm64-msvc@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-LvG4Vcw8D7tFAxZpuZsh6rmyW1YmtS3McDIQjEUNhf9VNBFzQ7WHyEIxdr1GAg/HvC8rmPJ1MQBM24RCDbdUew==",
-      "packageIdentity": "@number0/iroh-win32-arm64-msvc@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh-win32-arm64-msvc/-/iroh-win32-arm64-msvc-1.1.0.tgz",
-      "sha256": "8115ef86dd0d8d74b813ec7482ba92256933455a0141078ee658a67ef545f875",
-      "sizeBytes": 6265170
+      "integrity": "sha512-2srn9OquRffLD1bQiCDRLr3T1yxmc9xc3k4oLgEMWU+lZnaMONRS2r46cTXN1b/bGsSc82TjGCO/urauXZjQcQ==",
+      "packageIdentity": "@number0/iroh-win32-arm64-msvc@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh-win32-arm64-msvc/-/iroh-win32-arm64-msvc-1.2.0.tgz",
+      "sha256": "5021aaddab081190e113c46138810e7a672cfcae39f166e942483a896c481b8a",
+      "sizeBytes": 5854532
     },
-    "@number0/iroh-win32-x64-msvc@1.1.0": {
+    "@number0/iroh-win32-x64-msvc@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-1eSztLtesLu2tHdAgr9KNPBsSVdiz2+MDHNvCVDtH+UQAN8F+21YqAAbRJB0ctBvB5zcGeTwYawGaqVMTyRVJg==",
-      "packageIdentity": "@number0/iroh-win32-x64-msvc@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh-win32-x64-msvc/-/iroh-win32-x64-msvc-1.1.0.tgz",
-      "sha256": "4f6348e7cecd4eb92b95d8696a264e9ac2c750cb6e47f10cc4beb910c1970bf9",
-      "sizeBytes": 6616922
+      "integrity": "sha512-3ltCadoaZzrRM9OmPcfwPpqwF/DBXlzhwsOIXITtpFEFfRISgvbqyhmMCaiumpyXxFeGTCfpwvUJ40i+sE0sVQ==",
+      "packageIdentity": "@number0/iroh-win32-x64-msvc@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh-win32-x64-msvc/-/iroh-win32-x64-msvc-1.2.0.tgz",
+      "sha256": "ea18ba07b59143f8ffdc868965c8824c130a5a0a52876e54cb45090bcefb16f8",
+      "sizeBytes": 6214729
     },
-    "@number0/iroh@1.1.0": {
+    "@number0/iroh@1.2.0": {
       "bins": {},
       "classification": "public",
-      "integrity": "sha512-DlrJ4Sza5MiI+WwQg63lg+7eSbxlfQR2Bd+wVDjo7XTqenALD2OCRoSfPTuD12IhcvDbVHr4l7qH48DilocqYA==",
-      "packageIdentity": "@number0/iroh@1.1.0",
-      "registryUrl": "https://registry.npmjs.org/@number0/iroh/-/iroh-1.1.0.tgz",
-      "sha256": "b243921359af6d82953159d8e18615e25a68cd8328ba413dd02e5f675548450e",
-      "sizeBytes": 22000
+      "integrity": "sha512-pZoVnL+8nK4DQG3owF5UQ/LcIjg7m2Ue1oeEUEhLsNt9RHtEFxiASNSPopOdsRfjRimJ/e6zjQ0k3iYE6N1hZQ==",
+      "packageIdentity": "@number0/iroh@1.2.0",
+      "registryUrl": "https://registry.npmjs.org/@number0/iroh/-/iroh-1.2.0.tgz",
+      "sha256": "1d6400347098d29e2f7848d8a5179159169f4ac64a567dd6fff6d12ecd58cb64",
+      "sizeBytes": 25055
     },
     "@octokit/auth-token@6.0.0": {
       "bins": {},
@@ -7277,5 +7277,5 @@
   "source": "pnpm-lock.yaml",
   "generator": "buck2/dependencies/pnpm-lock.sha256.json.genie.ts",
   "regenerate": "devenv tasks run genie:run",
-  "fingerprint": "sha256:3dfd702cca99e86478b96ab18e05801e39a55500831dba485f4cff5bf3422066"
+  "fingerprint": "sha256:54838b36303877103dac1c7942444a38ba43f9a1a0e8945f4ed8651f074a3343"
 }

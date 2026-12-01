@@ -8,7 +8,7 @@
     "conformance/SwiftTests.template.swift"
   ],
   "toolchain": "effect@4.1.0; closed-wire-profile-v1",
-  "sha256": "67a8434346702e97bd00b0958d7635aee1548cd48adbbe6795d9d25711830f6e",
+  "sha256": "d151e10c1c61870f464fd28daa4e66442721dddd151499e48a12c557d45794be",
   "outputs": [
     "*.schema.json",
     "vectors.json",

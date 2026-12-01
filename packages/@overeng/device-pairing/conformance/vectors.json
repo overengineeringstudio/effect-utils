@@ -18,8 +18,56 @@
     {
       "name": "multi-transport",
       "kind": "Invitation",
-      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\"},{\"kind\":\"fabric\",\"node\":\"example-node\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\"}]}",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"https://media.example\"},{\"kind\":\"fabric\",\"node\":\"example-node\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\"}]}",
       "valid": true
+    },
+    {
+      "name": "iroh-only",
+      "kind": "Invitation",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"https://media.example\"}]}",
+      "valid": true
+    },
+    {
+      "name": "iroh-loopback-media",
+      "kind": "Invitation",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"http://localhost:8787\"}]}",
+      "valid": true
+    },
+    {
+      "name": "iroh-missing-ticket",
+      "kind": "Invitation",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\",\"mediaUrl\":\"https://media.example\"}]}",
+      "valid": false
+    },
+    {
+      "name": "iroh-empty-ticket",
+      "kind": "Invitation",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\",\"ticket\":\"\",\"mediaUrl\":\"https://media.example\"}]}",
+      "valid": false
+    },
+    {
+      "name": "iroh-long-ticket",
+      "kind": "Invitation",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\",\"ticket\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaUrl\":\"https://media.example\"}]}",
+      "valid": false
+    },
+    {
+      "name": "iroh-missing-media",
+      "kind": "Invitation",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\",\"ticket\":\"endpointexample\"}]}",
+      "valid": false
+    },
+    {
+      "name": "iroh-unsafe-media",
+      "kind": "Invitation",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"http://example.com\"}]}",
+      "valid": false
+    },
+    {
+      "name": "iroh-query-media",
+      "kind": "Invitation",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"https://media.example?token=x\"}]}",
+      "valid": false
     },
     {
       "name": "wrong-version",
@@ -150,38 +198,44 @@
     {
       "name": "bad-pin-undefined",
       "kind": "Invitation",
-      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\"}]}",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"https://media.example\"}]}",
       "valid": false
     },
     {
       "name": "bad-pin-sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "kind": "Invitation",
-      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"https://media.example\"}]}",
       "valid": false
     },
     {
       "name": "bad-pin-sha256:abc",
       "kind": "Invitation",
-      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:abc\"}]}",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:abc\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"https://media.example\"}]}",
       "valid": false
     },
     {
       "name": "bad-pin-sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0=",
       "kind": "Invitation",
-      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0=\"}]}",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0=\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"https://media.example\"}]}",
       "valid": false
     },
     {
       "name": "bad-pin-sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXENB",
       "kind": "Invitation",
-      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXENB\"}]}",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXENB\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"https://media.example\"}]}",
       "valid": false
     },
     {
       "name": "iroh-bad-identity",
       "kind": "Invitation",
-      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"x\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\"}]}",
+      "json": "{\"type\":\"device-pairing.invitation\",\"version\":1,\"app\":\"dev.schickling.infodiet.listen\",\"id\":\"12345678-1234-1234-1234-123456789abc\",\"code\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"expiresAt\":1796069100000,\"endpoints\":[{\"kind\":\"https\",\"url\":\"https://pair.example\"},{\"kind\":\"iroh\",\"nodeId\":\"x\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"https://media.example\"}]}",
       "valid": false
+    },
+    {
+      "name": "redeemed-iroh",
+      "kind": "Redeemed",
+      "json": "{\"deviceId\":\"87654321-1234-1234-1234-123456789abc\",\"token\":\"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC\",\"endpoint\":{\"kind\":\"iroh\",\"nodeId\":\"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\",\"fingerprint\":\"sha256:Yw3NKWbEM2aRElRIu7JbT_QSpJxzLbLIq8G4WBvXEN0\",\"ticket\":\"endpointexample\",\"mediaUrl\":\"https://media.example\"}}",
+      "valid": true
     },
     {
       "name": "oversize",

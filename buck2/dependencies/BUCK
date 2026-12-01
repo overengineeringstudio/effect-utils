@@ -3,7 +3,7 @@
 
 # Generated file - DO NOT EDIT
 # Source: pnpm-lock.yaml
-# Store fingerprint: sha256:899ea360149fa7ddcedcd0601f8b36611e6c9e42a1265fb6e7e04430dabf769b
+# Store fingerprint: sha256:8051850241258ccc6e8db0c3f2c27ea5094a99e8a12a873f4d31255e388bf88c
 
 load("//buck2:materialization.bzl", "export_materialization_inputs")
 load("//buck2:static_checks.bzl", "static_source_set")
@@ -1523,121 +1523,121 @@ pnpm_package(
 )
 
 pnpm_package(
-    name = "package_number0_iroh_android_arm_eabi_1_1_0_fde2d9e0ed88",
+    name = "package_number0_iroh_android_arm_eabi_1_2_0_9c7310045a9b",
     package_name = "@number0/iroh-android-arm-eabi",
-    url = "https://registry.npmjs.org/@number0/iroh-android-arm-eabi/-/iroh-android-arm-eabi-1.1.0.tgz",
-    sha256 = "1f025014e4b9fe00f8f173df6751118e4ce56b5b539c0585706a0159321ecc88",
-    size_bytes = 6433037,
+    url = "https://registry.npmjs.org/@number0/iroh-android-arm-eabi/-/iroh-android-arm-eabi-1.2.0.tgz",
+    sha256 = "b4145e2ef90c3de2f9aa307f69eb8f7ef5b2d9a7bb0a157e57e370a7d15487f0",
+    size_bytes = 6006901,
     bins = {
     },
 )
 
 pnpm_package(
-    name = "package_number0_iroh_android_arm64_1_1_0_cd7e429de9d1",
+    name = "package_number0_iroh_android_arm64_1_2_0_25b2a5b091e5",
     package_name = "@number0/iroh-android-arm64",
-    url = "https://registry.npmjs.org/@number0/iroh-android-arm64/-/iroh-android-arm64-1.1.0.tgz",
-    sha256 = "aa3bc9fe47f107d304f0c0b901a4a1548bdaa96a8e42a0ab2826706292106fae",
-    size_bytes = 6927214,
+    url = "https://registry.npmjs.org/@number0/iroh-android-arm64/-/iroh-android-arm64-1.2.0.tgz",
+    sha256 = "a2dd361ec9b16ae80427b6dfa3bb0500feaf2dd547f9db3a94343b2848b46272",
+    size_bytes = 6527912,
     bins = {
     },
 )
 
 pnpm_package(
-    name = "package_number0_iroh_darwin_arm64_1_1_0_ce069bb76980",
+    name = "package_number0_iroh_darwin_arm64_1_2_0_e509982f3306",
     package_name = "@number0/iroh-darwin-arm64",
-    url = "https://registry.npmjs.org/@number0/iroh-darwin-arm64/-/iroh-darwin-arm64-1.1.0.tgz",
-    sha256 = "12a238c6ae9b4564227072ca679a24ac02b343c01d365025b4795f614b316f50",
-    size_bytes = 5799208,
+    url = "https://registry.npmjs.org/@number0/iroh-darwin-arm64/-/iroh-darwin-arm64-1.2.0.tgz",
+    sha256 = "62f512a7fb72851290268a420ab6d0e28705ca435fdb11a04a43062eb6b27644",
+    size_bytes = 5418197,
     bins = {
     },
 )
 
 pnpm_package(
-    name = "package_number0_iroh_linux_arm_gnueabihf_1_1_0_7b25c8fa29b9",
+    name = "package_number0_iroh_linux_arm_gnueabihf_1_2_0_c327b3a3a4bb",
     package_name = "@number0/iroh-linux-arm-gnueabihf",
-    url = "https://registry.npmjs.org/@number0/iroh-linux-arm-gnueabihf/-/iroh-linux-arm-gnueabihf-1.1.0.tgz",
-    sha256 = "718bdc809f2a4c4d69dd94eede3b5f2c9270439e322b1f5ad16d5e0def73fa3d",
-    size_bytes = 7573913,
+    url = "https://registry.npmjs.org/@number0/iroh-linux-arm-gnueabihf/-/iroh-linux-arm-gnueabihf-1.2.0.tgz",
+    sha256 = "f7bd15bc4c973a5d983845ad2461446a47487b65ea4afd30ef7b85f445009974",
+    size_bytes = 7349094,
     bins = {
     },
 )
 
 pnpm_package(
-    name = "package_number0_iroh_linux_arm_musleabihf_1_1_0_10400269535d",
+    name = "package_number0_iroh_linux_arm_musleabihf_1_2_0_439706a6a2d4",
     package_name = "@number0/iroh-linux-arm-musleabihf",
-    url = "https://registry.npmjs.org/@number0/iroh-linux-arm-musleabihf/-/iroh-linux-arm-musleabihf-1.1.0.tgz",
-    sha256 = "f40bcd41dea3656df066bb912136bcf074f3df937fa04e40fd9679f72a4a7b5e",
-    size_bytes = 7544087,
+    url = "https://registry.npmjs.org/@number0/iroh-linux-arm-musleabihf/-/iroh-linux-arm-musleabihf-1.2.0.tgz",
+    sha256 = "78586ed8a15626f6d683e0d4ef91bb0ce734e4a6cdfb20ec01f38aceb27441e1",
+    size_bytes = 7304505,
     bins = {
     },
 )
 
 pnpm_package(
-    name = "package_number0_iroh_linux_arm64_gnu_1_1_0_7961c958dcbe",
+    name = "package_number0_iroh_linux_arm64_gnu_1_2_0_b648debf52cb",
     package_name = "@number0/iroh-linux-arm64-gnu",
-    url = "https://registry.npmjs.org/@number0/iroh-linux-arm64-gnu/-/iroh-linux-arm64-gnu-1.1.0.tgz",
-    sha256 = "3ad94e90f6c9777c4b93b1fb22c0a92e50c938967bc020b6ea2d538f7c9430e8",
-    size_bytes = 7288780,
+    url = "https://registry.npmjs.org/@number0/iroh-linux-arm64-gnu/-/iroh-linux-arm64-gnu-1.2.0.tgz",
+    sha256 = "250161a02ac8f86f318da007eb3dffcdae3c1eece5dafa5b4e4df7e96378dbcd",
+    size_bytes = 7059358,
     bins = {
     },
 )
 
 pnpm_package(
-    name = "package_number0_iroh_linux_arm64_musl_1_1_0_b909b74b5f7d",
+    name = "package_number0_iroh_linux_arm64_musl_1_2_0_108f473a8996",
     package_name = "@number0/iroh-linux-arm64-musl",
-    url = "https://registry.npmjs.org/@number0/iroh-linux-arm64-musl/-/iroh-linux-arm64-musl-1.1.0.tgz",
-    sha256 = "5f7aa93ed43685480333f019db44e8055a3828a5f58276b21c6396153c8cd9e6",
-    size_bytes = 6543540,
+    url = "https://registry.npmjs.org/@number0/iroh-linux-arm64-musl/-/iroh-linux-arm64-musl-1.2.0.tgz",
+    sha256 = "882b093a210d87a2cd159496c3e464f9b12bff3ce3e2a38970940451d7a5e2e6",
+    size_bytes = 6352575,
     bins = {
     },
 )
 
 pnpm_package(
-    name = "package_number0_iroh_linux_x64_gnu_1_1_0_7796493391c2",
+    name = "package_number0_iroh_linux_x64_gnu_1_2_0_a188e58bf338",
     package_name = "@number0/iroh-linux-x64-gnu",
-    url = "https://registry.npmjs.org/@number0/iroh-linux-x64-gnu/-/iroh-linux-x64-gnu-1.1.0.tgz",
-    sha256 = "b1407978f4e67f3061ad09e9dbe85a2a9f649dc1da1a37046bcb45f59d6635d5",
-    size_bytes = 7464158,
+    url = "https://registry.npmjs.org/@number0/iroh-linux-x64-gnu/-/iroh-linux-x64-gnu-1.2.0.tgz",
+    sha256 = "9a136d7ce91813100b4be239565603d2f2f1c8f2fa6a2ac04b87bf8b7fd53423",
+    size_bytes = 7253550,
     bins = {
     },
 )
 
 pnpm_package(
-    name = "package_number0_iroh_linux_x64_musl_1_1_0_4fcde50b08c5",
+    name = "package_number0_iroh_linux_x64_musl_1_2_0_37df2375f148",
     package_name = "@number0/iroh-linux-x64-musl",
-    url = "https://registry.npmjs.org/@number0/iroh-linux-x64-musl/-/iroh-linux-x64-musl-1.1.0.tgz",
-    sha256 = "08586fb54225ca28da282f95060e1512f669b0980d1a3410fc437509d521dcb0",
-    size_bytes = 6886043,
+    url = "https://registry.npmjs.org/@number0/iroh-linux-x64-musl/-/iroh-linux-x64-musl-1.2.0.tgz",
+    sha256 = "65894f063191b664529bc86bd6b51a991f24da48de841fd15f463e7e3d721112",
+    size_bytes = 6716669,
     bins = {
     },
 )
 
 pnpm_package(
-    name = "package_number0_iroh_win32_arm64_msvc_1_1_0_afc2ecbac273",
+    name = "package_number0_iroh_win32_arm64_msvc_1_2_0_f6ec95e72a1f",
     package_name = "@number0/iroh-win32-arm64-msvc",
-    url = "https://registry.npmjs.org/@number0/iroh-win32-arm64-msvc/-/iroh-win32-arm64-msvc-1.1.0.tgz",
-    sha256 = "8115ef86dd0d8d74b813ec7482ba92256933455a0141078ee658a67ef545f875",
-    size_bytes = 6265170,
+    url = "https://registry.npmjs.org/@number0/iroh-win32-arm64-msvc/-/iroh-win32-arm64-msvc-1.2.0.tgz",
+    sha256 = "5021aaddab081190e113c46138810e7a672cfcae39f166e942483a896c481b8a",
+    size_bytes = 5854532,
     bins = {
     },
 )
 
 pnpm_package(
-    name = "package_number0_iroh_win32_x64_msvc_1_1_0_b2afd1aebde2",
+    name = "package_number0_iroh_win32_x64_msvc_1_2_0_d702752ce99f",
     package_name = "@number0/iroh-win32-x64-msvc",
-    url = "https://registry.npmjs.org/@number0/iroh-win32-x64-msvc/-/iroh-win32-x64-msvc-1.1.0.tgz",
-    sha256 = "4f6348e7cecd4eb92b95d8696a264e9ac2c750cb6e47f10cc4beb910c1970bf9",
-    size_bytes = 6616922,
+    url = "https://registry.npmjs.org/@number0/iroh-win32-x64-msvc/-/iroh-win32-x64-msvc-1.2.0.tgz",
+    sha256 = "ea18ba07b59143f8ffdc868965c8824c130a5a0a52876e54cb45090bcefb16f8",
+    size_bytes = 6214729,
     bins = {
     },
 )
 
 pnpm_package(
-    name = "package_number0_iroh_1_1_0_9e74437579c7",
+    name = "package_number0_iroh_1_2_0_5ecd7890e9fa",
     package_name = "@number0/iroh",
-    url = "https://registry.npmjs.org/@number0/iroh/-/iroh-1.1.0.tgz",
-    sha256 = "b243921359af6d82953159d8e18615e25a68cd8328ba413dd02e5f675548450e",
-    size_bytes = 22000,
+    url = "https://registry.npmjs.org/@number0/iroh/-/iroh-1.2.0.tgz",
+    sha256 = "1d6400347098d29e2f7848d8a5179159169f4ac64a567dd6fff6d12ecd58cb64",
+    size_bytes = 25055,
     bins = {
     },
 )
@@ -10361,15 +10361,15 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_android_arm_eabi_1_1_0_fde2d9e0ed88",
-    package = ":package_number0_iroh_android_arm_eabi_1_1_0_fde2d9e0ed88",
-    store_key = "@number0+iroh-android-arm-eabi@1.1.0",
+    name = "entry_number0_iroh_android_arm_eabi_1_2_0_9c7310045a9b",
+    package = ":package_number0_iroh_android_arm_eabi_1_2_0_9c7310045a9b",
+    store_key = "@number0+iroh-android-arm-eabi@1.2.0",
     runtime = ":assemble-store.ts",
     unavailable_by_platform = {
-        "javascript_portable": "entry @number0/iroh-android-arm-eabi@1.1.0 has no complete required dependency closure on javascript_portable",
-        "linux_aarch64": "entry @number0/iroh-android-arm-eabi@1.1.0 has no complete required dependency closure on linux_aarch64",
-        "linux_x86_64": "entry @number0/iroh-android-arm-eabi@1.1.0 has no complete required dependency closure on linux_x86_64",
-        "macos_aarch64": "entry @number0/iroh-android-arm-eabi@1.1.0 has no complete required dependency closure on macos_aarch64",
+        "javascript_portable": "entry @number0/iroh-android-arm-eabi@1.2.0 has no complete required dependency closure on javascript_portable",
+        "linux_aarch64": "entry @number0/iroh-android-arm-eabi@1.2.0 has no complete required dependency closure on linux_aarch64",
+        "linux_x86_64": "entry @number0/iroh-android-arm-eabi@1.2.0 has no complete required dependency closure on linux_x86_64",
+        "macos_aarch64": "entry @number0/iroh-android-arm-eabi@1.2.0 has no complete required dependency closure on macos_aarch64",
     },
     dependencies = {
     },
@@ -10377,15 +10377,15 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_android_arm64_1_1_0_cd7e429de9d1",
-    package = ":package_number0_iroh_android_arm64_1_1_0_cd7e429de9d1",
-    store_key = "@number0+iroh-android-arm64@1.1.0",
+    name = "entry_number0_iroh_android_arm64_1_2_0_25b2a5b091e5",
+    package = ":package_number0_iroh_android_arm64_1_2_0_25b2a5b091e5",
+    store_key = "@number0+iroh-android-arm64@1.2.0",
     runtime = ":assemble-store.ts",
     unavailable_by_platform = {
-        "javascript_portable": "entry @number0/iroh-android-arm64@1.1.0 has no complete required dependency closure on javascript_portable",
-        "linux_aarch64": "entry @number0/iroh-android-arm64@1.1.0 has no complete required dependency closure on linux_aarch64",
-        "linux_x86_64": "entry @number0/iroh-android-arm64@1.1.0 has no complete required dependency closure on linux_x86_64",
-        "macos_aarch64": "entry @number0/iroh-android-arm64@1.1.0 has no complete required dependency closure on macos_aarch64",
+        "javascript_portable": "entry @number0/iroh-android-arm64@1.2.0 has no complete required dependency closure on javascript_portable",
+        "linux_aarch64": "entry @number0/iroh-android-arm64@1.2.0 has no complete required dependency closure on linux_aarch64",
+        "linux_x86_64": "entry @number0/iroh-android-arm64@1.2.0 has no complete required dependency closure on linux_x86_64",
+        "macos_aarch64": "entry @number0/iroh-android-arm64@1.2.0 has no complete required dependency closure on macos_aarch64",
     },
     dependencies = {
     },
@@ -10393,14 +10393,14 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_darwin_arm64_1_1_0_ce069bb76980",
-    package = ":package_number0_iroh_darwin_arm64_1_1_0_ce069bb76980",
-    store_key = "@number0+iroh-darwin-arm64@1.1.0",
+    name = "entry_number0_iroh_darwin_arm64_1_2_0_e509982f3306",
+    package = ":package_number0_iroh_darwin_arm64_1_2_0_e509982f3306",
+    store_key = "@number0+iroh-darwin-arm64@1.2.0",
     runtime = ":assemble-store.ts",
     unavailable_by_platform = {
-        "javascript_portable": "entry @number0/iroh-darwin-arm64@1.1.0 has no complete required dependency closure on javascript_portable",
-        "linux_aarch64": "entry @number0/iroh-darwin-arm64@1.1.0 has no complete required dependency closure on linux_aarch64",
-        "linux_x86_64": "entry @number0/iroh-darwin-arm64@1.1.0 has no complete required dependency closure on linux_x86_64",
+        "javascript_portable": "entry @number0/iroh-darwin-arm64@1.2.0 has no complete required dependency closure on javascript_portable",
+        "linux_aarch64": "entry @number0/iroh-darwin-arm64@1.2.0 has no complete required dependency closure on linux_aarch64",
+        "linux_x86_64": "entry @number0/iroh-darwin-arm64@1.2.0 has no complete required dependency closure on linux_x86_64",
         "macos_aarch64": "",
     },
     dependencies = {
@@ -10409,15 +10409,15 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_linux_arm_gnueabihf_1_1_0_7b25c8fa29b9",
-    package = ":package_number0_iroh_linux_arm_gnueabihf_1_1_0_7b25c8fa29b9",
-    store_key = "@number0+iroh-linux-arm-gnueabihf@1.1.0",
+    name = "entry_number0_iroh_linux_arm_gnueabihf_1_2_0_c327b3a3a4bb",
+    package = ":package_number0_iroh_linux_arm_gnueabihf_1_2_0_c327b3a3a4bb",
+    store_key = "@number0+iroh-linux-arm-gnueabihf@1.2.0",
     runtime = ":assemble-store.ts",
     unavailable_by_platform = {
-        "javascript_portable": "entry @number0/iroh-linux-arm-gnueabihf@1.1.0 has no complete required dependency closure on javascript_portable",
-        "linux_aarch64": "entry @number0/iroh-linux-arm-gnueabihf@1.1.0 has no complete required dependency closure on linux_aarch64",
-        "linux_x86_64": "entry @number0/iroh-linux-arm-gnueabihf@1.1.0 has no complete required dependency closure on linux_x86_64",
-        "macos_aarch64": "entry @number0/iroh-linux-arm-gnueabihf@1.1.0 has no complete required dependency closure on macos_aarch64",
+        "javascript_portable": "entry @number0/iroh-linux-arm-gnueabihf@1.2.0 has no complete required dependency closure on javascript_portable",
+        "linux_aarch64": "entry @number0/iroh-linux-arm-gnueabihf@1.2.0 has no complete required dependency closure on linux_aarch64",
+        "linux_x86_64": "entry @number0/iroh-linux-arm-gnueabihf@1.2.0 has no complete required dependency closure on linux_x86_64",
+        "macos_aarch64": "entry @number0/iroh-linux-arm-gnueabihf@1.2.0 has no complete required dependency closure on macos_aarch64",
     },
     dependencies = {
     },
@@ -10425,15 +10425,15 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_linux_arm_musleabihf_1_1_0_10400269535d",
-    package = ":package_number0_iroh_linux_arm_musleabihf_1_1_0_10400269535d",
-    store_key = "@number0+iroh-linux-arm-musleabihf@1.1.0",
+    name = "entry_number0_iroh_linux_arm_musleabihf_1_2_0_439706a6a2d4",
+    package = ":package_number0_iroh_linux_arm_musleabihf_1_2_0_439706a6a2d4",
+    store_key = "@number0+iroh-linux-arm-musleabihf@1.2.0",
     runtime = ":assemble-store.ts",
     unavailable_by_platform = {
-        "javascript_portable": "entry @number0/iroh-linux-arm-musleabihf@1.1.0 has no complete required dependency closure on javascript_portable",
-        "linux_aarch64": "entry @number0/iroh-linux-arm-musleabihf@1.1.0 has no complete required dependency closure on linux_aarch64",
-        "linux_x86_64": "entry @number0/iroh-linux-arm-musleabihf@1.1.0 has no complete required dependency closure on linux_x86_64",
-        "macos_aarch64": "entry @number0/iroh-linux-arm-musleabihf@1.1.0 has no complete required dependency closure on macos_aarch64",
+        "javascript_portable": "entry @number0/iroh-linux-arm-musleabihf@1.2.0 has no complete required dependency closure on javascript_portable",
+        "linux_aarch64": "entry @number0/iroh-linux-arm-musleabihf@1.2.0 has no complete required dependency closure on linux_aarch64",
+        "linux_x86_64": "entry @number0/iroh-linux-arm-musleabihf@1.2.0 has no complete required dependency closure on linux_x86_64",
+        "macos_aarch64": "entry @number0/iroh-linux-arm-musleabihf@1.2.0 has no complete required dependency closure on macos_aarch64",
     },
     dependencies = {
     },
@@ -10441,15 +10441,15 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_linux_arm64_gnu_1_1_0_7961c958dcbe",
-    package = ":package_number0_iroh_linux_arm64_gnu_1_1_0_7961c958dcbe",
-    store_key = "@number0+iroh-linux-arm64-gnu@1.1.0",
+    name = "entry_number0_iroh_linux_arm64_gnu_1_2_0_b648debf52cb",
+    package = ":package_number0_iroh_linux_arm64_gnu_1_2_0_b648debf52cb",
+    store_key = "@number0+iroh-linux-arm64-gnu@1.2.0",
     runtime = ":assemble-store.ts",
     unavailable_by_platform = {
-        "javascript_portable": "entry @number0/iroh-linux-arm64-gnu@1.1.0 has no complete required dependency closure on javascript_portable",
+        "javascript_portable": "entry @number0/iroh-linux-arm64-gnu@1.2.0 has no complete required dependency closure on javascript_portable",
         "linux_aarch64": "",
-        "linux_x86_64": "entry @number0/iroh-linux-arm64-gnu@1.1.0 has no complete required dependency closure on linux_x86_64",
-        "macos_aarch64": "entry @number0/iroh-linux-arm64-gnu@1.1.0 has no complete required dependency closure on macos_aarch64",
+        "linux_x86_64": "entry @number0/iroh-linux-arm64-gnu@1.2.0 has no complete required dependency closure on linux_x86_64",
+        "macos_aarch64": "entry @number0/iroh-linux-arm64-gnu@1.2.0 has no complete required dependency closure on macos_aarch64",
     },
     dependencies = {
     },
@@ -10457,15 +10457,15 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_linux_arm64_musl_1_1_0_b909b74b5f7d",
-    package = ":package_number0_iroh_linux_arm64_musl_1_1_0_b909b74b5f7d",
-    store_key = "@number0+iroh-linux-arm64-musl@1.1.0",
+    name = "entry_number0_iroh_linux_arm64_musl_1_2_0_108f473a8996",
+    package = ":package_number0_iroh_linux_arm64_musl_1_2_0_108f473a8996",
+    store_key = "@number0+iroh-linux-arm64-musl@1.2.0",
     runtime = ":assemble-store.ts",
     unavailable_by_platform = {
-        "javascript_portable": "entry @number0/iroh-linux-arm64-musl@1.1.0 has no complete required dependency closure on javascript_portable",
-        "linux_aarch64": "entry @number0/iroh-linux-arm64-musl@1.1.0 has no complete required dependency closure on linux_aarch64",
-        "linux_x86_64": "entry @number0/iroh-linux-arm64-musl@1.1.0 has no complete required dependency closure on linux_x86_64",
-        "macos_aarch64": "entry @number0/iroh-linux-arm64-musl@1.1.0 has no complete required dependency closure on macos_aarch64",
+        "javascript_portable": "entry @number0/iroh-linux-arm64-musl@1.2.0 has no complete required dependency closure on javascript_portable",
+        "linux_aarch64": "entry @number0/iroh-linux-arm64-musl@1.2.0 has no complete required dependency closure on linux_aarch64",
+        "linux_x86_64": "entry @number0/iroh-linux-arm64-musl@1.2.0 has no complete required dependency closure on linux_x86_64",
+        "macos_aarch64": "entry @number0/iroh-linux-arm64-musl@1.2.0 has no complete required dependency closure on macos_aarch64",
     },
     dependencies = {
     },
@@ -10473,15 +10473,15 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_linux_x64_gnu_1_1_0_7796493391c2",
-    package = ":package_number0_iroh_linux_x64_gnu_1_1_0_7796493391c2",
-    store_key = "@number0+iroh-linux-x64-gnu@1.1.0",
+    name = "entry_number0_iroh_linux_x64_gnu_1_2_0_a188e58bf338",
+    package = ":package_number0_iroh_linux_x64_gnu_1_2_0_a188e58bf338",
+    store_key = "@number0+iroh-linux-x64-gnu@1.2.0",
     runtime = ":assemble-store.ts",
     unavailable_by_platform = {
-        "javascript_portable": "entry @number0/iroh-linux-x64-gnu@1.1.0 has no complete required dependency closure on javascript_portable",
-        "linux_aarch64": "entry @number0/iroh-linux-x64-gnu@1.1.0 has no complete required dependency closure on linux_aarch64",
+        "javascript_portable": "entry @number0/iroh-linux-x64-gnu@1.2.0 has no complete required dependency closure on javascript_portable",
+        "linux_aarch64": "entry @number0/iroh-linux-x64-gnu@1.2.0 has no complete required dependency closure on linux_aarch64",
         "linux_x86_64": "",
-        "macos_aarch64": "entry @number0/iroh-linux-x64-gnu@1.1.0 has no complete required dependency closure on macos_aarch64",
+        "macos_aarch64": "entry @number0/iroh-linux-x64-gnu@1.2.0 has no complete required dependency closure on macos_aarch64",
     },
     dependencies = {
     },
@@ -10489,15 +10489,15 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_linux_x64_musl_1_1_0_4fcde50b08c5",
-    package = ":package_number0_iroh_linux_x64_musl_1_1_0_4fcde50b08c5",
-    store_key = "@number0+iroh-linux-x64-musl@1.1.0",
+    name = "entry_number0_iroh_linux_x64_musl_1_2_0_37df2375f148",
+    package = ":package_number0_iroh_linux_x64_musl_1_2_0_37df2375f148",
+    store_key = "@number0+iroh-linux-x64-musl@1.2.0",
     runtime = ":assemble-store.ts",
     unavailable_by_platform = {
-        "javascript_portable": "entry @number0/iroh-linux-x64-musl@1.1.0 has no complete required dependency closure on javascript_portable",
-        "linux_aarch64": "entry @number0/iroh-linux-x64-musl@1.1.0 has no complete required dependency closure on linux_aarch64",
-        "linux_x86_64": "entry @number0/iroh-linux-x64-musl@1.1.0 has no complete required dependency closure on linux_x86_64",
-        "macos_aarch64": "entry @number0/iroh-linux-x64-musl@1.1.0 has no complete required dependency closure on macos_aarch64",
+        "javascript_portable": "entry @number0/iroh-linux-x64-musl@1.2.0 has no complete required dependency closure on javascript_portable",
+        "linux_aarch64": "entry @number0/iroh-linux-x64-musl@1.2.0 has no complete required dependency closure on linux_aarch64",
+        "linux_x86_64": "entry @number0/iroh-linux-x64-musl@1.2.0 has no complete required dependency closure on linux_x86_64",
+        "macos_aarch64": "entry @number0/iroh-linux-x64-musl@1.2.0 has no complete required dependency closure on macos_aarch64",
     },
     dependencies = {
     },
@@ -10505,15 +10505,15 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_win32_arm64_msvc_1_1_0_afc2ecbac273",
-    package = ":package_number0_iroh_win32_arm64_msvc_1_1_0_afc2ecbac273",
-    store_key = "@number0+iroh-win32-arm64-msvc@1.1.0",
+    name = "entry_number0_iroh_win32_arm64_msvc_1_2_0_f6ec95e72a1f",
+    package = ":package_number0_iroh_win32_arm64_msvc_1_2_0_f6ec95e72a1f",
+    store_key = "@number0+iroh-win32-arm64-msvc@1.2.0",
     runtime = ":assemble-store.ts",
     unavailable_by_platform = {
-        "javascript_portable": "entry @number0/iroh-win32-arm64-msvc@1.1.0 has no complete required dependency closure on javascript_portable",
-        "linux_aarch64": "entry @number0/iroh-win32-arm64-msvc@1.1.0 has no complete required dependency closure on linux_aarch64",
-        "linux_x86_64": "entry @number0/iroh-win32-arm64-msvc@1.1.0 has no complete required dependency closure on linux_x86_64",
-        "macos_aarch64": "entry @number0/iroh-win32-arm64-msvc@1.1.0 has no complete required dependency closure on macos_aarch64",
+        "javascript_portable": "entry @number0/iroh-win32-arm64-msvc@1.2.0 has no complete required dependency closure on javascript_portable",
+        "linux_aarch64": "entry @number0/iroh-win32-arm64-msvc@1.2.0 has no complete required dependency closure on linux_aarch64",
+        "linux_x86_64": "entry @number0/iroh-win32-arm64-msvc@1.2.0 has no complete required dependency closure on linux_x86_64",
+        "macos_aarch64": "entry @number0/iroh-win32-arm64-msvc@1.2.0 has no complete required dependency closure on macos_aarch64",
     },
     dependencies = {
     },
@@ -10521,15 +10521,15 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_win32_x64_msvc_1_1_0_b2afd1aebde2",
-    package = ":package_number0_iroh_win32_x64_msvc_1_1_0_b2afd1aebde2",
-    store_key = "@number0+iroh-win32-x64-msvc@1.1.0",
+    name = "entry_number0_iroh_win32_x64_msvc_1_2_0_d702752ce99f",
+    package = ":package_number0_iroh_win32_x64_msvc_1_2_0_d702752ce99f",
+    store_key = "@number0+iroh-win32-x64-msvc@1.2.0",
     runtime = ":assemble-store.ts",
     unavailable_by_platform = {
-        "javascript_portable": "entry @number0/iroh-win32-x64-msvc@1.1.0 has no complete required dependency closure on javascript_portable",
-        "linux_aarch64": "entry @number0/iroh-win32-x64-msvc@1.1.0 has no complete required dependency closure on linux_aarch64",
-        "linux_x86_64": "entry @number0/iroh-win32-x64-msvc@1.1.0 has no complete required dependency closure on linux_x86_64",
-        "macos_aarch64": "entry @number0/iroh-win32-x64-msvc@1.1.0 has no complete required dependency closure on macos_aarch64",
+        "javascript_portable": "entry @number0/iroh-win32-x64-msvc@1.2.0 has no complete required dependency closure on javascript_portable",
+        "linux_aarch64": "entry @number0/iroh-win32-x64-msvc@1.2.0 has no complete required dependency closure on linux_aarch64",
+        "linux_x86_64": "entry @number0/iroh-win32-x64-msvc@1.2.0 has no complete required dependency closure on linux_x86_64",
+        "macos_aarch64": "entry @number0/iroh-win32-x64-msvc@1.2.0 has no complete required dependency closure on macos_aarch64",
     },
     dependencies = {
     },
@@ -10537,21 +10537,21 @@ pnpm_store_entry(
 )
 
 pnpm_store_entry(
-    name = "entry_number0_iroh_1_1_0_9e74437579c7",
-    package = ":package_number0_iroh_1_1_0_9e74437579c7",
-    store_key = "@number0+iroh@1.1.0",
+    name = "entry_number0_iroh_1_2_0_5ecd7890e9fa",
+    package = ":package_number0_iroh_1_2_0_5ecd7890e9fa",
+    store_key = "@number0+iroh@1.2.0",
     runtime = ":assemble-store.ts",
     dependencies_by_platform = {
         "javascript_portable": {
         },
         "linux_aarch64": {
-            "@number0/iroh-linux-arm64-gnu": ":entry_number0_iroh_linux_arm64_gnu_1_1_0_7961c958dcbe",
+            "@number0/iroh-linux-arm64-gnu": ":entry_number0_iroh_linux_arm64_gnu_1_2_0_b648debf52cb",
         },
         "linux_x86_64": {
-            "@number0/iroh-linux-x64-gnu": ":entry_number0_iroh_linux_x64_gnu_1_1_0_7796493391c2",
+            "@number0/iroh-linux-x64-gnu": ":entry_number0_iroh_linux_x64_gnu_1_2_0_a188e58bf338",
         },
         "macos_aarch64": {
-            "@number0/iroh-darwin-arm64": ":entry_number0_iroh_darwin_arm64_1_1_0_ce069bb76980",
+            "@number0/iroh-darwin-arm64": ":entry_number0_iroh_darwin_arm64_1_2_0_e509982f3306",
         },
     },
     visibility = ["PUBLIC"],
@@ -38696,7 +38696,7 @@ pnpm_store_view(
     runtime = ":assemble-store.ts",
     direct = {
         "@effect/vitest": "@effect+vitest@4.1.0_effect@4.1.0_patch_hash=69c00e9aaee14e07e25b19745b344724563c7e17bd744e9e41089b40e7_db54201e55fc6184",
-        "@number0/iroh": "@number0+iroh@1.1.0",
+        "@number0/iroh": "@number0+iroh@1.2.0",
         "@types/node": "@types+node@26.5.0",
         "effect": "effect@4.1.0_patch_hash=69c00e9aaee14e07e25b19745b344724563c7e17bd744e9e41089b40e7435815",
         "typescript": "typescript@7.0.2",
@@ -38709,7 +38709,7 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -38780,8 +38780,8 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh-linux-arm64-gnu@1.1.0": ":entry_number0_iroh_linux_arm64_gnu_1_1_0_7961c958dcbe",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh-linux-arm64-gnu@1.2.0": ":entry_number0_iroh_linux_arm64_gnu_1_2_0_b648debf52cb",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -38855,8 +38855,8 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh-linux-x64-gnu@1.1.0": ":entry_number0_iroh_linux_x64_gnu_1_1_0_7796493391c2",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh-linux-x64-gnu@1.2.0": ":entry_number0_iroh_linux_x64_gnu_1_2_0_a188e58bf338",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -38930,8 +38930,8 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh-darwin-arm64@1.1.0": ":entry_number0_iroh_darwin_arm64_1_1_0_ce069bb76980",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh-darwin-arm64@1.2.0": ":entry_number0_iroh_darwin_arm64_1_2_0_e509982f3306",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -39016,7 +39016,7 @@ pnpm_store_view(
     runtime = ":assemble-store.ts",
     direct = {
         "@effect/vitest": "@effect+vitest@4.1.0_effect@4.1.0_patch_hash=69c00e9aaee14e07e25b19745b344724563c7e17bd744e9e41089b40e7_db54201e55fc6184",
-        "@number0/iroh": "@number0+iroh@1.1.0",
+        "@number0/iroh": "@number0+iroh@1.2.0",
         "@types/node": "@types+node@26.5.0",
         "effect": "effect@4.1.0_patch_hash=69c00e9aaee14e07e25b19745b344724563c7e17bd744e9e41089b40e7435815",
         "typescript": "typescript@7.0.2",
@@ -39029,7 +39029,7 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -39100,8 +39100,8 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh-linux-arm64-gnu@1.1.0": ":entry_number0_iroh_linux_arm64_gnu_1_1_0_7961c958dcbe",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh-linux-arm64-gnu@1.2.0": ":entry_number0_iroh_linux_arm64_gnu_1_2_0_b648debf52cb",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -39175,8 +39175,8 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh-linux-x64-gnu@1.1.0": ":entry_number0_iroh_linux_x64_gnu_1_1_0_7796493391c2",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh-linux-x64-gnu@1.2.0": ":entry_number0_iroh_linux_x64_gnu_1_2_0_a188e58bf338",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -39250,8 +39250,8 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh-darwin-arm64@1.1.0": ":entry_number0_iroh_darwin_arm64_1_1_0_ce069bb76980",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh-darwin-arm64@1.2.0": ":entry_number0_iroh_darwin_arm64_1_2_0_e509982f3306",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -39336,7 +39336,7 @@ pnpm_store_view(
     runtime = ":assemble-store.ts",
     direct = {
         "@effect/vitest": "@effect+vitest@4.1.0_effect@4.1.0_patch_hash=69c00e9aaee14e07e25b19745b344724563c7e17bd744e9e41089b40e7_db54201e55fc6184",
-        "@number0/iroh": "@number0+iroh@1.1.0",
+        "@number0/iroh": "@number0+iroh@1.2.0",
         "@types/node": "@types+node@26.5.0",
         "effect": "effect@4.1.0_patch_hash=69c00e9aaee14e07e25b19745b344724563c7e17bd744e9e41089b40e7435815",
         "typescript": "typescript@7.0.2",
@@ -39349,7 +39349,7 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -39420,8 +39420,8 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh-linux-arm64-gnu@1.1.0": ":entry_number0_iroh_linux_arm64_gnu_1_1_0_7961c958dcbe",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh-linux-arm64-gnu@1.2.0": ":entry_number0_iroh_linux_arm64_gnu_1_2_0_b648debf52cb",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -39495,8 +39495,8 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh-linux-x64-gnu@1.1.0": ":entry_number0_iroh_linux_x64_gnu_1_1_0_7796493391c2",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh-linux-x64-gnu@1.2.0": ":entry_number0_iroh_linux_x64_gnu_1_2_0_a188e58bf338",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
@@ -39570,8 +39570,8 @@ pnpm_store_view(
             "@jridgewell+resolve-uri@3.1.2": ":entry_jridgewell_resolve_uri_3_1_2_3ba312251f16",
             "@jridgewell+sourcemap-codec@1.6.0": ":entry_jridgewell_sourcemap_codec_1_6_0_c92d70f5295d",
             "@jridgewell+trace-mapping@0.3.31": ":entry_jridgewell_trace_mapping_0_3_31_91e8c3876d1a",
-            "@number0+iroh-darwin-arm64@1.1.0": ":entry_number0_iroh_darwin_arm64_1_1_0_ce069bb76980",
-            "@number0+iroh@1.1.0": ":entry_number0_iroh_1_1_0_9e74437579c7",
+            "@number0+iroh-darwin-arm64@1.2.0": ":entry_number0_iroh_darwin_arm64_1_2_0_e509982f3306",
+            "@number0+iroh@1.2.0": ":entry_number0_iroh_1_2_0_5ecd7890e9fa",
             "@opentelemetry+api@1.9.1": ":entry_opentelemetry_api_1_9_1_65aff18a9fc4",
             "@oxc-project+types@0.156.0": ":entry_oxc_project_types_0_156_0_31923f59b6c8",
             "@polka+url@1.0.0-next.29": ":entry_polka_url_1_0_0_next_29_d5677997de50",
