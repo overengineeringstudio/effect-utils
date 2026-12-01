@@ -1,0 +1,62 @@
+[
+  {
+    "id": "work-01",
+    "body": "Server detail for work-01.",
+    "starred": false
+  },
+  {
+    "id": "work-02",
+    "body": "Server detail for work-02.",
+    "starred": false
+  },
+  {
+    "id": "work-03",
+    "body": "Server detail for work-03.",
+    "starred": false
+  },
+  {
+    "id": "work-04",
+    "body": "Server detail for work-04.",
+    "starred": false
+  },
+  {
+    "id": "work-05",
+    "body": "Server detail for work-05.",
+    "starred": false
+  },
+  {
+    "id": "work-06",
+    "body": "Server detail for work-06.",
+    "starred": false
+  },
+  {
+    "id": "personal-01",
+    "body": "Server detail for personal-01.",
+    "starred": false
+  },
+  {
+    "id": "personal-02",
+    "body": "Server detail for personal-02.",
+    "starred": false
+  },
+  {
+    "id": "personal-03",
+    "body": "Server detail for personal-03.",
+    "starred": false
+  },
+  {
+    "id": "personal-04",
+    "body": "Server detail for personal-04.",
+    "starred": false
+  },
+  {
+    "id": "personal-05",
+    "body": "Server detail for personal-05.",
+    "starred": false
+  },
+  {
+    "id": "personal-06",
+    "body": "Server detail for personal-06.",
+    "starred": false
+  }
+]
