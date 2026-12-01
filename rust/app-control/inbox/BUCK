@@ -1,0 +1,210 @@
+# Generated file - DO NOT EDIT
+# Source: BUCK.genie.ts
+
+# Projection source: rust/app-control/inbox/BUCK.genie.ts
+# Projection schema version: 1
+# Projection generator: effect-utils/rust/cargo-buck2-package-projection
+# Semantic fingerprint: sha256:d979029b417ad44be2aac68d3965ffdfa82cabd6dc5d5a1b92cc4300d227f609
+# Semantic inputs: genie/buck2/mod.ts, packages/@overeng/otel-scrape/Cargo.toml, packages/@overeng/otelite/Cargo.toml, packages/@overeng/pingping/Cargo.toml, packages/@overeng/pingping/crates/netinfo-macos/Cargo.toml, rust/Cargo.lock, rust/Cargo.toml, rust/ai-gateway/Cargo.toml, rust/app-control-macros/Cargo.toml, rust/app-control/Cargo.toml, rust/app-control/inbox/BUCK.genie.ts, rust/app-control/inbox/Cargo.toml, rust/app-control/inbox/fixtures/details.json, rust/app-control/inbox/fixtures/remote.json, rust/app-control/inbox/fixtures/seed.json, rust/app-control/inbox/fixtures/sync-seed.json, rust/app-control/inbox/src/**/*.rs, rust/app-control/inbox/tests/**/*.rs, rust/app-control/tauri-demo/Cargo.toml, rust/buck2-tools/archive-tool/Cargo.toml, rust/buck2-tools/core/Cargo.toml, rust/buck2-tools/core/cargo-buck2-package-projection.ts, rust/buck2-tools/events/Cargo.toml, rust/buck2-tools/fingerprint/Cargo.toml, rust/buck2-tools/product/Cargo.toml, rust/ci-storage/Cargo.toml, rust/content-address-contract/Cargo.toml, rust/content-address-core/Cargo.toml, rust/content-address-interop/Cargo.toml, rust/effect-rust-fixtures/hash-core/Cargo.toml, rust/effect-rust-fixtures/hash-interop/Cargo.toml, rust/effect-rust-fixtures/math-core/Cargo.toml, rust/effect-rust-fixtures/math-interop/Cargo.toml, rust/effect-rust-fixtures/napi-adapter/Cargo.toml, rust/effect-rust-fixtures/wasm-adapter/Cargo.toml, rust/effect-rust-macros/Cargo.toml, rust/effect-rust/Cargo.toml, rust/reindeer.toml, rust/third-party/BUCK, rust/work-storage/Cargo.toml, rust/worktree-lease/Cargo.toml
+# Test projection: disabled (opt in with testPackagePaths).
+# Doctests: unsupported (unit and integration harnesses only).
+# Runtime manifest paths: std::env::var supported; baked env! paths at runtime unsupported/gated.
+# Regenerate: devenv tasks run genie:run
+
+load("@prelude//:prelude.bzl", "native")
+load("//buck2:static_checks.bzl", "static_source_set")
+load("//buck2/rust:defs.bzl", "cargo_resource_inventory")
+load("//buck2/products:defs.bzl", "build_product")
+load("//buck2/platforms:defs.bzl", "host_platform_label")
+load("//buck2/rust:defs.bzl", "rust_product_executable")
+static_source_set(
+    name = "static_sources",
+    prefix = "rust/app-control/inbox",
+    srcs = [
+        "BUCK",
+        "BUCK.genie.ts",
+        "Cargo.toml",
+        "fixtures/details.json",
+        "fixtures/remote.json",
+        "fixtures/seed.json",
+        "fixtures/sync-seed.json",
+        "src/lib.rs",
+        "src/main.rs",
+    ] + glob(["rust-toolchain.toml"]),
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/Cargo.toml",
+    src = "Cargo.toml",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/fixtures/details.json",
+    src = "fixtures/details.json",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/fixtures/remote.json",
+    src = "fixtures/remote.json",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/fixtures/seed.json",
+    src = "fixtures/seed.json",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/fixtures/sync-seed.json",
+    src = "fixtures/sync-seed.json",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/src/lib.rs",
+    src = "src/lib.rs",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/src/main.rs",
+    src = "src/main.rs",
+    visibility = ["PUBLIC"],
+)
+
+cargo_resource_inventory(
+    name = "cargo-resource-inventory",
+    resources = {
+        "file-0": "fixtures/details.json",
+        "file-1": "fixtures/remote.json",
+        "file-2": "fixtures/seed.json",
+        "file-3": "fixtures/sync-seed.json",
+    },
+    destinations = {
+        "file-0": "rust/app-control/inbox/fixtures/details.json",
+        "file-1": "rust/app-control/inbox/fixtures/remote.json",
+        "file-2": "rust/app-control/inbox/fixtures/seed.json",
+        "file-3": "rust/app-control/inbox/fixtures/sync-seed.json",
+    },
+    expected_digests = {
+        "file-0": "f5681daef4e59e8b588b3ed68c79a5c963081e18de1d6eab61a9e7c93511ff20",
+        "file-1": "d78e56f40ff07ce7cdd6773fd850c011eefa6c55689ca67b4b1297349fce82b5",
+        "file-2": "0a330042b6abde94a19824aefcc2c80e165c3867e13e9d571f006b6ec5ca0112",
+        "file-3": "58f01c483fb30e22b75eac558304b94e180fd3b23b0c1c350c10be57ada94326",
+    },
+)
+
+native.rust_library(
+    name = "lib",
+    crate = "inbox",
+    crate_root = "rust/app-control/inbox/src/lib.rs",
+    mapped_srcs = {
+        "Cargo.toml": "rust/app-control/inbox/Cargo.toml",
+        "src/lib.rs": "rust/app-control/inbox/src/lib.rs",
+        "src/main.rs": "rust/app-control/inbox/src/main.rs",
+        "//rust/app-control/inbox:cargo-resource-inventory[file-0]": "rust/app-control/inbox/fixtures/details.json",
+        "//rust/app-control/inbox:cargo-resource-inventory[file-1]": "rust/app-control/inbox/fixtures/remote.json",
+        "//rust/app-control/inbox:cargo-resource-inventory[file-2]": "rust/app-control/inbox/fixtures/seed.json",
+        "//rust/app-control/inbox:cargo-resource-inventory[file-3]": "rust/app-control/inbox/fixtures/sync-seed.json",
+    },
+    deps = [
+        "//rust/app-control:lib",
+        "//rust/third-party:schemars",
+        "//rust/third-party:serde",
+        "//rust/third-party:serde_json",
+        "//rust/third-party:tokio",
+    ],
+    edition = "2021",
+    features = [
+        "default",
+    ],
+    env = {
+        "CARGO_PKG_NAME": "inbox",
+        "CARGO_PKG_VERSION": "0.0.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0",
+        "CARGO_PKG_LICENSE_FILE": "",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_CRATE_NAME": "inbox",
+        "CARGO_MANIFEST_DIR": "rust/app-control/inbox",
+    },
+    visibility = [
+        "PUBLIC",
+    ],
+)
+
+native.rust_binary(
+    name = "inbox",
+    crate = "inbox",
+    crate_root = "rust/app-control/inbox/src/main.rs",
+    mapped_srcs = {
+        "Cargo.toml": "rust/app-control/inbox/Cargo.toml",
+        "src/lib.rs": "rust/app-control/inbox/src/lib.rs",
+        "src/main.rs": "rust/app-control/inbox/src/main.rs",
+        "//rust/app-control/inbox:cargo-resource-inventory[file-0]": "rust/app-control/inbox/fixtures/details.json",
+        "//rust/app-control/inbox:cargo-resource-inventory[file-1]": "rust/app-control/inbox/fixtures/remote.json",
+        "//rust/app-control/inbox:cargo-resource-inventory[file-2]": "rust/app-control/inbox/fixtures/seed.json",
+        "//rust/app-control/inbox:cargo-resource-inventory[file-3]": "rust/app-control/inbox/fixtures/sync-seed.json",
+    },
+    deps = [
+        "//rust/app-control:lib",
+        "//rust/third-party:schemars",
+        "//rust/third-party:serde",
+        "//rust/third-party:serde_json",
+        "//rust/third-party:tokio",
+        ":lib",
+    ],
+    edition = "2021",
+    features = [
+        "default",
+    ],
+    env = {
+        "CARGO_PKG_NAME": "inbox",
+        "CARGO_PKG_VERSION": "0.0.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0",
+        "CARGO_PKG_LICENSE_FILE": "",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_CRATE_NAME": "inbox",
+        "CARGO_MANIFEST_DIR": "rust/app-control/inbox",
+        "CARGO_BIN_NAME": "inbox",
+    },
+    visibility = [
+        "PUBLIC",
+    ],
+)
+
+rust_product_executable(
+    name = "inbox-product-executable",
+    binary = ":inbox",
+    recipe = "cargo-workspace:inbox@0.0.0",
+    target_platform = host_platform_label(),
+)
+
+build_product(
+    name = "inbox-product",
+    entrypoint = "bin/inbox",
+    artifact = ":inbox-product-executable",
+    product_name = "inbox",
+    target_platform = host_platform_label(),
+)

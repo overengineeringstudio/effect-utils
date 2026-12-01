@@ -1,0 +1,2 @@
+# Preserve compiler and target capability probes for atomic utility APIs.
+buildscript.run = true

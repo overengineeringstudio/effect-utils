@@ -1,0 +1,2 @@
+# Preserve compiler-version probes selecting available UTF-8 path APIs.
+buildscript.run = true

@@ -1,0 +1,2 @@
+# Select the real target-specific thread-local JNI attach guard cfg.
+buildscript.run = true

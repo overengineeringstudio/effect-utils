@@ -1,0 +1,2 @@
+# Probe the installed GTK SDK for the actual enabled GDK backends.
+buildscript.run = true

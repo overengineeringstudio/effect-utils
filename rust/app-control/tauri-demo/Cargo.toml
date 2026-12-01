@@ -1,0 +1,16 @@
+[package]
+name = "inbox-tauri-demo"
+workspace = "../.."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+tauri = ["dep:tauri", "inbox/tauri"]
+
+[dependencies]
+inbox = { path = "../inbox" }
+tauri = { version = "2", optional = true, default-features = false, features = ["test"] }
+serde_json.workspace = true

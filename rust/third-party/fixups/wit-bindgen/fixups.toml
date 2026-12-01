@@ -1,0 +1,4 @@
+# Stage the crate-shipped wasm32 cabi archive and preserve its versioned native linkage.
+[buildscript.run]
+rustc_link_lib = true
+rustc_link_search = true

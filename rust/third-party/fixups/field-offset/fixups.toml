@@ -1,0 +1,2 @@
+# Preserve compiler-version and channel probes selecting offset APIs.
+buildscript.run = true

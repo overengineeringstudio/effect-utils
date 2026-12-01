@@ -1,0 +1,2 @@
+# Preserve compiler detection for diagnostic-namespace support.
+buildscript.run = true

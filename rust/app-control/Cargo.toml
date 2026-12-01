@@ -1,0 +1,22 @@
+[package]
+name = "app-control"
+workspace = ".."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Typed application operations, committed query frames, and scoped async tasks"
+
+[features]
+default = []
+# Consuming applications opt into macro-generated Tauri 2 wrappers.
+tauri = []
+
+[dependencies]
+app-control-macros = { path = "../app-control-macros" }
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = "0.28"
+futures-util = { version = "0.3", features = ["sink"] }
+jsonschema = { version = "=0.58.6", default-features = false }

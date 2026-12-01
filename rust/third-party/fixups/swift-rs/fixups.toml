@@ -1,0 +1,3 @@
+# src-rs/test-build.rs only builds the crate's own Swift test fixture when
+# TEST_SWIFT_RS=true; normal consumers use the library build API instead.
+buildscript.run = false

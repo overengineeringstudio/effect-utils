@@ -11,3 +11,9 @@ buildscript.run = false
 [['cfg(all(version = "=0.48.0", target_os = "windows", target_env = "msvc"))'.prebuilt_cxx_library]]
 name = "windows"
 static_libs = ["lib/windows.0.48.0.lib"]
+
+# The app-control graph adds 0.42.2. Run its real target-gated import-library
+# setup without changing the existing policy for other resolved versions.
+['cfg(version = "=0.42.2")'.buildscript.run]
+rustc_link_lib = true
+rustc_link_search = true

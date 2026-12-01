@@ -1,0 +1,2 @@
+# Derive desktop/mobile cfg aliases from the declared target OS.
+buildscript.run = true

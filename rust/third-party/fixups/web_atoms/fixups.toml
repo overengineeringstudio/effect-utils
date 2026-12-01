@@ -1,0 +1,2 @@
+# Generate atom tables and named entities from the crate-shipped source data.
+buildscript.run = true

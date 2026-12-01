@@ -978,6 +978,41 @@ cargo.rust_library(
 )
 
 crate_archive(
+    name = "block-buffer-0.10.4.crate",
+    sha256 = "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71",
+    strip_prefix = "block-buffer-0.10.4",
+    urls = ["https://static.crates.io/crates/block-buffer/0.10.4/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "block-buffer-0.10",
+    srcs = [":block-buffer-0.10.4.crate"],
+    crate = "block_buffer",
+    crate_root = "block-buffer-0.10.4.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "block_buffer",
+        "CARGO_CRATE_NAME": "block_buffer",
+        "CARGO_MANIFEST_DIR": "block-buffer-0.10.4.crate",
+        "CARGO_PKG_AUTHORS": "RustCrypto Developers",
+        "CARGO_PKG_DESCRIPTION": "Buffer type for block processing of data",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "block-buffer",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/RustCrypto/utils",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.10.4",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "10",
+        "CARGO_PKG_VERSION_PATCH": "4",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    visibility = [],
+    deps = [":generic-array-0.14"],
+)
+
+crate_archive(
     name = "block-buffer-0.12.1.crate",
     sha256 = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa",
     strip_prefix = "block-buffer-0.12.1",
@@ -2046,6 +2081,14 @@ cargo.rust_library(
         "CARGO_PKG_VERSION_PATCH": "17",
         "CARGO_PKG_VERSION_PRE": "",
     },
+    platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
+        "macos-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
+    },
     visibility = [],
 )
 
@@ -2203,6 +2246,45 @@ cargo.rust_library(
         ":derive_more-2",
         ":document-features-0.2",
         ":parking_lot-0.12",
+    ],
+)
+
+crate_archive(
+    name = "crypto-common-0.1.7.crate",
+    sha256 = "78c8292055d1c1df0cce5d180393dc8cce0abec0a7102adb6c7b1eef6016d60a",
+    strip_prefix = "crypto-common-0.1.7",
+    urls = ["https://static.crates.io/crates/crypto-common/0.1.7/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "crypto-common-0.1",
+    srcs = [":crypto-common-0.1.7.crate"],
+    crate = "crypto_common",
+    crate_root = "crypto-common-0.1.7.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "crypto_common",
+        "CARGO_CRATE_NAME": "crypto_common",
+        "CARGO_MANIFEST_DIR": "crypto-common-0.1.7.crate",
+        "CARGO_PKG_AUTHORS": "RustCrypto Developers",
+        "CARGO_PKG_DESCRIPTION": "Common cryptographic traits",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "crypto-common",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/RustCrypto/traits",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.7",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "7",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["std"],
+    visibility = [],
+    deps = [
+        ":generic-array-0.14",
+        ":typenum-1",
     ],
 )
 
@@ -2644,6 +2726,51 @@ cargo.rust_library(
         ":proc-macro2-1",
         ":quote-1",
         ":syn-2",
+    ],
+)
+
+crate_archive(
+    name = "digest-0.10.7.crate",
+    sha256 = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292",
+    strip_prefix = "digest-0.10.7",
+    urls = ["https://static.crates.io/crates/digest/0.10.7/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "digest-0.10",
+    srcs = [":digest-0.10.7.crate"],
+    crate = "digest",
+    crate_root = "digest-0.10.7.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "digest",
+        "CARGO_CRATE_NAME": "digest",
+        "CARGO_MANIFEST_DIR": "digest-0.10.7.crate",
+        "CARGO_PKG_AUTHORS": "RustCrypto Developers",
+        "CARGO_PKG_DESCRIPTION": "Traits for cryptographic hash functions and message authentication codes",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "digest",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/RustCrypto/traits",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.10.7",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "10",
+        "CARGO_PKG_VERSION_PATCH": "7",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "alloc",
+        "block-buffer",
+        "core-api",
+        "default",
+        "std",
+    ],
+    visibility = [],
+    deps = [
+        ":block-buffer-0.10",
+        ":crypto-common-0.1",
     ],
 )
 
@@ -3761,6 +3888,12 @@ cargo.rust_library(
     visibility = [],
 )
 
+alias(
+    name = "futures-util",
+    actual = ":futures-util-0.3",
+    visibility = ["PUBLIC"],
+)
+
 crate_archive(
     name = "futures-util-0.3.34.crate",
     sha256 = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc",
@@ -3797,6 +3930,7 @@ cargo.rust_library(
         "async-await",
         "async-await-macro",
         "channel",
+        "default",
         "futures-channel",
         "futures-io",
         "futures-macro",
@@ -3807,11 +3941,6 @@ cargo.rust_library(
         "slab",
         "std",
     ],
-    platform = {
-        "wasm32": dict(
-            features = ["default"],
-        ),
-    },
     visibility = [],
     deps = [
         ":futures-channel-0.3",
@@ -3824,6 +3953,92 @@ cargo.rust_library(
         ":pin-project-lite-0.2",
         ":slab-0.4",
     ],
+)
+
+crate_archive(
+    name = "generic-array-0.14.7.crate",
+    sha256 = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a",
+    strip_prefix = "generic-array-0.14.7",
+    urls = ["https://static.crates.io/crates/generic-array/0.14.7/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "generic-array-0.14",
+    srcs = [":generic-array-0.14.7.crate"],
+    crate = "generic_array",
+    crate_root = "generic-array-0.14.7.crate/src/lib.rs",
+    edition = "2015",
+    env = {
+        "CARGO_BIN_NAME": "generic_array",
+        "CARGO_CRATE_NAME": "generic_array",
+        "CARGO_MANIFEST_DIR": "generic-array-0.14.7.crate",
+        "CARGO_PKG_AUTHORS": "Bartłomiej Kamiński <fizyk20@gmail.com>:Aaron Trent <novacrazy@gmail.com>",
+        "CARGO_PKG_DESCRIPTION": "Generic types implementing functionality of arrays",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "generic-array",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/fizyk20/generic-array.git",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.14.7",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "14",
+        "CARGO_PKG_VERSION_PATCH": "7",
+        "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :generic-array-0.14-build-script-run[out_dir])",
+    },
+    features = ["more_lengths"],
+    rustc_flags = ["@$(location :generic-array-0.14-build-script-run[rustc_flags])"],
+    visibility = [],
+    deps = [":typenum-1"],
+)
+
+cargo.rust_binary(
+    name = "generic-array-0.14-build-script-build",
+    srcs = [":generic-array-0.14.7.crate"],
+    crate = "build_script_build",
+    crate_root = "generic-array-0.14.7.crate/build.rs",
+    edition = "2015",
+    env = {
+        "CARGO_BIN_NAME": "build-script-build",
+        "CARGO_CRATE_NAME": "build_script_build",
+        "CARGO_MANIFEST_DIR": "generic-array-0.14.7.crate",
+        "CARGO_PKG_AUTHORS": "Bartłomiej Kamiński <fizyk20@gmail.com>:Aaron Trent <novacrazy@gmail.com>",
+        "CARGO_PKG_DESCRIPTION": "Generic types implementing functionality of arrays",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "generic-array",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/fizyk20/generic-array.git",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.14.7",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "14",
+        "CARGO_PKG_VERSION_PATCH": "7",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["more_lengths"],
+    visibility = [],
+    deps = [":version_check-0.9"],
+)
+
+buildscript_run(
+    name = "generic-array-0.14-build-script-run",
+    package_name = "generic-array",
+    buildscript_rule = ":generic-array-0.14-build-script-build",
+    env = {
+        "CARGO_PKG_AUTHORS": "Bartłomiej Kamiński <fizyk20@gmail.com>:Aaron Trent <novacrazy@gmail.com>",
+        "CARGO_PKG_DESCRIPTION": "Generic types implementing functionality of arrays",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/fizyk20/generic-array.git",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "14",
+        "CARGO_PKG_VERSION_PATCH": "7",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["more_lengths"],
+    version = "0.14.7",
 )
 
 crate_archive(
@@ -10807,6 +11022,59 @@ cargo.rust_library(
     ],
 )
 
+crate_archive(
+    name = "sha1-0.10.7.crate",
+    sha256 = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8",
+    strip_prefix = "sha1-0.10.7",
+    urls = ["https://static.crates.io/crates/sha1/0.10.7/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "sha1-0.10",
+    srcs = [":sha1-0.10.7.crate"],
+    crate = "sha1",
+    crate_root = "sha1-0.10.7.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "sha1",
+        "CARGO_CRATE_NAME": "sha1",
+        "CARGO_MANIFEST_DIR": "sha1-0.10.7.crate",
+        "CARGO_PKG_AUTHORS": "RustCrypto Developers",
+        "CARGO_PKG_DESCRIPTION": "SHA-1 hash function",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "sha1",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/RustCrypto/hashes",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.10.7",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "10",
+        "CARGO_PKG_VERSION_PATCH": "7",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "std",
+    ],
+    platform = {
+        "linux-arm64": dict(
+            deps = [":cpufeatures-0.2"],
+        ),
+        "linux-x86_64": dict(
+            deps = [":cpufeatures-0.2"],
+        ),
+        "macos-arm64": dict(
+            deps = [":cpufeatures-0.2"],
+        ),
+    },
+    visibility = [],
+    deps = [
+        ":cfg-if-1",
+        ":digest-0.10",
+    ],
+)
+
 alias(
     name = "sha2",
     actual = ":sha2-0.11",
@@ -11514,6 +11782,7 @@ cargo.rust_library(
         "parsing",
         "printing",
         "proc-macro",
+        "visit-mut",
     ],
     platform = {
         "linux-arm64": dict(
@@ -11521,7 +11790,6 @@ cargo.rust_library(
                 "extra-traits",
                 "fold",
                 "visit",
-                "visit-mut",
             ],
         ),
         "linux-x86_64": dict(
@@ -11529,7 +11797,6 @@ cargo.rust_library(
                 "extra-traits",
                 "fold",
                 "visit",
-                "visit-mut",
             ],
         ),
         "macos-arm64": dict(
@@ -11537,7 +11804,6 @@ cargo.rust_library(
                 "extra-traits",
                 "fold",
                 "visit",
-                "visit-mut",
             ],
         ),
     },
@@ -12052,12 +12318,14 @@ cargo.rust_library(
         "bytes",
         "default",
         "fs",
+        "full",
         "io-std",
         "io-util",
         "libc",
         "macros",
         "mio",
         "net",
+        "parking_lot",
         "process",
         "rt",
         "rt-multi-thread",
@@ -12095,6 +12363,7 @@ cargo.rust_library(
     deps = [
         ":bytes-1",
         ":mio-1",
+        ":parking_lot-0.12",
         ":pin-project-lite-0.2",
         ":tokio-macros-2",
     ],
@@ -12236,6 +12505,58 @@ cargo.rust_library(
         ":futures-core-0.3",
         ":pin-project-lite-0.2",
         ":tokio-1",
+    ],
+)
+
+alias(
+    name = "tokio-tungstenite",
+    actual = ":tokio-tungstenite-0.28",
+    visibility = ["PUBLIC"],
+)
+
+crate_archive(
+    name = "tokio-tungstenite-0.28.0.crate",
+    sha256 = "d25a406cddcc431a75d3d9afc6a7c0f7428d4891dd973e4d54c56b46127bf857",
+    strip_prefix = "tokio-tungstenite-0.28.0",
+    urls = ["https://static.crates.io/crates/tokio-tungstenite/0.28.0/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "tokio-tungstenite-0.28",
+    srcs = [":tokio-tungstenite-0.28.0.crate"],
+    crate = "tokio_tungstenite",
+    crate_root = "tokio-tungstenite-0.28.0.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "tokio_tungstenite",
+        "CARGO_CRATE_NAME": "tokio_tungstenite",
+        "CARGO_MANIFEST_DIR": "tokio-tungstenite-0.28.0.crate",
+        "CARGO_PKG_AUTHORS": "Daniel Abramov <dabramov@snapview.de>:Alexey Galakhov <agalakhov@snapview.de>",
+        "CARGO_PKG_DESCRIPTION": "Tokio binding for Tungstenite, the Lightweight stream-based WebSocket implementation",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/snapview/tokio-tungstenite",
+        "CARGO_PKG_NAME": "tokio-tungstenite",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/snapview/tokio-tungstenite",
+        "CARGO_PKG_RUST_VERSION": "1.63",
+        "CARGO_PKG_VERSION": "0.28.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "28",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "connect",
+        "default",
+        "handshake",
+        "stream",
+    ],
+    visibility = [],
+    deps = [
+        ":futures-util-0.3",
+        ":log-0.4",
+        ":tokio-1",
+        ":tungstenite-0.28",
     ],
 )
 
@@ -13040,6 +13361,58 @@ cargo.rust_library(
 )
 
 crate_archive(
+    name = "tungstenite-0.28.0.crate",
+    sha256 = "8628dcc84e5a09eb3d8423d6cb682965dea9133204e8fb3efee74c2a0c259442",
+    strip_prefix = "tungstenite-0.28.0",
+    urls = ["https://static.crates.io/crates/tungstenite/0.28.0/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "tungstenite-0.28",
+    srcs = [":tungstenite-0.28.0.crate"],
+    crate = "tungstenite",
+    crate_root = "tungstenite-0.28.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "tungstenite",
+        "CARGO_CRATE_NAME": "tungstenite",
+        "CARGO_MANIFEST_DIR": "tungstenite-0.28.0.crate",
+        "CARGO_PKG_AUTHORS": "Alexey Galakhov:Daniel Abramov",
+        "CARGO_PKG_DESCRIPTION": "Lightweight stream-based WebSocket implementation",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/snapview/tungstenite-rs",
+        "CARGO_PKG_NAME": "tungstenite",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/snapview/tungstenite-rs",
+        "CARGO_PKG_RUST_VERSION": "1.63",
+        "CARGO_PKG_VERSION": "0.28.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "28",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "data-encoding",
+        "handshake",
+        "http",
+        "httparse",
+        "sha1",
+    ],
+    visibility = [],
+    deps = [
+        ":bytes-1",
+        ":data-encoding-2",
+        ":http-1",
+        ":httparse-1",
+        ":log-0.4",
+        ":rand-0.9",
+        ":sha1-0.10",
+        ":thiserror-2",
+        ":utf-8-0.7",
+    ],
+)
+
+crate_archive(
     name = "twox-hash-2.1.4.crate",
     sha256 = "5283634e518fe9e82c7b20520bb4bc209009fd16c82077c802f8111ecbb0117a",
     strip_prefix = "twox-hash-2.1.4",
@@ -13510,6 +13883,40 @@ cargo.rust_library(
         ":idna-1",
         ":percent-encoding-2",
     ],
+)
+
+crate_archive(
+    name = "utf-8-0.7.6.crate",
+    sha256 = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9",
+    strip_prefix = "utf-8-0.7.6",
+    urls = ["https://static.crates.io/crates/utf-8/0.7.6/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "utf-8-0.7",
+    srcs = [":utf-8-0.7.6.crate"],
+    crate = "utf8",
+    crate_root = "utf-8-0.7.6.crate/src/lib.rs",
+    edition = "2015",
+    env = {
+        "CARGO_BIN_NAME": "utf8",
+        "CARGO_CRATE_NAME": "utf8",
+        "CARGO_MANIFEST_DIR": "utf-8-0.7.6.crate",
+        "CARGO_PKG_AUTHORS": "Simon Sapin <simon.sapin@exyr.org>",
+        "CARGO_PKG_DESCRIPTION": "Incremental, zero-copy UTF-8 decoding with error handling",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "utf-8",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/SimonSapin/rust-utf8",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.7.6",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "7",
+        "CARGO_PKG_VERSION_PATCH": "6",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    visibility = [],
 )
 
 crate_archive(

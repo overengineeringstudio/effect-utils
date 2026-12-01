@@ -1,0 +1,42 @@
+[
+  {
+    "id": "sync-work-01",
+    "title": "Client follow-up",
+    "folder": "work",
+    "unread": true,
+    "archived": false,
+    "createdAt": "2026-12-01T12:00:00.000Z"
+  },
+  {
+    "id": "sync-work-02",
+    "title": "Build report",
+    "folder": "work",
+    "unread": true,
+    "archived": false,
+    "createdAt": "2026-12-01T13:00:00.000Z"
+  },
+  {
+    "id": "sync-work-03",
+    "title": "Office update",
+    "folder": "work",
+    "unread": false,
+    "archived": false,
+    "createdAt": "2026-12-01T14:00:00.000Z"
+  },
+  {
+    "id": "sync-personal-01",
+    "title": "Concert tickets",
+    "folder": "personal",
+    "unread": true,
+    "archived": false,
+    "createdAt": "2026-12-01T15:00:00.000Z"
+  },
+  {
+    "id": "sync-personal-02",
+    "title": "Delivery receipt",
+    "folder": "personal",
+    "unread": false,
+    "archived": false,
+    "createdAt": "2026-12-01T16:00:00.000Z"
+  }
+]

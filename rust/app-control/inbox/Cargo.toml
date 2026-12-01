@@ -1,0 +1,19 @@
+[package]
+name = "inbox"
+workspace = "../.."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+default = []
+tauri = ["dep:tauri", "app-control/tauri"]
+
+[dependencies]
+app-control = { path = ".." }
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+tokio = { version = "1", features = ["full"] }
+tauri = { version = "2", optional = true, default-features = false }

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+output=generated/inbox-control.generated.ts
+mkdir -p generated tmp/bindings
+scratch=$(mktemp "$PWD/tmp/bindings/generated-ts.XXXXXX")
+trap 'rm -f "$scratch"' EXIT
+"${APP_CONTROL_INBOX_BIN:-../target/debug/inbox}" --typescript > "$scratch"
+if [[ "${1:-}" == --check ]]; then
+  cmp "$scratch" "$output"
+  [[ ! -w "$output" ]] || { echo 'Generated client must be read-only; run rust/app-control/generate-bindings' >&2; exit 1; }
+elif [[ -f "$output" ]] && cmp -s "$scratch" "$output"; then
+  chmod a-w "$output"
+else
+  if [[ -f "$output" ]]; then chmod u+w "$output"; fi
+  mv "$scratch" "$output"
+  chmod a-w "$output"
+fi

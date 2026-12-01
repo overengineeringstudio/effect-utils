@@ -1,0 +1,3 @@
+# Preserve target atomic-width cfg selection for schema implementations.
+['cfg(version = "=0.8.22")']
+buildscript.run = true
