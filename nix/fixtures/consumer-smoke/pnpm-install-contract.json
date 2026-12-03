@@ -4,7 +4,7 @@
     "allowBuilds": {},
     "packageManager": {
       "name": "pnpm",
-      "version": "12.24.0"
+      "version": "12.25.1"
     }
   },
   "installPolicy": {
@@ -12,7 +12,7 @@
   },
   "packageManager": {
     "name": "pnpm",
-    "version": "12.24.0"
+    "version": "12.25.1"
   },
   "schemaVersion": 2,
   "storeContract": {

@@ -4,7 +4,7 @@
   },
   "license": "Apache-2.0",
   "name": "@fixture/consumer",
-  "packageManager": "pnpm@12.24.0",
+  "packageManager": "pnpm@12.25.1",
   "private": true,
   "schemaVersion": 1,
   "version": "1.0.0"
