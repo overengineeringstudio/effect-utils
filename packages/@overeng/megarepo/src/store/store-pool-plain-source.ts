@@ -98,8 +98,7 @@ export const inspectPlainPoolSource = ({
       (yield* fs.realPath(path)) !== path ||
       (yield* git(['rev-parse', 'HEAD'])) !== commit ||
       (yield* git(['symbolic-ref', 'HEAD'])) !== `refs/heads/${branch}` ||
-      (yield* git(['rev-parse', '--path-format=absolute', '--git-common-dir'])) !== bare ||
-      (yield* fs.exists(join(path, '.branchy-teardown')))
+      (yield* git(['rev-parse', '--path-format=absolute', '--git-common-dir'])) !== bare
     )
       return yield* new PoolError({
         message: 'Plain slot changed or contains project state; retained without cleanup',

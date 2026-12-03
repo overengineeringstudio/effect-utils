@@ -919,6 +919,8 @@ Configured smudge/process filters or fsmonitor programs are refused.
 Qualification compares raw filesystem enumeration and stage-0 index
 metadata, not `git status` or working-tree diff/filter programs; unexpected empty
 directories are project state too.
+Tracked lifecycle files are ordinary source bound to the selected commit's tree;
+the pool never invokes branchy teardown or tracked hooks. Untracked files remain refused.
 Reservations precede allocation and failed/interrupted roots stay charged. The
 authoritative `plain-state-v1.json` is separate from the older prepared-pool ledger;
 changing its commit/bare binding is refused rather than silently discarding history.

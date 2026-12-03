@@ -19,75 +19,82 @@ import { inspectPlainPoolSource, requirePlainPoolCheckout } from './store-pool-p
 import { PlainPoolRequest } from './store-pool-plain.ts'
 
 const withTestCtx = Vitest.makeWithTestCtx({ makeLayer: () => NodeServices.layer })
-const fixture = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem
-  const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped())
-  const bare = join(root, 'repo.git')
-  const seed = join(root, 'seed')
-  const path = join(root, 'slot')
-  const branch = 'mr-pool/plain/fixture'
-  yield* fs.makeDirectory(seed)
-  yield* fs.writeFileString(join(seed, 'source.txt'), 'real source\n')
-  yield* fs.makeDirectory(join(seed, 'nested'))
-  yield* fs.writeFileString(join(seed, 'nested', 'tracked.txt'), 'nested source\n')
-  yield* fs.writeFileString(join(seed, '.gitignore'), 'ignored/\n')
-  const inheritedGlobal = process.env.MEGAREPO_TEST_INHERITED_GIT_CONFIG_GLOBAL
-  const previousGlobal = process.env.GIT_CONFIG_GLOBAL
-  if (inheritedGlobal === undefined || previousGlobal === undefined)
-    return yield* Effect.die(
-      'Hermetic Git setup must capture the normal policy before fixture setup',
+const makeFixture = ({ trackedTeardown = false } = {}) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const root = yield* fs.realPath(yield* fs.makeTempDirectoryScoped())
+    const bare = join(root, 'repo.git')
+    const seed = join(root, 'seed')
+    const path = join(root, 'slot')
+    const branch = 'mr-pool/plain/fixture'
+    yield* fs.makeDirectory(seed)
+    yield* fs.writeFileString(join(seed, 'source.txt'), 'real source\n')
+    yield* fs.makeDirectory(join(seed, 'nested'))
+    yield* fs.writeFileString(join(seed, 'nested', 'tracked.txt'), 'nested source\n')
+    yield* fs.writeFileString(join(seed, '.gitignore'), 'ignored/\n')
+    if (trackedTeardown)
+      yield* fs.writeFileString(
+        join(seed, '.branchy-teardown'),
+        `#!/bin/sh\nprintf ran > ${JSON.stringify(join(bare, 'tracked-hook-sentinel'))}\n`,
+      )
+    const inheritedGlobal = process.env.MEGAREPO_TEST_INHERITED_GIT_CONFIG_GLOBAL
+    const previousGlobal = process.env.GIT_CONFIG_GLOBAL
+    if (inheritedGlobal === undefined || previousGlobal === undefined)
+      return yield* Effect.die(
+        'Hermetic Git setup must capture the normal policy before fixture setup',
+      )
+    const policyEnv = { ...process.env }
+    if (inheritedGlobal === '') delete policyEnv.GIT_CONFIG_GLOBAL
+    else policyEnv.GIT_CONFIG_GLOBAL = inheritedGlobal
+    const normal = spawnSync('git', ['config', '--global', '--path', '--get', 'core.hooksPath'], {
+      cwd: root,
+      env: policyEnv,
+      encoding: 'utf8',
+    })
+    if (normal.error !== undefined || (normal.status !== 0 && normal.status !== 1))
+      return yield* Effect.die('Cannot read the normal global Git hook policy')
+    const hooksPath = yield* fs.realPath(
+      normal.status === 0
+        ? normal.stdout.trim()
+        : resolve(
+            yield* Git.runCommand({ cwd: root, args: ['--exec-path'] }),
+            '../../share/git-core/templates/hooks',
+          ),
     )
-  const policyEnv = { ...process.env }
-  if (inheritedGlobal === '') delete policyEnv.GIT_CONFIG_GLOBAL
-  else policyEnv.GIT_CONFIG_GLOBAL = inheritedGlobal
-  const normal = spawnSync('git', ['config', '--global', '--path', '--get', 'core.hooksPath'], {
-    cwd: root,
-    env: policyEnv,
-    encoding: 'utf8',
-  })
-  if (normal.error !== undefined || (normal.status !== 0 && normal.status !== 1))
-    return yield* Effect.die('Cannot read the normal global Git hook policy')
-  const hooksPath = yield* fs.realPath(
-    normal.status === 0
-      ? normal.stdout.trim()
-      : resolve(
-          yield* Git.runCommand({ cwd: root, args: ['--exec-path'] }),
-          '../../share/git-core/templates/hooks',
-        ),
-  )
-  const fixtureGlobal = join(root, 'fixture-global-gitconfig')
-  yield* fs.writeFileString(
-    fixtureGlobal,
-    `${yield* fs.readFileString(previousGlobal)}\n[core]\n\thooksPath = ${JSON.stringify(hooksPath)}\n`,
-  )
-  yield* Effect.acquireRelease(
-    Effect.sync(() => {
-      process.env.GIT_CONFIG_GLOBAL = fixtureGlobal
-    }),
-    () =>
+    const fixtureGlobal = join(root, 'fixture-global-gitconfig')
+    yield* fs.writeFileString(
+      fixtureGlobal,
+      `${yield* fs.readFileString(previousGlobal)}\n[core]\n\thooksPath = ${JSON.stringify(hooksPath)}\n`,
+    )
+    yield* Effect.acquireRelease(
       Effect.sync(() => {
-        process.env.GIT_CONFIG_GLOBAL = previousGlobal
+        process.env.GIT_CONFIG_GLOBAL = fixtureGlobal
       }),
-  )
-  yield* Git.runCommand({ cwd: root, args: ['init', '--bare', bare] })
-  const git = (args: ReadonlyArray<string>) => Git.runCommand({ cwd: bare, args })
-  yield* git(['config', 'core.logAllRefUpdates', 'true'])
-  yield* git([`--work-tree=${seed}`, 'add', '--all'])
-  const tree = yield* git(['write-tree'])
-  const commit = yield* git([
-    '-c',
-    'user.name=Pool Fixture',
-    '-c',
-    'user.email=fixture@example.com',
-    'commit-tree',
-    tree,
-    '-m',
-    'plain source',
-  ])
-  yield* git(['worktree', 'add', '-b', branch, path, commit])
-  const target = { path, bare, branch, commit }
-  return { fs, target, git, inspect: inspectPlainPoolSource(target) }
-})
+      () =>
+        Effect.sync(() => {
+          process.env.GIT_CONFIG_GLOBAL = previousGlobal
+        }),
+    )
+    yield* Git.runCommand({ cwd: root, args: ['init', '--bare', bare] })
+    const git = (args: ReadonlyArray<string>) => Git.runCommand({ cwd: bare, args })
+    yield* git(['config', 'core.logAllRefUpdates', 'true'])
+    yield* git([`--work-tree=${seed}`, 'add', '--all'])
+    const tree = yield* git(['write-tree'])
+    const commit = yield* git([
+      '-c',
+      'user.name=Pool Fixture',
+      '-c',
+      'user.email=fixture@example.com',
+      'commit-tree',
+      tree,
+      '-m',
+      'plain source',
+    ])
+    yield* git(['worktree', 'add', '-b', branch, path, commit])
+    const target = { path, bare, branch, commit }
+    return { fs, target, git, inspect: inspectPlainPoolSource(target) }
+  })
+const fixture = makeFixture()
 const refused = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     expect(Exit.isFailure(yield* Effect.exit(effect))).toBe(true)
@@ -104,6 +111,14 @@ describe('plain pool source without census or deletion', () => {
       expect(result.historyBytes).toBeGreaterThan(0)
       expect(result.bytes).toBe(result.rootBytes + result.adminBytes)
       expect(yield* inspect).toEqual(result)
+    }).pipe(withTestCtx(test)),
+  )
+  it.effect('qualifies committed teardown source without invoking it', (test) =>
+    Effect.gen(function* () {
+      const { fs, target, inspect } = yield* makeFixture({ trackedTeardown: true })
+      yield* inspect
+      expect(yield* fs.exists(join(target.path, '.branchy-teardown'))).toBe(true)
+      expect(yield* fs.exists(join(target.bare, 'tracked-hook-sentinel'))).toBe(false)
     }).pipe(withTestCtx(test)),
   )
   it.effect(
