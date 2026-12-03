@@ -16,10 +16,11 @@ const StateSchema = documentSchema<State>({
   type: 'object',
   additionalProperties: { type: 'array', items: { type: 'string' } },
 })
-const Save = documentSchema<{ value: string; slots: string[]; hold: boolean }>({
+const Save = documentSchema<{ key?: string; value: string; slots: string[]; hold: boolean }>({
   type: 'object',
   additionalProperties: false,
   properties: {
+    key: { type: 'string' },
     value: { type: 'string' },
     slots: { type: 'array', items: { type: 'string' } },
     hold: { type: 'boolean' },
@@ -55,7 +56,7 @@ const fixture = () => {
     commands: {
       save: {
         input: Save,
-        key: ({ value }) => value,
+        key: ({ key, value }) => key ?? value,
         optimistic:
           ({ value, slots }) =>
           (state) => {
@@ -220,6 +221,63 @@ test('later staged owners cannot extend or overwrite a completed source epoch', 
       stale: false,
       value: ['a', 'b'],
     })
+  } finally {
+    stop()
+    await f.cleanup()
+  }
+})
+
+test('a same-key successor cannot acknowledge a cohort-blocked childless predecessor', async () => {
+  const f = fixture()
+  const frames: AsyncValue<readonly string[]>[] = []
+  let stop = () => {}
+  try {
+    await f.prime('shared')
+    await f.prime('other')
+    const coOwner = await f.app.commands.save({ value: 'q', slots: ['shared'], hold: true })
+    const superseded = f.latest('shared')
+    const predecessor = await f.app.commands.save({
+      key: 'k',
+      value: 'p',
+      slots: ['shared'],
+      hold: false,
+    })
+    await f.terminal(predecessor.result)
+    superseded.gate.resolve()
+    f.latest('shared').gate.resolve()
+    await f.terminal(f.children.get('p')![0]!)
+    expect(f.app.queries.intents.get().value).toEqual({ shared: ['q', 'p'] })
+    stop = f.app.subscribe(() => frames.push(f.app.queries.view.peek({ slot: 'shared' }).value))
+    const successor = await f.app.commands.save({
+      key: 'k',
+      value: 'n',
+      slots: ['other'],
+      hold: false,
+    })
+    await f.terminal(successor.result)
+    f.latest('other').gate.resolve()
+    await f.terminal(f.children.get('n')![0]!)
+    expect(f.app.queries.intents.get().value).toEqual({ shared: ['q', 'p'], other: ['n'] })
+    expect(f.app.queries.view.peek({ slot: 'shared' }).value).toEqual({
+      _tag: 'Loading',
+      stale: true,
+      value: ['q', 'p'],
+    })
+    f.finishes.get('q')!.resolve()
+    await f.terminal(coOwner.result)
+    await f.app.idle()
+    for (const frame of frames) expect(frame).toMatchObject({ value: ['q', 'p'] })
+    expect(f.app.queries.view.peek({ slot: 'shared' }).value).toEqual({
+      _tag: 'Success',
+      stale: false,
+      value: ['q', 'p'],
+    })
+    expect(f.app.queries.view.peek({ slot: 'other' }).value).toEqual({
+      _tag: 'Success',
+      stale: false,
+      value: ['n'],
+    })
+    expect(f.app.queries.intents.get().value).toEqual({})
   } finally {
     stop()
     await f.cleanup()

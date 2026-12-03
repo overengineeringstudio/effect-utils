@@ -2,7 +2,7 @@
 // Source: app.js.genie.ts
 // Generated from packages/@overeng/app-control/src/app.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:94bbe00a2363635c08db43809d3d2c49324f2d3475003411aa3eb1282dced9df
+// Bun 1.4.4; input sha256:6dd6e11334df9982ead101302b8a3fc72b72bc906dc06c013fc4b27337bc8a7a
 // packages/@overeng/app-control/src/app.ts
 import { Schema } from "effect";
 import {
@@ -127,8 +127,8 @@ var defineApp = (definition) => {
   const overlays = new Map;
   const overlayGroups = new Map;
   const taskOverlays = new Map;
+  const isHeld = (owner) => taskOverlays.get(owner.task.id) === owner;
   const refetchParents = new Map;
-  const readyOverlays = new Set;
   let overlayRevision = 0;
   let projectedOverlayRevision = -1;
   let projectedBase = visibleState;
@@ -177,7 +177,7 @@ var defineApp = (definition) => {
           let held = false;
           if (next.owners !== undefined) {
             for (const owner of next.owners)
-              if (taskOverlays.get(owner.task.id) === owner) {
+              if (isHeld(owner) === true) {
                 held = true;
                 break;
               }
@@ -335,7 +335,7 @@ var defineApp = (definition) => {
     }
   };
   const releaseSettledOverlays = () => {
-    readyOverlays.clear();
+    const ready = new Set;
     for (const scope of taskOverlays.values()) {
       if (scope.task.status === "failed")
         dropOverlay(scope);
@@ -343,7 +343,7 @@ var defineApp = (definition) => {
         if (scope.childFailed === true)
           dropOverlay(scope);
         else
-          readyOverlays.add(scope);
+          ready.add(scope);
       }
     }
     let removed;
@@ -357,21 +357,30 @@ var defineApp = (definition) => {
           if (stage.owners === undefined)
             continue;
           for (const owner of stage.owners)
-            if (taskOverlays.get(owner.task.id) === owner && readyOverlays.has(owner) === false) {
+            if (isHeld(owner) === true && ready.has(owner) === false) {
               blocked = true;
               break;
             }
           if (blocked === true) {
             for (const owner of stage.owners)
-              if (readyOverlays.delete(owner) === true)
+              if (ready.delete(owner) === true)
                 removed = true;
           }
         }
       }
+      for (const scope of ready) {
+        if (scope.key === undefined)
+          continue;
+        for (const predecessor of overlayGroups.get(scope.key).values())
+          if (predecessor.task.id < scope.task.id && predecessor.task.status === "done" && (predecessor.children?.size ?? 0) === 0 && ready.has(predecessor) === false) {
+            ready.delete(scope);
+            removed = true;
+            break;
+          }
+      }
     } while (removed === true);
-    for (const scope of readyOverlays)
+    for (const scope of ready)
       acknowledgeOverlay(scope);
-    readyOverlays.clear();
   };
   const runTask = ({
     task,

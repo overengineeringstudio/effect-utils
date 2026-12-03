@@ -307,8 +307,8 @@ export const defineApp = <
   }
   const overlayGroups = new Map<string, Map<number, OverlayScope>>()
   const taskOverlays = new Map<number, OverlayScope>()
+  const isHeld = (owner: OverlayScope) => taskOverlays.get(owner.task.id) === owner
   const refetchParents = new Map<number, Set<OverlayScope>>()
-  const readyOverlays = new Set<OverlayScope>()
   let overlayRevision = 0
   let projectedOverlayRevision = -1
   let projectedBase = visibleState
@@ -373,7 +373,7 @@ export const defineApp = <
           let held = false
           if (next.owners !== undefined)
             for (const owner of next.owners)
-              if (taskOverlays.get(owner.task.id) === owner) {
+              if (isHeld(owner) === true) {
                 held = true
                 break
               }
@@ -548,12 +548,12 @@ export const defineApp = <
     }
   }
   const releaseSettledOverlays = () => {
-    readyOverlays.clear()
+    const ready = new Set<OverlayScope>()
     for (const scope of taskOverlays.values()) {
       if (scope.task.status === 'failed') dropOverlay(scope)
       else if (scope.task.status === 'done' && (scope.children?.size ?? 0) === 0) {
         if (scope.childFailed === true) dropOverlay(scope)
-        else readyOverlays.add(scope)
+        else ready.add(scope)
       }
     }
     // Shared sources join publication cohorts. Pruning to a fixed point also handles
@@ -567,18 +567,32 @@ export const defineApp = <
         for (const stage of entry.staged) {
           if (stage.owners === undefined) continue
           for (const owner of stage.owners)
-            if (taskOverlays.get(owner.task.id) === owner && readyOverlays.has(owner) === false) {
+            if (isHeld(owner) === true && ready.has(owner) === false) {
               blocked = true
               break
             }
           if (blocked === true)
-            for (const owner of stage.owners)
-              if (readyOverlays.delete(owner) === true) removed = true
+            for (const owner of stage.owners) if (ready.delete(owner) === true) removed = true
         }
       }
+      // A successor cannot acknowledge truth withheld by a predecessor's cohort.
+      // Pending-child predecessors retain the existing same-key liveness bound.
+      for (const scope of ready) {
+        if (scope.key === undefined) continue
+        for (const predecessor of overlayGroups.get(scope.key)!.values())
+          if (
+            predecessor.task.id < scope.task.id &&
+            predecessor.task.status === 'done' &&
+            (predecessor.children?.size ?? 0) === 0 &&
+            ready.has(predecessor) === false
+          ) {
+            ready.delete(scope)
+            removed = true
+            break
+          }
+      }
     } while (removed === true)
-    for (const scope of readyOverlays) acknowledgeOverlay(scope)
-    readyOverlays.clear()
+    for (const scope of ready) acknowledgeOverlay(scope)
   }
   const runTask = ({
     task,
