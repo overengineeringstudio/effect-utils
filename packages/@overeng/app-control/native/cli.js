@@ -2,7 +2,7 @@
 // Source: cli.js.genie.ts
 // Generated from packages/@overeng/app-control/src/cli.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:20531171436f6d17fc4e07a89684bede2d84514770e3ab8d5956632f1078e9ea
+// Bun 1.4.4; input sha256:55fcd2b65dfce480de2ffab35b81237b164b3adf84042835e168eeeae98eaa2a
 
 // packages/@overeng/app-control/src/cli.ts
 import { copyFile, writeFile } from "node:fs/promises";

@@ -2,7 +2,7 @@
 // Source: protocol.js.genie.ts
 // Generated from packages/@overeng/app-control/src/protocol.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:35f423ab228a3240961fd1e62a86b8ea5463214d2725c78450427a1ec531dc50
+// Bun 1.4.4; input sha256:4d2c710cf360369f52c230d5f962310ee00598d3af403acd4fab415dda863c4b
 // packages/@overeng/app-control/src/protocol.ts
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { Schema } from "effect";

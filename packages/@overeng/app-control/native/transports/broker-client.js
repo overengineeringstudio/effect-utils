@@ -2,7 +2,7 @@
 // Source: broker-client.js.genie.ts
 // Generated from packages/@overeng/app-control/src/transports/broker-client.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:75bd4db0b82e091c2ad3cc4fb9d5b5eebfc410c3de93e2cc7fb9995b511f096e
+// Bun 1.4.4; input sha256:8c82f2bf5578df8787f37cd44d076548a1ebdae1084be8353aee9de43655e4e2
 // packages/@overeng/app-control/src/transports/broker-client.ts
 import { Schema } from "effect";
 import {

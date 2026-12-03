@@ -2,7 +2,7 @@
 // Source: vite.js.genie.ts
 // Generated from packages/@overeng/app-control/src/vite.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:b1f48d5f1fdafc5e305059a526467ace49d1785873c6bef6ad92b4ce1074ec6c
+// Bun 1.4.4; input sha256:52191aa5f3146c97d375ca28f880d7af6654b97eaec7282a8cc2325d3a1075a8
 // packages/@overeng/app-control/src/vite.ts
 import { ownerConfig } from "./native.js";
 var appctl = (options = {}) => ({

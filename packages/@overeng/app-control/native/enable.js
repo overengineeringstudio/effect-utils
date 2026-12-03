@@ -2,7 +2,7 @@
 // Source: enable.js.genie.ts
 // Generated from packages/@overeng/app-control/src/enable.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:b407643ca36a7ea65fc3abd06b9c58161516466bbf12a14cc8c1ea571f28b13f
+// Bun 1.4.4; input sha256:f3e13595a57ac4eae585777f7f545c20cf8fc2559fe29d131d726fb7306ad3aa
 // packages/@overeng/app-control/src/enable.ts
 import { decodeOwnerConfig } from "./config.js";
 import { broker } from "./transports/broker-client.js";

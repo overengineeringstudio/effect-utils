@@ -39,7 +39,14 @@ export const nativeModule = async (
 > => {
   const source = `packages/@overeng/app-control/src/${module}.ts`
   const input = readFileSync(source, 'utf8')
-  const options = { target: 'node', format: 'esm', packages: 'external', minify: false } as const
+  const options = {
+    target: 'node',
+    format: 'esm',
+    packages: 'external',
+    minify: false,
+    // Installed modules must check the runtime environment, not the generator's.
+    define: { 'process.env.NODE_ENV': 'process.env.NODE_ENV' },
+  } as const
   const fingerprint = createHash('sha256')
     .update(
       JSON.stringify({

@@ -2,7 +2,7 @@
 // Source: app.js.genie.ts
 // Generated from packages/@overeng/app-control/src/app.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:6dd6e11334df9982ead101302b8a3fc72b72bc906dc06c013fc4b27337bc8a7a
+// Bun 1.4.4; input sha256:04317850fa92fd92abb47fb9233f1df8553791cd10469be79e543d49cb1ff46b
 // packages/@overeng/app-control/src/app.ts
 import { Schema } from "effect";
 import {

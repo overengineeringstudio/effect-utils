@@ -93,6 +93,8 @@ Default discovery uses `$XDG_RUNTIME_DIR/appctl/broker.json`, or a per-user `app
 
 Source distributions include generated `native/` JavaScript for Node, including Vite configuration and the installed CLI: Node never needs to strip TypeScript inside `node_modules`. Browser bundlers retain TypeScript source entries. Regenerate the module-preserving mirrors with `devenv tasks run genie:run`; `genie:check` checks freshness. Effect remains an external peer. React and `@types/react` are optional peers, required only when using the React bindings.
 
+The mirrors preserve `process.env.NODE_ENV` as a runtime lookup, never the generator's build-time value. Generation with `NODE_ENV` unset, `test` or `production` must produce identical output; installed native enable remains disabled in production unless explicitly enabled.
+
 Both bindings re-export the public command, query, snapshot and control contract types, so exported app factories can keep inferred return types without references to private package source paths.
 
 ## Verification

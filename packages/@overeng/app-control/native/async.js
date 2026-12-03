@@ -2,7 +2,7 @@
 // Source: async.js.genie.ts
 // Generated from packages/@overeng/app-control/src/async.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:e03a2b71587fc663d07a6837124dc4a79fc9107b0cd78072e18ab8075ae837ca
+// Bun 1.4.4; input sha256:25e911afc96e18ed2c8b957444a743a246db79d8feaf020f7694007ff8c79492
 // packages/@overeng/app-control/src/async.ts
 import { ControlError, jsonEquals } from "./protocol.js";
 import { documentSchema, parseSync, standard } from "./schema.js";

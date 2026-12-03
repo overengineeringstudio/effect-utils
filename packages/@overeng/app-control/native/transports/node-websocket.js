@@ -2,7 +2,7 @@
 // Source: node-websocket.js.genie.ts
 // Generated from packages/@overeng/app-control/src/transports/node-websocket.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:151ba18e806e62c7b0083b09594d1e7575d273c80029979cf3b3749e77c62421
+// Bun 1.4.4; input sha256:fdbb9b474871ac8be758d7523a56c225352f862f016c40eae20630695b39b6e7
 // packages/@overeng/app-control/src/transports/node-websocket.ts
 import { createHash } from "node:crypto";
 var MAX_MESSAGE = 8 * 1024 * 1024;

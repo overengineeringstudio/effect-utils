@@ -2,7 +2,7 @@
 // Source: poll.js.genie.ts
 // Generated from packages/@overeng/app-control/src/poll.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:1cfbe12258cc52e5e529628e304efeec0d41cb3eda76864e20b6c470551b3c8d
+// Bun 1.4.4; input sha256:c19133dafc1d64e071510b35dbb9a4560f738e3affe13126303128dd80313c55
 // packages/@overeng/app-control/src/poll.ts
 var poll = (command, every, options = {}) => {
   if (Number.isFinite(every) === false || every <= 0)

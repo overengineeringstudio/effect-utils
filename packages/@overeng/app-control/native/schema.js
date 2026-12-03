@@ -2,7 +2,7 @@
 // Source: schema.js.genie.ts
 // Generated from packages/@overeng/app-control/src/schema.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:16e6f6e7589452ed31a2533d1a25d406b483aea2646aea5abd80d00ad63e7d66
+// Bun 1.4.4; input sha256:3fb38ccae867819e26b5ba69ad016dbeb7ba03a6ca483b6853d44c80f7e44fdd
 // packages/@overeng/app-control/src/schema.ts
 import { ControlError, validateDocument } from "./protocol.js";
 var dialect = "https://json-schema.org/draft/2020-12/schema";

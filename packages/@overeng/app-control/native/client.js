@@ -2,7 +2,7 @@
 // Source: client.js.genie.ts
 // Generated from packages/@overeng/app-control/src/client.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:d34475a07ef34242de58798af3ecbbb8670ffe6c768efaf7f650d6e8d8987d75
+// Bun 1.4.4; input sha256:bd04a00616f1a1c4ce0874b51a792de556339453a0dd6e4d6c3b651698620bdb
 // packages/@overeng/app-control/src/client.ts
 import { Schema } from "effect";
 import { readDiscovery } from "./native.js";

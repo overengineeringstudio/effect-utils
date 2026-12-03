@@ -2,7 +2,7 @@
 // Source: registry.js.genie.ts
 // Generated from packages/@overeng/app-control/src/registry.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:ec47e4a989bcf4a17e50f39a12a32576d2728190bf1cae57252d15289f37dba2
+// Bun 1.4.4; input sha256:3c69048ae7b9d62c3ac74156651831b17fb8031f69d381e7e3d6984cc679183b
 // packages/@overeng/app-control/src/registry.ts
 import { Schema } from "effect";
 import { asyncError } from "./async.js";

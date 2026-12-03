@@ -1,11 +1,41 @@
 import { execFile } from 'node:child_process'
-import { cp, mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 
 import { test, expect } from 'vitest'
+
+test('native mirrors preserve runtime NODE_ENV regardless of the generator environment', async () => {
+  const env = { ...process.env }
+  delete env.NODE_ENV
+  const outputs = await Promise.all(
+    [env, { ...env, NODE_ENV: 'test' }, { ...env, NODE_ENV: 'production' }].map((environment) =>
+      promisify(execFile)(
+        'bun',
+        [
+          '--eval',
+          `import { nativeModule } from './packages/@overeng/app-control/native-module.ts';
+           const output = await nativeModule('native');
+           process.stdout.write(output.stringify());`,
+        ],
+        { cwd: fileURLToPath(new URL('../../../../', import.meta.url)), env: environment },
+      ),
+    ),
+  )
+  const mirror = await readFile(new URL('../native/native.js', import.meta.url), 'utf8')
+  expect(new Set(outputs.map(({ stdout }) => stdout)).size).toBe(1)
+  for (const { stdout, stderr } of outputs) {
+    expect(stderr).toBe('')
+    // Genie prepends its provenance header to the module's stringify output.
+    expect(mirror.endsWith(stdout)).toBe(true)
+    expect(stdout).toMatch(
+      /options\.development\s*\?\?\s*process\.env\.NODE_ENV\s*===\s*["']development["']/,
+    )
+    expect(stdout).not.toMatch(/options\.development\s*\?\?\s*(?:true|false)/)
+  }
+}, 10000)
 
 test('plain Node loads the Vite plugin and shared core without a TS transpiler', async () => {
   const { stdout, stderr } = await promisify(execFile)(process.execPath, [
@@ -44,15 +74,21 @@ test('installed Node exports and CLI never ask Node to strip TypeScript in node_
        import '@overeng/app-control/enable';
        import '@overeng/app-control/transports/broker-client';
        import '@overeng/app-control/cli';
+       import { enable as enableNative } from ${JSON.stringify(pathToFileURL(join(installed, 'native', 'native.js')).href)};
        assert.equal(typeof core.defineApp, 'function');
        assert.equal(typeof atom.AtomApp.make, 'function');
        assert.equal(typeof react.reducerApp, 'function');
        assert.equal(vite.appctl().apply, 'serve');
        assert.equal(typeof broker.startBroker, 'function');
        assert.equal(typeof client.createClient, 'function');
+       assert.equal(process.env.NODE_ENV, 'production');
+       assert.equal(await enableNative({
+         control: new core.Control({ app: 'installed-production', build: { id: 'node' } }),
+         dispose() { throw new Error('Production enable must not acquire disposal ownership'); },
+       }), undefined);
        console.log('installed exports loaded');`,
       ],
-      { cwd: temporary },
+      { cwd: temporary, env: { ...process.env, NODE_ENV: 'production' } },
     )
     expect(stderr).toBe('')
     expect(stdout).toContain('installed exports loaded')

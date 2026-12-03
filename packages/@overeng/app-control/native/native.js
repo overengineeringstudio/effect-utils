@@ -2,7 +2,7 @@
 // Source: native.js.genie.ts
 // Generated from packages/@overeng/app-control/src/native.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:e700b8fe2616d0661ac3e0e163a205108f5dc404fc811c5d883636a33929a2b8
+// Bun 1.4.4; input sha256:2c2be1c524b44471fa39a640aee4ae2f2469fd369372f63878754242db3754b5
 // packages/@overeng/app-control/src/native.ts
 import { lstat, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -47,7 +47,7 @@ var ownerConfig = async (app, options = {}) => {
   });
 };
 var enable = async (app, options = {}) => {
-  if ((options.development ?? true) === false)
+  if ((options.development ?? process.env.NODE_ENV === "development") === false)
     return;
   const config = await ownerConfig(app.control.identity.app, options);
   const transport = await app.control.expose(broker(config));

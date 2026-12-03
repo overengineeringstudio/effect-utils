@@ -2,7 +2,7 @@
 // Source: index.js.genie.ts
 // Generated from packages/@overeng/app-control/src/effect-atom/index.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:c37287d65e13fc20926fbf2fe6c1b80d82bcf67a69c4f37d737df7776a9a836c
+// Bun 1.4.4; input sha256:81d2d99ab3eaa661bdf1bfa69107bc0fa134aaa9856ba2a99d6d56f1d7138dde
 // packages/@overeng/app-control/src/effect-atom/index.ts
 import { Cause, Context, Effect, Exit, Fiber, Option, Schema, Scope } from "effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
