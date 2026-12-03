@@ -1,0 +1,5 @@
+.build/
+.swiftpm/
+DerivedData/
+Conformance/peer
+Conformance/node_modules/
