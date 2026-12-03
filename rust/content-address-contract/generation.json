@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "inputFingerprint": "sha256:1b4639e9b9c779a884e7fa59fc80293f8221fd4845ccdbf13dc7c6fb96160e1c",
-  "generatedAt": "2026-12-01T05:16:17.135Z",
+  "inputFingerprint": "sha256:7d650bac3e9da052dfd7d1ea501871973b99a6dcc7c1f923aeead7219223a552",
+  "generatedAt": "2026-12-03T21:07:55.057Z",
   "runtime": {
     "name": "bun",
     "version": "1.4.4"
@@ -17,7 +17,7 @@
     },
     {
       "path": "packages/@overeng/content-address/src/generate-contract.ts",
-      "sha256": "a63f3e32c01050bb8d66a47b34a8f833c3365cf646fad56bba333411ba8926db"
+      "sha256": "b4b70933c449ada00d8137c3a8d8b586d3f552f92302d9d8b57cc7d9a0af4825"
     },
     {
       "path": "packages/@overeng/content-address/src/schema.ts",
@@ -121,7 +121,7 @@
     },
     {
       "path": "pnpm-lock.yaml",
-      "sha256": "cc29d560bbcf71f2efe8f8c6e7181ffe34fff82389da35b4fe38e580419a4c08"
+      "sha256": "7f18b3c791a8759edc2345c47f4df5f98a6df7b61d490182d9d2af9beaf91791"
     },
     {
       "path": "rust/Cargo.lock",

@@ -7,7 +7,7 @@ load("//buck2/products:defs.bzl", "javascript_product")
 # Projection source: packages/@overeng/megarepo/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:dadee774e29c72b19d89ac5a911d6526ba2136336fca5d299dc9ff7bfea63607
+# Semantic fingerprint: sha256:b5bb53c50dd8169619387c96c16a5486eec18f7b85d29827e8ec56cbacd08459
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")

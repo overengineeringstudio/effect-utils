@@ -4,7 +4,7 @@
 # Projection source: packages/@overeng/tui-react/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:55bd7c28fc0041eab57a9132de337e31a33df49d4a668899d2fb7ce36ca1ef7b
+# Semantic fingerprint: sha256:28e092c9037eaced6aa31bc6119ea0c53c88aa24a37cbc210e61a15f63cb01f1
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
