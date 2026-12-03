@@ -2,6 +2,7 @@ import { Effect, Schema } from 'effect'
 import { Atom } from 'effect/reactivity'
 
 import { AppTask, AtomApp, type Control, type TasksQuery } from '../../src/effect-atom/index.ts'
+import type { Snapshot } from '../../src/index.ts'
 import * as D from './domain.ts'
 import * as P from './probe.ts'
 
@@ -17,9 +18,11 @@ const onProbe =
  * badge skew, oldest-first undo, and frozen unread counts rather than corrected behavior.
  */
 export const createInbox = () => {
-  // Assigned right after make; only the test-only task-outcome loader reads them, never during build.
+  // Assigned after make; observational test probes read these only when their work starts.
   let tasks: TasksQuery
   let control: Control
+  let observe: (keys: readonly string[]) => Snapshot
+  let subscribe: (listener: () => void) => () => void
   const app = AtomApp.make('inbox', D.initial(), ({ state, commit, update }) => {
     const server = D.fakeServer()
     const itemDetail = AtomApp.asyncQuery(D.Id, D.Detail, server.detail, {
@@ -172,6 +175,68 @@ export const createInbox = () => {
             ),
           errors: D.RemoteError,
         }),
+        probeSavePair: AtomApp.command(P.ProbeSavePair, {
+          description: 'Test-only save with two independently gated child sources.',
+          key: (input) => input.key,
+          optimistic: (input) =>
+            onProbe((s) =>
+              P.appendValue({ key: input.otherKey, value: input.value })(P.appendValue(input)(s)),
+            ),
+          task: (input, ctx) =>
+            update(
+              onProbe(
+                P.appendAttempt({
+                  key: input.key,
+                  value: input.value,
+                  idempotencyKey: ctx.idempotencyKey,
+                }),
+              ),
+            ).pipe(
+              Effect.andThen(probe.savePair(input)),
+              Effect.andThen(AppTask.refetch(probeServer, { key: input.key })),
+              Effect.andThen(AppTask.refetch(probeServer, { key: input.otherKey })),
+              Effect.as(null),
+            ),
+          errors: D.RemoteError,
+        }),
+        probeReleaseBatch: AtomApp.command(P.ProbeReleaseBatch, {
+          description: 'Test-only same-turn releases recording every committed view frame.',
+          task: (input) =>
+            Effect.promise(async () => {
+              const frames: Snapshot[] = []
+              const finished = Promise.withResolvers<readonly Snapshot[]>()
+              let done = false
+              const check = async () => {
+                const listed = (await control.call('app.tasks')) as {
+                  value: readonly { id: number; status: string }[]
+                }
+                if (
+                  done === false &&
+                  input.taskIds.every((id) =>
+                    listed.value.some((entry) => entry.id === id && entry.status !== 'pending'),
+                  ) === true
+                ) {
+                  done = true
+                  finished.resolve(frames)
+                }
+              }
+              const capture = () => {
+                if (done === true) return
+                frames.push(observe(input.keys))
+                void check().catch(finished.reject)
+              }
+              const stop = subscribe(capture)
+              try {
+                frames.push(observe(input.keys))
+                await check()
+                // No yield between releases: both native continuations become runnable together.
+                for (const release of input.releases) probe.release(release)
+                return await finished.promise
+              } finally {
+                stop()
+              }
+            }),
+        }),
         probeTaskFailure: AtomApp.command(P.ProbeMode, {
           description: 'Test-only task failing outside its declared errors.',
           task: (input) => Effect.fail(P.probeFailure(input)),
@@ -182,5 +247,7 @@ export const createInbox = () => {
   })
   tasks = app.queries.tasks
   control = app.control
+  observe = (keys) => app.peekSnapshot(keys.map((key) => ({ name: 'probeView', input: { key } })))
+  subscribe = app.subscribe
   return app
 }

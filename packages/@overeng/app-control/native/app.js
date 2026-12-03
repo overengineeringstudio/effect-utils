@@ -2,7 +2,7 @@
 // Source: app.js.genie.ts
 // Generated from packages/@overeng/app-control/src/app.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:0672e82c0b3b933e0863cf0f8061767bb177c7c6913f87b2d607e16c5ca5f3de
+// Bun 1.4.4; input sha256:94bbe00a2363635c08db43809d3d2c49324f2d3475003411aa3eb1282dced9df
 // packages/@overeng/app-control/src/app.ts
 import { Schema } from "effect";
 import {
@@ -57,6 +57,14 @@ var Invoke = Schema.Struct({
 });
 var SnapshotParams = Schema.Struct({ queries: Schema.optional(Schema.Array(Selection)) });
 var taskKey = ({ name, key }) => canonical([name, key]);
+var loadingValue = ({
+  previous
+}) => previous !== undefined && ("value" in previous) ? {
+  _tag: "Loading",
+  stale: true,
+  value: previous.value,
+  ..."error" in previous && previous.error !== undefined ? { error: previous.error } : {}
+} : { _tag: "Loading", stale: false };
 var defineApp = (definition) => {
   const listeners = new Set;
   const subscribe = (listener) => {
@@ -120,6 +128,7 @@ var defineApp = (definition) => {
   const overlayGroups = new Map;
   const taskOverlays = new Map;
   const refetchParents = new Map;
+  const readyOverlays = new Set;
   let overlayRevision = 0;
   let projectedOverlayRevision = -1;
   let projectedBase = visibleState;
@@ -160,8 +169,32 @@ var defineApp = (definition) => {
           value: parseSync(query.schema, query.select(state)),
           revision: nextRevision
         });
-    for (const entry of asyncCache.values())
+    for (const entry of asyncCache.values()) {
+      if (entry.staged !== undefined) {
+        let landed;
+        while (entry.staged.length !== 0) {
+          const next = entry.staged[0];
+          let held = false;
+          if (next.owners !== undefined) {
+            for (const owner of next.owners)
+              if (taskOverlays.get(owner.task.id) === owner) {
+                held = true;
+                break;
+              }
+          }
+          if (held === true)
+            break;
+          landed = entry.staged.shift().value;
+        }
+        if (entry.staged.length !== 0) {
+          if (landed !== undefined)
+            entry.published = loadingValue({ previous: landed });
+          continue;
+        }
+        entry.staged = undefined;
+      }
       entry.published = entry.value;
+    }
     revision = nextRevision;
     projections = frame;
     for (const listener of listeners)
@@ -301,15 +334,44 @@ var defineApp = (definition) => {
           dropOverlay(predecessor);
     }
   };
-  const releaseSettledOverlay = (scope) => {
-    if (scope.task.status === "failed")
-      dropOverlay(scope);
-    else if (scope.task.status === "done" && (scope.children?.size ?? 0) === 0) {
-      if (scope.childFailed === true)
+  const releaseSettledOverlays = () => {
+    readyOverlays.clear();
+    for (const scope of taskOverlays.values()) {
+      if (scope.task.status === "failed")
         dropOverlay(scope);
-      else
-        acknowledgeOverlay(scope);
+      else if (scope.task.status === "done" && (scope.children?.size ?? 0) === 0) {
+        if (scope.childFailed === true)
+          dropOverlay(scope);
+        else
+          readyOverlays.add(scope);
+      }
     }
+    let removed;
+    do {
+      removed = false;
+      for (const entry of asyncCache.values()) {
+        if (entry.staged === undefined)
+          continue;
+        let blocked = false;
+        for (const stage of entry.staged) {
+          if (stage.owners === undefined)
+            continue;
+          for (const owner of stage.owners)
+            if (taskOverlays.get(owner.task.id) === owner && readyOverlays.has(owner) === false) {
+              blocked = true;
+              break;
+            }
+          if (blocked === true) {
+            for (const owner of stage.owners)
+              if (readyOverlays.delete(owner) === true)
+                removed = true;
+          }
+        }
+      }
+    } while (removed === true);
+    for (const scope of readyOverlays)
+      acknowledgeOverlay(scope);
+    readyOverlays.clear();
   };
   const runTask = ({
     task,
@@ -323,22 +385,13 @@ var defineApp = (definition) => {
     } catch (error) {
       started = Promise.reject(error);
     }
-    const completion = started.then((result) => {
-      task.result = result;
-      task.status = "done";
-    }, (error) => {
-      if (task.error !== error)
-        task.error = asyncError(error, errors);
-      task.status = "failed";
-    }).finally(() => {
+    const finish = () => {
       pending.delete(completion);
       retainSettled(task);
       const key = taskKey({ name: task.command ?? task.name, key: task.key });
       if (flights.get(key)?.task === task)
         flights.delete(key);
-      const overlay = taskOverlays.get(task.id);
-      if (overlay !== undefined)
-        releaseSettledOverlay(overlay);
+      onSettled?.();
       const parents = refetchParents.get(task.id);
       if (parents !== undefined) {
         refetchParents.delete(task.id);
@@ -346,14 +399,23 @@ var defineApp = (definition) => {
           parent.children?.delete(task.id);
           if (task.status === "failed")
             parent.childFailed = true;
-          releaseSettledOverlay(parent);
         }
       }
-      onSettled?.();
+      releaseSettledOverlays();
       if (commandActive === true)
         dirty = true;
       else if (disposed === false)
         refresh(true);
+    };
+    const completion = started.then((result) => {
+      task.result = result;
+      task.status = "done";
+      finish();
+    }, (error) => {
+      if (task.error === undefined || task.error !== error)
+        task.error = asyncError(error, errors);
+      task.status = "failed";
+      finish();
     });
     pending.add(completion);
   };
@@ -387,13 +449,7 @@ var defineApp = (definition) => {
     let entry = asyncCache.get(key);
     if (entry?.pending === true && force === false)
       return entry.ref;
-    const previous = entry?.value;
-    const loading = previous !== undefined && "value" in previous ? {
-      _tag: "Loading",
-      stale: true,
-      value: previous.value,
-      ..."error" in previous && previous.error !== undefined ? { error: previous.error } : {}
-    } : { _tag: "Loading", stale: false };
+    const loading = loadingValue({ previous: entry?.value });
     const task = reserveTask({ name: `${source.name}.fetch`, details: { input, key: input } });
     const ref = { id: task.id, name: task.name };
     if (entry?.pending === true) {
@@ -409,7 +465,13 @@ var defineApp = (definition) => {
       }
     }
     if (entry === undefined || entry.pending === true) {
-      entry = { value: loading, published: entry?.published ?? loading, pending: true, ref };
+      entry = {
+        value: loading,
+        published: entry?.published ?? loading,
+        staged: entry?.staged,
+        pending: true,
+        ref
+      };
       asyncCache.set(key, entry);
     } else {
       entry.value = loading;
@@ -423,19 +485,15 @@ var defineApp = (definition) => {
     const current = entry;
     runTask({
       task,
-      work: async () => {
-        try {
-          const value = await parse(query.valueSchema, await query.load(input));
-          current.value = { _tag: "Success", stale: false, value };
-          return value;
-        } catch (error) {
-          const structured = asyncError(error, sourceErrors.get(query));
-          current.value = "value" in loading ? { _tag: "Failure", stale: true, value: loading.value, error: structured } : { _tag: "Failure", stale: false, error: structured };
-          task.error = structured;
-          throw structured;
-        } finally {
-          current.pending = false;
-        }
+      work: async () => parse(query.valueSchema, await query.load(input)),
+      onSettled: () => {
+        if (asyncCache.get(key) !== current || current.ref?.id !== task.id)
+          return;
+        current.value = task.status === "done" ? { _tag: "Success", stale: false, value: task.result } : ("value" in loading) ? { _tag: "Failure", stale: true, value: loading.value, error: task.error } : { _tag: "Failure", stale: false, error: task.error };
+        current.pending = false;
+        const owners = refetchParents.get(task.id);
+        if (owners !== undefined || current.staged !== undefined)
+          (current.staged ??= []).push({ value: current.value, owners });
       },
       errors: sourceErrors.get(query)
     });

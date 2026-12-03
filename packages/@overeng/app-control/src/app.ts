@@ -203,6 +203,19 @@ const Invoke = Schema.Struct({
 const SnapshotParams = Schema.Struct({ queries: Schema.optional(Schema.Array(Selection)) })
 
 const taskKey = ({ name, key }: { name: string; key: unknown }) => canonical([name, key])
+const loadingValue = ({
+  previous,
+}: {
+  previous: AsyncValue<unknown> | undefined
+}): AsyncValue<unknown> =>
+  previous !== undefined && 'value' in previous
+    ? {
+        _tag: 'Loading',
+        stale: true,
+        value: previous.value,
+        ...('error' in previous && previous.error !== undefined ? { error: previous.error } : {}),
+      }
+    : { _tag: 'Loading', stale: false }
 /** One definition owns local handles, serialized commands, committed query frames and the wire surface. */
 export const defineApp = <
   TState,
@@ -295,12 +308,21 @@ export const defineApp = <
   const overlayGroups = new Map<string, Map<number, OverlayScope>>()
   const taskOverlays = new Map<number, OverlayScope>()
   const refetchParents = new Map<number, Set<OverlayScope>>()
+  const readyOverlays = new Set<OverlayScope>()
   let overlayRevision = 0
   let projectedOverlayRevision = -1
   let projectedBase = visibleState
   const asyncCache = new Map<
     string,
-    { value: AsyncValue<unknown>; published: AsyncValue<unknown>; ref?: TaskRef; pending: boolean }
+    {
+      value: AsyncValue<unknown>
+      published: AsyncValue<unknown>
+      ref?: TaskRef
+      pending: boolean
+      staged?:
+        | Array<{ value: AsyncValue<unknown>; owners: Set<OverlayScope> | undefined }>
+        | undefined
+    }
   >()
   const active = new Map<string, { query: AsyncQuery; input: unknown; count: number }>()
   const pending = new Set<Promise<void>>()
@@ -343,7 +365,29 @@ export const defineApp = <
           value: parseSync(query.schema, query.select(state)),
           revision: nextRevision,
         })
-    for (const entry of asyncCache.values()) entry.published = entry.value
+    for (const entry of asyncCache.values()) {
+      if (entry.staged !== undefined) {
+        let landed: AsyncValue<unknown> | undefined
+        while (entry.staged.length !== 0) {
+          const next = entry.staged[0]!
+          let held = false
+          if (next.owners !== undefined)
+            for (const owner of next.owners)
+              if (taskOverlays.get(owner.task.id) === owner) {
+                held = true
+                break
+              }
+          if (held === true) break
+          landed = entry.staged.shift()!.value
+        }
+        if (entry.staged.length !== 0) {
+          if (landed !== undefined) entry.published = loadingValue({ previous: landed })
+          continue
+        }
+        entry.staged = undefined
+      }
+      entry.published = entry.value
+    }
     revision = nextRevision
     projections = frame
     for (const listener of listeners) listener()
@@ -503,12 +547,38 @@ export const defineApp = <
         if (predecessor.task.id <= scope.task.id) dropOverlay(predecessor)
     }
   }
-  const releaseSettledOverlay = (scope: OverlayScope) => {
-    if (scope.task.status === 'failed') dropOverlay(scope)
-    else if (scope.task.status === 'done' && (scope.children?.size ?? 0) === 0) {
-      if (scope.childFailed === true) dropOverlay(scope)
-      else acknowledgeOverlay(scope)
+  const releaseSettledOverlays = () => {
+    readyOverlays.clear()
+    for (const scope of taskOverlays.values()) {
+      if (scope.task.status === 'failed') dropOverlay(scope)
+      else if (scope.task.status === 'done' && (scope.children?.size ?? 0) === 0) {
+        if (scope.childFailed === true) dropOverlay(scope)
+        else readyOverlays.add(scope)
+      }
     }
+    // Shared sources join publication cohorts. Pruning to a fixed point also handles
+    // transitive overlaps: a ready owner cannot disappear before its source can publish.
+    let removed: boolean
+    do {
+      removed = false
+      for (const entry of asyncCache.values()) {
+        if (entry.staged === undefined) continue
+        let blocked = false
+        for (const stage of entry.staged) {
+          if (stage.owners === undefined) continue
+          for (const owner of stage.owners)
+            if (taskOverlays.get(owner.task.id) === owner && readyOverlays.has(owner) === false) {
+              blocked = true
+              break
+            }
+          if (blocked === true)
+            for (const owner of stage.owners)
+              if (readyOverlays.delete(owner) === true) removed = true
+        }
+      }
+    } while (removed === true)
+    for (const scope of readyOverlays) acknowledgeOverlay(scope)
+    readyOverlays.clear()
   }
   const runTask = ({
     task,
@@ -527,37 +597,37 @@ export const defineApp = <
     } catch (error) {
       started = Promise.reject(error)
     }
-    const completion = started
-      .then(
-        (result) => {
-          task.result = result
-          task.status = 'done'
-        },
-        (error) => {
-          if (task.error !== error) task.error = asyncError(error, errors)
-          task.status = 'failed'
-        },
-      )
-      .finally(() => {
-        pending.delete(completion)
-        retainSettled(task)
-        const key = taskKey({ name: task.command ?? task.name, key: task.key })
-        if (flights.get(key)?.task === task) flights.delete(key)
-        const overlay = taskOverlays.get(task.id)
-        if (overlay !== undefined) releaseSettledOverlay(overlay)
-        const parents = refetchParents.get(task.id)
-        if (parents !== undefined) {
-          refetchParents.delete(task.id)
-          for (const parent of parents) {
-            parent.children?.delete(task.id)
-            if (task.status === 'failed') parent.childFailed = true
-            releaseSettledOverlay(parent)
-          }
+    const finish = () => {
+      pending.delete(completion)
+      retainSettled(task)
+      const key = taskKey({ name: task.command ?? task.name, key: task.key })
+      if (flights.get(key)?.task === task) flights.delete(key)
+      onSettled?.()
+      const parents = refetchParents.get(task.id)
+      if (parents !== undefined) {
+        refetchParents.delete(task.id)
+        for (const parent of parents) {
+          parent.children?.delete(task.id)
+          if (task.status === 'failed') parent.childFailed = true
         }
-        onSettled?.()
-        if (commandActive === true) dirty = true
-        else if (disposed === false) refresh(true)
-      })
+      }
+      releaseSettledOverlays()
+      if (commandActive === true) dirty = true
+      else if (disposed === false) refresh(true)
+    }
+    // Task outcome, cache transition and publication share one synchronous settle callback.
+    const completion = started.then(
+      (result) => {
+        task.result = result
+        task.status = 'done'
+        finish()
+      },
+      (error) => {
+        if (task.error === undefined || task.error !== error) task.error = asyncError(error, errors)
+        task.status = 'failed'
+        finish()
+      },
+    )
     pending.add(completion)
   }
   const context: Context<TState> = {
@@ -600,18 +670,7 @@ export const defineApp = <
     const source = asyncSources.get(query)!
     let entry = asyncCache.get(key)
     if (entry?.pending === true && force === false) return entry.ref!
-    const previous = entry?.value
-    const loading: AsyncValue<unknown> =
-      previous !== undefined && 'value' in previous
-        ? {
-            _tag: 'Loading',
-            stale: true,
-            value: previous.value,
-            ...('error' in previous && previous.error !== undefined
-              ? { error: previous.error }
-              : {}),
-          }
-        : { _tag: 'Loading', stale: false }
+    const loading = loadingValue({ previous: entry?.value })
     const task = reserveTask({ name: `${source.name}.fetch`, details: { input, key: input } })
     const ref = { id: task.id, name: task.name }
     if (entry?.pending === true) {
@@ -627,7 +686,13 @@ export const defineApp = <
       }
     }
     if (entry === undefined || entry.pending === true) {
-      entry = { value: loading, published: entry?.published ?? loading, pending: true, ref }
+      entry = {
+        value: loading,
+        published: entry?.published ?? loading,
+        staged: entry?.staged,
+        pending: true,
+        ref,
+      }
       asyncCache.set(key, entry)
     } else {
       entry.value = loading
@@ -639,22 +704,19 @@ export const defineApp = <
     const current = entry
     runTask({
       task,
-      work: async () => {
-        try {
-          const value = await parse(query.valueSchema, await query.load(input))
-          current.value = { _tag: 'Success', stale: false, value }
-          return value
-        } catch (error) {
-          const structured = asyncError(error, sourceErrors.get(query))
-          current.value =
-            'value' in loading
-              ? { _tag: 'Failure', stale: true, value: loading.value, error: structured }
-              : { _tag: 'Failure', stale: false, error: structured }
-          task.error = structured
-          throw structured
-        } finally {
-          current.pending = false
-        }
+      work: async () => parse(query.valueSchema, await query.load(input)),
+      onSettled: () => {
+        if (asyncCache.get(key) !== current || current.ref?.id !== task.id) return
+        current.value =
+          task.status === 'done'
+            ? { _tag: 'Success', stale: false, value: task.result }
+            : 'value' in loading
+              ? { _tag: 'Failure', stale: true, value: loading.value, error: task.error! }
+              : { _tag: 'Failure', stale: false, error: task.error! }
+        current.pending = false
+        const owners = refetchParents.get(task.id)
+        if (owners !== undefined || current.staged !== undefined)
+          (current.staged ??= []).push({ value: current.value, owners })
       },
       errors: sourceErrors.get(query),
     })

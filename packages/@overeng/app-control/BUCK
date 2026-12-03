@@ -4,7 +4,7 @@
 # Projection source: packages/@overeng/app-control/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:9485bfa92000f45c684ad0d8202dced202845f9d572e072d6818ac0d0630e9a4
+# Semantic fingerprint: sha256:06d4e91f681d4e0345859cd54d35a81e8c5a61b55defa496d6b90668fa0b5e32
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -50,6 +50,7 @@ export_materialization_inputs([
     "src/react/index.ts",
     "src/react/react.unit.test.ts",
     "src/react/typing.type-test.ts",
+    "src/refetch-publication.unit.test.ts",
     "src/registry.ts",
     "src/schema.ts",
     "src/schema.type-test.ts",
@@ -157,6 +158,7 @@ package_view(
         "src/react/index.ts": "src/react/index.ts",
         "src/react/react.unit.test.ts": "src/react/react.unit.test.ts",
         "src/react/typing.type-test.ts": "src/react/typing.type-test.ts",
+        "src/refetch-publication.unit.test.ts": "src/refetch-publication.unit.test.ts",
         "src/registry.ts": "src/registry.ts",
         "src/schema.ts": "src/schema.ts",
         "src/schema.type-test.ts": "src/schema.type-test.ts",
@@ -242,6 +244,7 @@ package_view(
         "src/react/index.ts": "src/react/index.ts",
         "src/react/react.unit.test.ts": "src/react/react.unit.test.ts",
         "src/react/typing.type-test.ts": "src/react/typing.type-test.ts",
+        "src/refetch-publication.unit.test.ts": "src/refetch-publication.unit.test.ts",
         "src/registry.ts": "src/registry.ts",
         "src/schema.ts": "src/schema.ts",
         "src/schema.type-test.ts": "src/schema.type-test.ts",
@@ -327,6 +330,7 @@ package_view(
         "src/react/index.ts": "src/react/index.ts",
         "src/react/react.unit.test.ts": "src/react/react.unit.test.ts",
         "src/react/typing.type-test.ts": "src/react/typing.type-test.ts",
+        "src/refetch-publication.unit.test.ts": "src/refetch-publication.unit.test.ts",
         "src/registry.ts": "src/registry.ts",
         "src/schema.ts": "src/schema.ts",
         "src/schema.type-test.ts": "src/schema.type-test.ts",

@@ -25,6 +25,12 @@ export const ProbeSave = Schema.Struct({
   value: Schema.String,
   refetch: Schema.Boolean,
 })
+/** One server save with two independently gated child sources. */
+export const ProbeSavePair = Schema.Struct({
+  key: Schema.String,
+  otherKey: Schema.String,
+  value: Schema.String,
+})
 /**
  * Outcome for the `call`-th (1-based, in start order) gated network call on one channel and key.
  * Releasing before the call starts is allowed; a call whose caller was abandoned still consumes
@@ -40,6 +46,12 @@ export const ProbeRelease = Schema.Struct({
 export const ProbeTaskId = Schema.Struct({ taskId: Schema.Int.check(Schema.isGreaterThan(0)) })
 /** Terminal status the barrier resolves with. */
 export const ProbeTaskOutcome = Schema.Struct({ status: Schema.Literals(['done', 'failed']) })
+/** Same-turn gate releases plus an observational task result containing committed frames. */
+export const ProbeReleaseBatch = Schema.Struct({
+  releases: Schema.Array(ProbeRelease),
+  taskIds: Schema.Array(ProbeTaskId.fields.taskId),
+  keys: Schema.Array(Schema.String),
+})
 /** Input of the gated server-record query. */
 export const ProbeKey = Schema.Struct({ key: Schema.String })
 /** Server-owned record returned by the gated query. */
@@ -107,6 +119,9 @@ export const probeServer = () => {
         return promise
       })
     })
+  const persist = ({ key, value }: { key: string; value: string }) => {
+    records.set(key, [...(records.get(key) ?? []), value])
+  }
   const rejected = ({ channel, key }: { channel: 'save' | 'fetch'; key: string }) => ({
     _tag: 'RemoteRejected' as const,
     message: `Probe ${channel} rejected for ${key}`,
@@ -126,7 +141,19 @@ export const probeServer = () => {
           ok === false
             ? Effect.fail(rejected({ channel: 'save', key }))
             : Effect.sync(() => {
-                if (refetch === true) records.set(key, [...(records.get(key) ?? []), value])
+                if (refetch === true) persist({ key, value })
+              }),
+        ),
+      ),
+    /** One gated save persists both records before either child refetch starts. */
+    savePair: ({ key, otherKey, value }: typeof ProbeSavePair.Type) =>
+      pass({ channel: 'save', key }).pipe(
+        Effect.flatMap((ok) =>
+          ok === false
+            ? Effect.fail(rejected({ channel: 'save', key }))
+            : Effect.sync(() => {
+                persist({ key, value })
+                persist({ key: otherKey, value })
               }),
         ),
       ),

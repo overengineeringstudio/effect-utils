@@ -1,3 +1,4 @@
+import { Schema } from 'effect'
 import { expect } from 'vitest'
 
 import { Description } from '../src/client.ts'
@@ -8,6 +9,8 @@ import { decode } from '../src/protocol.ts'
  * Identifies the protocol realism and benchmark-parity assertions in this suite.
  *
  * Changelog:
+ * - realism-4: same-turn gate batches record every committed frame, checking multi-child
+ *   publication, shared-owner cohorts and unrelated same-tick settlement with append overlays.
  * - realism-3: test-only Inbox probes (`probeState`, `probeServer`, `probeView`,
  *   `probeQueryFailure`, `probeTaskOutcome`, `probeRelease`, `probeSave`, `probeTaskFailure`) pin
  *   undeclared and undecodable task/async-query failures to exactly `{ tag: 'TaskFailed', message }`
@@ -17,16 +20,38 @@ import { decode } from '../src/protocol.ts'
  *   until their own child fetch lands; and latest-wins explicit refetch where a superseded result
  *   neither publishes nor releases overlays.
  */
-export const SUITE_VERSION = '3.1-realism-3+j4-p9'
+export const SUITE_VERSION = '3.1-realism-4+j4-p9'
 
 type Item = { id: string; unread: boolean; archived: boolean }
 type Snapshot = { value: unknown; revision: number }
 type QueryValue = { name: string; input: unknown; value: unknown }
-type WireTask = { id: number; name: string; status: string; error?: unknown }
+type WireTask = {
+  id: number
+  name: string
+  status: string
+  error?: unknown
+  input?: unknown
+  result?: unknown
+}
 type ProbeAttempt = { key: string; value: string; idempotencyKey: string }
 type ProbeState = { values: Record<string, string[]>; attempts: ProbeAttempt[] }
 type Frame = { revision: number; queries: QueryValue[] }
 type Receipt = Frame & { result: unknown }
+type GateRelease = { channel: 'save' | 'fetch'; key: string; call: number; ok: boolean }
+const RecordedFrames = Schema.Array(
+  Schema.Struct({
+    revision: Schema.Int.check(Schema.isGreaterThan(-1)),
+    queries: Schema.Array(
+      Schema.Struct({
+        name: Schema.Literals(['probeView']),
+        input: Schema.Struct({ key: Schema.String }),
+        value: Schema.Unknown,
+      }),
+    ),
+  }),
+)
+type RecordedFrame = (typeof RecordedFrames.Type)[number]
+const ObservedTag = Schema.Struct({ _tag: Schema.Literals(['Loading', 'Success']) })
 const queryValue = (frame: Frame, name: string): unknown => {
   const entry = frame.queries.find((query) => query.name === name)
   expect(entry).toBeDefined()
@@ -93,6 +118,8 @@ export const runConformance = async (connection: Connection): Promise<void> => {
     probeSave: 'command',
     probeTaskFailure: 'command',
     probeTaskOutcome: 'query',
+    probeSavePair: 'command',
+    probeReleaseBatch: 'command',
   } as const
   for (const [name, kind] of Object.entries(probeOps))
     expect(description.ops.find((op) => op.name === name)?.kind).toBe(kind)
@@ -464,6 +491,45 @@ export const runConformance = async (connection: Connection): Promise<void> => {
       .filter((task) => task.name === 'probeServer.fetch' && task.status === 'pending')
       .map((task) => task.id)
 
+  const pendingFetch = async (key: string) => {
+    const fetch = (await taskList()).findLast(
+      (task) =>
+        task.name === 'probeServer.fetch' &&
+        task.status === 'pending' &&
+        task.input !== null &&
+        typeof task.input === 'object' &&
+        'key' in task.input &&
+        task.input.key === key,
+    )
+    expect(fetch).toBeDefined()
+    return fetch!.id
+  }
+  const batch = async ({
+    releases,
+    taskIds,
+    keys,
+  }: {
+    releases: GateRelease[]
+    taskIds: number[]
+    keys: string[]
+  }) => {
+    const issued = await fire('probeReleaseBatch', { releases, taskIds, keys })
+    expect(await terminal(idOf(issued))).toBe('done')
+    const outcome = await taskOf(issued)
+    expect(outcome.status).toBe('done')
+    const frames = decode(RecordedFrames, outcome.result)
+    expect(frames.length).toBeGreaterThan(0)
+    let previous = -1
+    for (const frame of frames) {
+      expect(frame.revision).toBeGreaterThanOrEqual(previous)
+      expect(frame.revision).toBeLessThanOrEqual(revision)
+      previous = frame.revision
+      expect(frame.queries.map((entry) => entry.input.key)).toEqual(keys)
+      for (const entry of frame.queries)
+        validateDocument(output('probeView'), { revision: frame.revision, value: entry.value })
+    }
+    return frames
+  }
   // Same-key overlays stack in issue order; a successful commit releases exactly its own overlay
   // in the commit's revision, and the successor's network work waits for its predecessor task.
   const okFirst = await save('stack-ok', 'a')
@@ -621,5 +687,124 @@ export const runConformance = async (connection: Connection): Promise<void> => {
   await settle()
   expect(await view('supersede')).toEqual(viewOf('supersede', 'Success', ['m', 'n']))
   expect((await probeState()).values['supersede'] ?? []).toEqual([])
+  expect((await probeState()).attempts).toHaveLength(attempts)
+
+  const assertFrames = ({
+    frames,
+    keys,
+    expected,
+    tag,
+  }: {
+    frames: readonly RecordedFrame[]
+    keys: readonly string[]
+    expected: Readonly<Record<string, readonly string[]>>
+    tag?: 'Loading' | 'Success'
+  }) => {
+    for (const frame of frames) {
+      const actual = decode(ObservedTag, frame.queries[0]!.value)._tag
+      if (tag !== undefined) expect(actual).toBe(tag)
+      for (const [index, key] of keys.entries())
+        expect(frame.queries[index]!.value).toEqual(viewOf(key, actual, [...expected[key]!]))
+    }
+  }
+  const pair = (key: string, otherKey: string, value: string) =>
+    fire('probeSavePair', { key, otherKey, value })
+  const fetchRelease = (key: string, call: number): GateRelease => ({
+    channel: 'fetch',
+    key,
+    call,
+    ok: true,
+  })
+
+  // One resolved child stays unpublished while its sibling is pending. Appending exposes
+  // fresh-cache-plus-overlay duplication, unlike the former replacement-style binding test.
+  await primeView('multi-left')
+  await primeView('multi-right')
+  const multi = await pair('multi-left', 'multi-right', 'x')
+  await attempted()
+  await release('save', 'multi-left', 1, true)
+  expect(await terminal(idOf(multi))).toBe('done')
+  expect((await taskOf(multi)).result).toBeNull()
+  const multiLeft = await pendingFetch('multi-left')
+  const multiRight = await pendingFetch('multi-right')
+  const multiKeys = ['multi-left', 'multi-right']
+  const multiExpected = { 'multi-left': ['x'], 'multi-right': ['x'] }
+  const firstChild = await batch({
+    releases: [fetchRelease('multi-left', 2)],
+    taskIds: [multiLeft],
+    keys: multiKeys,
+  })
+  assertFrames({ frames: firstChild, keys: multiKeys, expected: multiExpected, tag: 'Loading' })
+  expect((await taskList()).find((task) => task.id === multiRight)?.status).toBe('pending')
+  const lastChild = await batch({
+    releases: [fetchRelease('multi-right', 2)],
+    taskIds: [multiRight],
+    keys: multiKeys,
+  })
+  assertFrames({ frames: lastChild, keys: multiKeys, expected: multiExpected })
+  expect(
+    lastChild.some((frame) => decode(ObservedTag, frame.queries[0]!.value)._tag === 'Success'),
+  ).toBe(true)
+  await settle()
+  expect((await probeState()).values['multi-left'] ?? []).toEqual([])
+  expect((await probeState()).values['multi-right'] ?? []).toEqual([])
+
+  // A shared pending source joins the owners' barriers. The ready independent owner must
+  // not lose its overlay before the shared truth can publish with the older owner's sibling.
+  await primeView('cohort-left')
+  await primeView('cohort-right')
+  const cohort = await pair('cohort-left', 'cohort-right', 'p')
+  await attempted()
+  await release('save', 'cohort-left', 1, true)
+  expect(await terminal(idOf(cohort))).toBe('done')
+  const cohortLeft = await pendingFetch('cohort-left')
+  const obsoleteRight = await pendingFetch('cohort-right')
+  const independent = await save('cohort-right', 'q', true)
+  await attempted()
+  await release('save', 'cohort-right', 1, true)
+  expect(await terminal(idOf(independent))).toBe('done')
+  const cohortRight = await pendingFetch('cohort-right')
+  const cohortKeys = ['cohort-left', 'cohort-right']
+  const cohortExpected = { 'cohort-left': ['p'], 'cohort-right': ['p', 'q'] }
+  const shared = await batch({
+    releases: [fetchRelease('cohort-right', 2), fetchRelease('cohort-right', 3)],
+    taskIds: [obsoleteRight, cohortRight],
+    keys: cohortKeys,
+  })
+  assertFrames({ frames: shared, keys: cohortKeys, expected: cohortExpected, tag: 'Loading' })
+  expect((await probeState()).values['cohort-right']).toEqual(['p', 'q'])
+  const cohortDone = await batch({
+    releases: [fetchRelease('cohort-left', 2)],
+    taskIds: [cohortLeft],
+    keys: cohortKeys,
+  })
+  assertFrames({ frames: cohortDone, keys: cohortKeys, expected: cohortExpected })
+  expect(
+    cohortDone.some((frame) => decode(ObservedTag, frame.queries[0]!.value)._tag === 'Success'),
+  ).toBe(true)
+  await settle()
+
+  // A second source settles on the same response turn. Every captured related frame must
+  // show the value once, including any revision caused by that unrelated source.
+  await primeView('same-tick')
+  const racing = await save('same-tick', 'x', true)
+  await attempted()
+  await release('save', 'same-tick', 1, true)
+  expect(await terminal(idOf(racing))).toBe('done')
+  const related = await pendingFetch('same-tick')
+  expect(await view('same-tick-unrelated')).toEqual({ _tag: 'Loading', stale: false })
+  const unrelated = await pendingFetch('same-tick-unrelated')
+  const sameTick = await batch({
+    releases: [fetchRelease('same-tick', 2), fetchRelease('same-tick-unrelated', 1)],
+    taskIds: [related, unrelated],
+    keys: ['same-tick', 'same-tick-unrelated'],
+  })
+  for (const frame of sameTick) {
+    const tag = decode(ObservedTag, frame.queries[0]!.value)._tag
+    expect(frame.queries[0]!.value).toEqual(viewOf('same-tick', tag, ['x']))
+  }
+  await settle()
+  expect(await view('same-tick')).toEqual(viewOf('same-tick', 'Success', ['x']))
+  expect(await view('same-tick-unrelated')).toEqual(viewOf('same-tick-unrelated', 'Success', []))
   expect((await probeState()).attempts).toHaveLength(attempts)
 }
