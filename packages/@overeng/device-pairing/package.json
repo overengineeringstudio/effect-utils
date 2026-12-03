@@ -19,6 +19,7 @@
       "types": "./dist/src/client.d.ts",
       "default": "./src/client.ts"
     },
+    "./conformance/generate": "./conformance/generate.mjs",
     "./conformance/vectors": "./conformance/vectors.json",
     "./server": {
       "types": "./dist/src/server.d.ts",
@@ -32,6 +33,9 @@
       "types": "./dist/src/wire.d.ts",
       "default": "./src/wire.ts"
     }
+  },
+  "scripts": {
+    "generate:pairing": "node conformance/generate.mjs"
   },
   "dependencies": {
     "effect": "4.1.0"

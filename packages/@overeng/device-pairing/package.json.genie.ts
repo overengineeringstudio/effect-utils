@@ -28,7 +28,9 @@ export default packageJson(
         { environment: 'node' },
       ),
       './conformance/vectors': './conformance/vectors.json',
+      './conformance/generate': './conformance/generate.mjs',
     },
+    scripts: { 'generate:pairing': 'node conformance/generate.mjs' },
   },
   catalog.compose({
     workspace: workspaceMember({ memberPath: 'packages/@overeng/device-pairing' }),
