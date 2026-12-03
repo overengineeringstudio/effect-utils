@@ -1,3 +1,6 @@
+# Generated file - DO NOT EDIT
+# Source: pnpm-workspace.yaml.genie.ts
+
 packages:
   - context/effect/socket
   - context/opentui
@@ -69,13 +72,13 @@ packages:
   - packages/@overeng/work-storage
 
 overrides:
-  "@effect/platform-node-shared": 4.1.0
+  '@effect/platform-node-shared': 4.1.0
 
 patchedDependencies:
-  "@myobie/pty@0.10.0": patches/@myobie__pty@0.10.0.patch
-  "@storybook/builder-vite@10.6.0": packages/@overeng/utils-storybook/patches/@storybook__builder-vite@10.6.0.patch
-  "@stylexjs/babel-plugin@0.19.0": packages/@overeng/utils/patches/@stylexjs__babel-plugin@0.19.0.patch
-  "@stylexjs/unplugin@0.19.0": packages/@overeng/utils/patches/@stylexjs__unplugin@0.19.0.patch
+  '@myobie/pty@0.10.0': patches/@myobie__pty@0.10.0.patch
+  '@storybook/builder-vite@10.6.0': packages/@overeng/utils-storybook/patches/@storybook__builder-vite@10.6.0.patch
+  '@stylexjs/babel-plugin@0.19.0': packages/@overeng/utils/patches/@stylexjs__babel-plugin@0.19.0.patch
+  '@stylexjs/unplugin@0.19.0': packages/@overeng/utils/patches/@stylexjs__unplugin@0.19.0.patch
   effect@4.1.0: patches/effect@4.1.0.patch
 
 allowUnusedPatches: true
@@ -83,7 +86,7 @@ allowUnusedPatches: true
 packageExtensions:
   storybook:
     dependencies:
-      "@storybook/react-vite": 10.6.0
+      '@storybook/react-vite': 10.6.0
 
 peerDependencyRules:
   allowedVersions:
@@ -92,7 +95,7 @@ peerDependencyRules:
     unplugin: '>=3.0.0'
 
 allowBuilds:
-  "@myobie/pty": false
+  '@myobie/pty': false
   esbuild: false
   fsevents: false
   msgpackr-extract: false
