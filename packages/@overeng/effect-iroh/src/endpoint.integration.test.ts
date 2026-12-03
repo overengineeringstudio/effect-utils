@@ -70,6 +70,45 @@ describe('iroh native QUIC', () => {
     15_000,
   )
   it.live(
+    'shares one stream across sequential raw frame readers with separate limits',
+    () =>
+      Effect.gen(function* () {
+        const server = yield* IrohEndpoint.make({
+          ...nativeOptions,
+          alpns: [echoAlpn],
+          preset: 'minimal',
+        })
+        const client = yield* IrohEndpoint.make({
+          ...nativeOptions,
+          alpns: [echoAlpn],
+          preset: 'minimal',
+        })
+        const publicKey = yield* server.publicKey
+        expect(publicKey.length).toBe(32)
+        expect((yield* server.ticket).length).toBeGreaterThan(0)
+        const incoming = yield* server.accept.pipe(Effect.forkScoped)
+        const connection = yield* client.connect({ addr: yield* server.address, alpn: echoAlpn })
+        const sent = yield* connection.openBi
+        const accepted = yield* Fiber.join(incoming)
+        if (Option.isNone(accepted) === true)
+          return yield* Effect.die('Expected incoming connection')
+        const receive = yield* accepted.value.acceptBi.pipe(Effect.forkScoped)
+        const writer = sent.frames({ maxFrameBytes: 64 })
+        yield* writer.send(new Uint8Array([1, 2]))
+        yield* writer.send(new Uint8Array(40).fill(7))
+        yield* writer.finish
+        const bi = yield* Fiber.join(receive)
+        const metadata = yield* bi.frames({ maxFrameBytes: 2 }).receive
+        const body = yield* bi.frames({ maxFrameBytes: 64 }).receive
+        const end = yield* bi.frames({ maxFrameBytes: 64 }).receive
+        expect(Option.getOrThrow(metadata)).toEqual(new Uint8Array([1, 2]))
+        expect(Option.getOrThrow(body)).toEqual(new Uint8Array(40).fill(7))
+        expect(Option.isNone(end)).toBe(true)
+      }).pipe(Effect.timeout('10 seconds')),
+    15_000,
+  )
+
+  it.live(
     'rejects an oversized frame before allocating or reading its payload',
     () =>
       Effect.gen(function* () {

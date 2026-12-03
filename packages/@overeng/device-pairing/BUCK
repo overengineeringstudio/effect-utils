@@ -4,7 +4,7 @@
 # Projection source: packages/@overeng/device-pairing/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:965ca00c5a9e0ac6c823fbde7b322c996d938c62f25b2797cc91ea1c46ff9c16
+# Semantic fingerprint: sha256:7327c7f8d63f21f363f0cc50998dc0790a8669c08d0a22f18375b3518d47205a
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -22,6 +22,7 @@ export_file(
 
 export_materialization_inputs([
     "conformance/vectors.json",
+    "src/cli.ts",
     "src/client.ts",
     "src/server.integration.test.ts",
     "src/server.ts",
@@ -73,6 +74,7 @@ package_view(
     files = {
         "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
+        "src/cli.ts": "src/cli.ts",
         "src/client.ts": "src/client.ts",
         "src/server.integration.test.ts": "src/server.integration.test.ts",
         "src/server.ts": "src/server.ts",
@@ -102,6 +104,7 @@ package_view(
     files = {
         "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
+        "src/cli.ts": "src/cli.ts",
         "src/client.ts": "src/client.ts",
         "src/server.integration.test.ts": "src/server.integration.test.ts",
         "src/server.ts": "src/server.ts",
@@ -139,6 +142,7 @@ package_view(
         "conformance/generated-manifest.json": "conformance/generated-manifest.json",
         "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
+        "src/cli.ts": "src/cli.ts",
         "src/client.ts": "src/client.ts",
         "src/server.integration.test.ts": "src/server.integration.test.ts",
         "src/server.ts": "src/server.ts",

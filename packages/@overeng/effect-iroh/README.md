@@ -58,7 +58,12 @@ Bidirectional streams expose byte Streams/Sinks, explicit `close`, and
 writer per stream half; do not mix the raw and framed interfaces on the same
 half. Sinks send FIN after successful upstream completion. Frames are a four-byte
 big-endian length followed by Schema JSON encoded as UTF-8; the default limit is
-1 MiB. Failures are Schema-tagged `IrohInitError`, `IrohTransportError`, and
+1 MiB. `frames({ maxFrameBytes })` exposes the same nonempty raw-byte framing for
+protocols with per-frame limits: receives read only the requested header and
+payload, so separate bounded readers can share one stream sequentially. Raw frame
+sends do not finish the stream; call `finish` once after the last frame.
+Endpoints expose their raw public key and official `EndpointTicket` string.
+Failures are Schema-tagged `IrohInitError`, `IrohTransportError`, and
 `IrohProtocolError`.
 
 ## Cancellation
@@ -82,9 +87,8 @@ they are not evidence of cross-host hole punching or throughput.
 ## Binding choice
 
 The official npm binding provides the endpoint/connection/stream handles and
-platform builds without maintaining a second Rust adapter. The published
-`@number0/iroh@1.1.0` binary bundles iroh core 1.0.2. Its manifest's `main` points
-to a missing file, so this package explicitly loads `@number0/iroh/index.js`.
+platform builds without maintaining a second Rust adapter. This package pins
+`@number0/iroh@1.2.0`, matching the Swift `IrohLib` 1.2.0 release.
 
 `nativeLibraryPath` can load an alternative build of the official binding. Do not
 set `NAPI_RS_NATIVE_LIBRARY_PATH` globally: it also overrides unrelated N-API
