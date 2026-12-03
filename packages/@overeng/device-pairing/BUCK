@@ -1,7 +1,7 @@
 # Projection source: packages/@overeng/device-pairing/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:f7cf3372f44c5a0a1f5952abb65e337943d6246d595f7a526d5737bc7f1d2d08
+# Semantic fingerprint: sha256:4b46428009ec762c6a53b1ff2b1eae55e3a73d69c0f24a457822e4c935dfb70e
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -18,8 +18,10 @@ export_file(
 )
 
 export_materialization_inputs([
+    "conformance/vectors.json",
     "src/wire.schema.unit.test.ts",
     "src/wire.ts",
+    "src/wire.vectors.unit.test.ts",
 ])
 
 static_source_set(
@@ -60,9 +62,11 @@ package_view(
     name = "package_tree",
     dependency_view = "//buck2/dependencies:view_packages_overeng_device_pairing_32bdd0886ae9",
     files = {
+        "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
         "src/wire.schema.unit.test.ts": "src/wire.schema.unit.test.ts",
         "src/wire.ts": "src/wire.ts",
+        "src/wire.vectors.unit.test.ts": "src/wire.vectors.unit.test.ts",
         "tsconfig.json": "tsconfig.json",
     },
     workspace_dist = {
@@ -81,9 +85,11 @@ package_view(
     name = "product_package_tree",
     dependency_view = "//buck2/dependencies:product_view_packages_overeng_device_pairing_32bdd0886ae9",
     files = {
+        "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
         "src/wire.schema.unit.test.ts": "src/wire.schema.unit.test.ts",
         "src/wire.ts": "src/wire.ts",
+        "src/wire.vectors.unit.test.ts": "src/wire.vectors.unit.test.ts",
         "tsconfig.json": "tsconfig.json",
     },
     workspace_dist = {
@@ -102,9 +108,11 @@ package_view(
     name = "test_package_tree",
     dependency_view = "//buck2/dependencies:view_packages_overeng_device_pairing_32bdd0886ae9",
     files = {
+        "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
         "src/wire.schema.unit.test.ts": "src/wire.schema.unit.test.ts",
         "src/wire.ts": "src/wire.ts",
+        "src/wire.vectors.unit.test.ts": "src/wire.vectors.unit.test.ts",
         "tsconfig.json": "tsconfig.json",
         "vitest.config.ts": "vitest.config.ts",
     },

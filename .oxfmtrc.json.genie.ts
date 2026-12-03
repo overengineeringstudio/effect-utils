@@ -11,5 +11,7 @@ export default oxfmtConfig({
     // by the Rust conformance tests (tests/goldens.rs, tests/m6_goldens.rs);
     // reformatting them would break those tests, so they must stay as-is.
     'packages/@overeng/otelite/tests/conformance/**',
+    // conformance/generate.mjs owns these byte-checked schemas and vectors (`--check`).
+    'packages/@overeng/device-pairing/conformance/*.json',
   ],
 } satisfies OxfmtConfigArgs)

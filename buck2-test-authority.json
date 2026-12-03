@@ -363,13 +363,15 @@
       "packagePath": "packages/@overeng/device-pairing",
       "runner": "vitest",
       "selectedTestFiles": [
-        "src/wire.schema.unit.test.ts"
+        "src/wire.schema.unit.test.ts",
+        "src/wire.vectors.unit.test.ts"
       ],
       "sourceOwners": {},
       "target": "effect_utils//packages/@overeng/device-pairing:test",
       "taskName": "test:device-pairing",
       "testFiles": [
-        "src/wire.schema.unit.test.ts"
+        "src/wire.schema.unit.test.ts",
+        "src/wire.vectors.unit.test.ts"
       ],
       "unboundedAfter": [],
       "unboundedFiles": []

@@ -15,6 +15,7 @@ export default packageJson(
         { types: './dist/src/wire.d.ts', default: './src/wire.ts' },
         { environment: 'isomorphic-es2024' },
       ),
+      './conformance/vectors': './conformance/vectors.json',
     },
   },
   catalog.compose({
