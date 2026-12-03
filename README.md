@@ -368,6 +368,25 @@ Key features:
 | ----------------------------------------------------- | -------------------------------------- |
 | [@overeng/genie](./packages/@overeng/genie)           | TypeScript-based config file generator |
 | [@overeng/oxc-config](./packages/@overeng/oxc-config) | Shared oxlint and oxfmt configuration  |
+| [@overeng/effect-swift](./packages/@overeng/effect-swift) | Closed-profile Effect Schema / RpcGroup to Swift Codable compiler |
+
+`@overeng/effect-swift/rpc` exports `compileRpcGroup({ group, Schema, RpcSchema, unknownTags })`.
+Pass the application's pinned Effect `Schema` module and unary `RpcGroup`; it projects
+payloads and v2 success/error envelopes without installing an RPC runtime. The lower-level
+`compileDocuments` accepts JSON Schema documents. Unsupported keywords, ambiguous unions,
+and recursive domain references fail compilation; portable recursive JSON values are supported.
+Unknown tagged cases are retained only for explicitly named unions. Known cases remain
+validated, and unknown object fields are rejected by default. Optional fields use presence-aware
+decoding. `@overeng/effect-swift/artifacts` supplies deterministic fingerprints and read-only
+generation / `--check` primitives. Run `node --test test/compiler.test.mjs` in the package.
+
+This is an experimental compiler bakeoff, not a second canonical codegen convention.
+The integration destination is the shared `schema-codegen` / `schema-codegen-swift`
+work in [PR #2019](https://github.com/overengineeringstudio/effect-utils/pull/2019):
+merge portable admission and RPC composition there rather than replace its shared IR
+or its Swift runtime products. The JSON frontend explicitly preserves raw-wire optional
+keys, UTF-16 length checks, and supported ASCII case-insensitive patterns that Effect's
+general JSON-codec projection can otherwise widen or omit.
 
 **Genie** generates `package.json`, `tsconfig.json`, and GitHub workflow files from TypeScript sources (`.genie.ts` files). Features include:
 
