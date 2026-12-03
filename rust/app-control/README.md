@@ -61,9 +61,9 @@ Generated methods use Rust names; wire operations use camelCase. A generated ref
 
 Use task `commit` by default for authoritative state. `TaskApp::write` is the independent-write escape hatch for progress and attempts bookkeeping: it publishes a revision without acknowledging the task's overlay.
 
-Fetch methods may request an injected `&app_control::Control<Self>` context without adding a wire input. Its weak `task_observer()` supports event-driven task outcome queries; an empty error enum used with `#[errors(NoErrors)]` opts out of app-default declared errors.
+Fetch methods may request an injected `&app_control::TaskObserver<Self>` without adding a wire input. Clone this weak observer into the returned future and await `wait(task_id)` for event-driven outcomes. Loaders run while app state is borrowed, so they cannot receive `Control` or synchronously invoke its locking methods. An empty error enum used with `#[errors(NoErrors)]` opts out of app-default declared errors.
 
-`app.tasks` returns the union of every pending task, the latest root task per command/key, and the last 100 settled tasks in settlement order. The built-in `tasks` query keeps the latest root outcome per command/key.
+`app.tasks` returns the union of every pending task, the latest root task per command/key, and the last 100 settled tasks, displayed in issue order. The built-in `tasks` query keeps the latest root outcome per command/key.
 
 Task work may return any serializable success value; the settled task exposes it as `result`. `Control::observe` and `TaskApp::observe` accept ordered `QuerySelection` arrays and passively queue an initial snapshot and every publication without activating queries or creating revisions. Unlike the latest-frame watch, this observation is lossless; drain it or drop it to bound memory. Observations hold the application weakly.
 
@@ -144,4 +144,4 @@ The broker-routed conformance runner consumes the TypeScript reference peer rath
 
 The native lane is headless compilation and real IPC proof, not a launched graphical window. No Tauri 1 compatibility or external state-store adapter is claimed.
 
-The 2026-12-03 Linux verification on dev3 passed 107 scoped Rust tests, including three headless Tauri IPC tests, covering atomic cohort publication, ordered source epochs, cohort-blocked same-key predecessors, lossless passive observation, optimistic/idempotency/error-default and application-lifetime semantics. Use the conformance receipt's current identifier, peer revision and expect count rather than older suite counts. A full workspace run encountered the existing pingping SSH-discovery test's `RemoteCommand` failure, also reproduced in isolation; no pingping sources are changed.
+The 2026-12-03 Linux verification on dev3 passed 107 scoped native Rust tests plus one compile-fail doctest, including three headless Tauri IPC tests. Coverage includes restricted weak loader observers, atomic cohort publication, ordered source epochs, cohort-blocked same-key predecessors, lossless passive observation, optimistic/idempotency/error-default and application-lifetime semantics. Use the conformance receipt's current identifier, peer revision and expect count rather than older suite counts. A full workspace run encountered the existing pingping SSH-discovery test's `RemoteCommand` failure, also reproduced in isolation; no pingping sources are changed.

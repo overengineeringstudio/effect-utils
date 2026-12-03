@@ -36,8 +36,12 @@ impl Notebook {
     }
 
     /// Observe one tracked task without exposing the runtime context on the wire.
-    fn task_outcome(&self, task_id: u64, control: &app_control::Control<Self>) -> Fetch<String> {
-        let observer = control.task_observer();
+    fn task_outcome(
+        &self,
+        task_id: u64,
+        observer: &app_control::TaskObserver<Self>,
+    ) -> Fetch<String> {
+        let observer = observer.clone();
         Fetch::new(async move { Ok(observer.wait(task_id).await?.status) })
     }
 

@@ -678,9 +678,9 @@ impl Inbox {
     fn probe_task_outcome(
         &self,
         task_id: std::num::NonZeroU64,
-        control: &app_control::Control<Self>,
+        observer: &app_control::TaskObserver<Self>,
     ) -> Fetch<probes::Outcome, app_control::Error> {
-        let observer = control.task_observer();
+        let observer = observer.clone();
         Fetch::new(async move {
             let task = observer.wait(task_id.get()).await?;
             let status = match task.status.as_str() {

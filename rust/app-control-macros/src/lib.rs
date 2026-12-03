@@ -6,7 +6,7 @@
 //! `#[app(errors = E)]` sets the default error schema and fills the omitted error
 //! parameter of `Result<T>`/`Fetch<T>` returns. Per-op `#[errors(E)]` overrides
 //! the schema independently of an explicit return error type.
-//! Fetch queries may inject `&Control<Self>` without adding a wire input.
+//! Fetch queries may inject `&TaskObserver<Self>` without adding a wire input.
 //! `#[optimistic(factory)]` commands replay `factory(&input...)` as a task-owned
 //! overlay through `Tasks::optimistic`.
 use proc_macro::TokenStream;
@@ -426,7 +426,7 @@ fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
         let mut arguments = Vec::new();
         let mut names = Vec::new();
         let mut tasks_seen = false;
-        let mut control_seen = false;
+        let mut observer_seen = false;
         let asynchronous = query
             && matches!(&method.sig.output, ReturnType::Type(_, ty) if type_argument(ty, "Fetch").is_some());
         let sources = options.project.as_deref().unwrap_or_default();
@@ -441,23 +441,29 @@ fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
                 Type::Reference(reference) => &*reference.elem,
                 ty => ty,
             };
-            if let Some(context_state) = type_argument(context_type, "Control") {
+            if type_argument(context_type, "Control").is_some() {
+                return Err(Error::new(
+                    argument.ty.span(),
+                    "Control cannot be injected; use &TaskObserver<Self> for Fetch queries",
+                ));
+            }
+            if let Some(context_state) = type_argument(context_type, "TaskObserver") {
                 if !matches!(&*argument.ty, Type::Reference(reference) if reference.mutability.is_none())
                     || !matches!(&context_state, Type::Path(path) if path.qself.is_none() && path.path.is_ident("Self"))
                 {
                     return Err(Error::new(
                         argument.ty.span(),
-                        "query context must be an immutable &Control<Self> parameter",
+                        "query context must be an immutable &TaskObserver<Self> parameter",
                     ));
                 }
-                if !asynchronous || control_seen {
+                if !asynchronous || observer_seen {
                     return Err(Error::new(
                         argument.span(),
-                        "only Fetch queries can inject one &Control<Self> parameter",
+                        "only Fetch queries can inject one &TaskObserver<Self> parameter",
                     ));
                 }
-                control_seen = true;
-                arguments.push(quote!(&__appctl_control));
+                observer_seen = true;
+                arguments.push(quote!(__appctl_observer));
                 continue;
             }
             if is_tasks(&argument.ty) {
@@ -590,8 +596,8 @@ fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
             ))
         } else if asynchronous {
             let fetch_error = error_type.as_ref().expect("Fetch error parameter");
-            if control_seen {
-                quote!(.async_query_with::<#input_type, #output, #fetch_error>(#wire, #desc, |__appctl_state, __appctl_input, __appctl_control| #invoke))
+            if observer_seen {
+                quote!(.async_query_with::<#input_type, #output, #fetch_error>(#wire, #desc, |__appctl_state, __appctl_input, __appctl_observer| #invoke))
             } else {
                 quote!(.async_query::<#input_type, #output, #fetch_error>(#wire, #desc, |__appctl_state, __appctl_input| #invoke))
             }
@@ -865,11 +871,11 @@ mod tests {
     }
 
     #[test]
-    fn fetch_queries_inject_control_in_place_without_wire_parameters() {
+    fn fetch_queries_inject_task_observers_in_place_without_wire_parameters() {
         let tokens = expansion(
             "impl Inbox { \
-                fn outcome(&self, task_id: u64, control: &Control<Self>, label: String) -> Fetch<String> { loop {} } \
-                fn ready(&self, control: &app_control::Control<Self>) -> Fetch<bool> { loop {} } \
+                fn outcome(&self, task_id: u64, observer: &TaskObserver<Self>, label: String) -> Fetch<String> { loop {} } \
+                fn ready(&self, observer: &app_control::TaskObserver<Self>) -> Fetch<bool> { loop {} } \
                 fn plain(&self) -> Fetch<String> { loop {} } \
             }",
         )
@@ -898,33 +904,34 @@ mod tests {
         assert!(text.contains(
             "async_query_with :: < InboxOutcomeInput , String , :: app_control :: Error >"
         ));
-        assert!(text.contains("| __appctl_state , __appctl_input , __appctl_control | __appctl_state . outcome (__appctl_input . task_id , & __appctl_control , __appctl_input . label)"));
-        assert!(text.contains("__appctl_state . ready (& __appctl_control)"));
+        assert!(text.contains("| __appctl_state , __appctl_input , __appctl_observer | __appctl_state . outcome (__appctl_input . task_id , __appctl_observer , __appctl_input . label)"));
+        assert!(text.contains("__appctl_state . ready (__appctl_observer)"));
         assert!(
             text.contains("async_query :: < InboxPlainInput , String , :: app_control :: Error >")
         );
-        assert!(!text.contains("pub control :"));
+        assert!(!text.contains("pub observer :"));
 
-        let mut ty: Type = parse_quote!(&app_control::Control<Self>);
+        let mut ty: Type = parse_quote!(&app_control::TaskObserver<Self>);
         let state: Type = parse_quote!(Inbox);
         ReplaceSelf(&state).visit_type_mut(&mut ty);
         assert_eq!(
             quote!(#ty).to_string(),
-            "& app_control :: Control < Inbox >"
+            "& app_control :: TaskObserver < Inbox >"
         );
     }
 
     #[test]
-    fn rejects_invalid_control_contexts_with_specific_diagnostics() {
+    fn rejects_locking_control_and_invalid_task_observer_contexts() {
         for (signature, message) in [
-            ("fn outcome(&self, control: &mut Control<Self>) -> Fetch<String>", "immutable &Control<Self>"),
-            ("fn outcome(&self, control: Control<Self>) -> Fetch<String>", "immutable &Control<Self>"),
-            ("fn outcome(&self, control: &Control<Other>) -> Fetch<String>", "immutable &Control<Self>"),
-            ("fn outcome(&self, control: &Control<Self>) -> String", "only Fetch queries"),
-            ("fn outcome(&self, control: &Control<Self>) -> Result<String>", "only Fetch queries"),
-            ("fn outcome(&mut self, control: &Control<Self>) -> Fetch<String>", "only Fetch queries"),
-            ("fn outcome(&self, first: &Control<Self>, second: &app_control::Control<Self>) -> Fetch<String>", "only Fetch queries"),
-            ("#[query(project = source)] fn outcome(&self, source: String, control: &Control<Self>) -> String", "only Fetch queries"),
+            ("fn outcome(&self, control: &Control<Self>) -> Fetch<String>", "Control cannot be injected"),
+            ("fn outcome(&self, observer: &mut TaskObserver<Self>) -> Fetch<String>", "immutable &TaskObserver<Self>"),
+            ("fn outcome(&self, observer: TaskObserver<Self>) -> Fetch<String>", "immutable &TaskObserver<Self>"),
+            ("fn outcome(&self, observer: &TaskObserver<Other>) -> Fetch<String>", "immutable &TaskObserver<Self>"),
+            ("fn outcome(&self, observer: &TaskObserver<Self>) -> String", "only Fetch queries"),
+            ("fn outcome(&self, observer: &TaskObserver<Self>) -> Result<String>", "only Fetch queries"),
+            ("fn outcome(&mut self, observer: &TaskObserver<Self>) -> Fetch<String>", "only Fetch queries"),
+            ("fn outcome(&self, first: &TaskObserver<Self>, second: &app_control::TaskObserver<Self>) -> Fetch<String>", "only Fetch queries"),
+            ("#[query(project = source)] fn outcome(&self, source: String, observer: &TaskObserver<Self>) -> String", "only Fetch queries"),
         ] {
             let error = expansion(&format!("impl Inbox {{ {signature} {{ loop {{}} }} }}"))
                 .unwrap_err();

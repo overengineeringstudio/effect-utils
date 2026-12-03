@@ -197,7 +197,7 @@ pub use async_value::AsyncValue;
 
 type Query<S> = Box<dyn Fn(&S, Value) -> Result<Value> + Send + Sync>;
 type Command<S> = Box<dyn Fn(&mut S, Value, &mut Tasks<S>) -> Result<Value> + Send + Sync>;
-type Loader<S> = Box<dyn Fn(&S, Value, &Control<S>) -> Result<Fetch<Value>> + Send + Sync>;
+type Loader<S> = Box<dyn Fn(&S, Value, &TaskObserver<S>) -> Result<Fetch<Value>> + Send + Sync>;
 type Projection<S> = Box<dyn Fn(&S, Value, Value) -> Result<Value> + Send + Sync>;
 enum Handler<S> {
     Query(Query<S>),
@@ -369,12 +369,12 @@ impl<S: Send + 'static> App<S> {
     {
         self.async_query_with(name, description, move |state, input, _| run(state, input))
     }
-    /// Async-query context is provided without exposing a state borrow to its future.
+    /// Fetch loaders receive only weak, asynchronous task observation, never app control.
     pub fn async_query_with<I, O, E>(
         mut self,
         name: &str,
         description: &str,
-        run: impl Fn(&S, I, &Control<S>) -> Fetch<O, E> + Send + Sync + 'static,
+        run: impl Fn(&S, I, &TaskObserver<S>) -> Fetch<O, E> + Send + Sync + 'static,
     ) -> Self
     where
         I: Serialize + DeserializeOwned + JsonSchema + 'static,
@@ -385,8 +385,8 @@ impl<S: Send + 'static> App<S> {
             name,
             description,
             "query",
-            Handler::Async(Box::new(move |s, i, control| {
-                let fetch = run(s, decode(i)?, control);
+            Handler::Async(Box::new(move |s, i, observer| {
+                let fetch = run(s, decode(i)?, observer);
                 Ok(Fetch::new(async move {
                     fetch.await.map(encode).map_err(Error::from_tagged)
                 }))
@@ -1369,7 +1369,7 @@ impl<S: Send + 'static> Control<S> {
             return Err(Error::new("UnknownOp", name));
         };
         let key = format!("{name}:{}", canonical(&input));
-        let fetch = load(&*g.view(), input, self)?;
+        let fetch = load(&*g.view(), input, &self.task_observer())?;
         let previous = g.cache.get(&key).and_then(|c| c.previous.clone());
         let mut value = match &previous {
             Some(value) => json!({"_tag":"Loading","stale":true,"value":value}),

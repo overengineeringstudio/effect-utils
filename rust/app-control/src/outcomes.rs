@@ -1,6 +1,21 @@
 use super::*;
 
 /// Weak observation of task outcomes; does not keep an application alive.
+///
+/// Fetch loaders receive this restricted context, not a control handle. Its
+/// asynchronous wait is polled after the loader releases its state borrow;
+/// synchronous app-locking methods are deliberately unavailable.
+///
+/// ```compile_fail,E0599
+/// use app_control::{App, Error, Fetch};
+/// App::new("safe-loader", ()).async_query_with::<(), (), Error>(
+///     "load", "Cannot synchronously re-enter the application",
+///     |_, (), observer| {
+///         observer.shutdown();
+///         Fetch::new(async { Ok(()) })
+///     },
+/// );
+/// ```
 pub struct TaskObserver<S> {
     shared: std::sync::Weak<Shared<S>>,
 }
