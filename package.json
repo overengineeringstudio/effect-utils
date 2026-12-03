@@ -40,6 +40,7 @@
     "packages/@overeng/effect-rust-fixture-consumer",
     "packages/@overeng/effect-schema-form",
     "packages/@overeng/effect-schema-form-aria",
+    "packages/@overeng/effect-swift",
     "packages/@overeng/game-laws",
     "packages/@overeng/genie",
     "packages/@overeng/genie-fractal",
