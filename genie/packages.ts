@@ -35,6 +35,7 @@ export const internalPackages = [
   'rpc-devtools',
   'effect-rpc-tanstack',
   'effect-rust',
+  'effect-swift',
   'effect-rust-fixture-consumer',
   'effect-schema-form',
   'effect-schema-form-aria',

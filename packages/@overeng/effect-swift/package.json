@@ -1,0 +1,23 @@
+{
+  "$genie": {
+    "source": "package.json.genie.ts",
+    "warning": "DO NOT EDIT - changes will be overwritten",
+    "workspaceClosureDirs": [
+      "packages/@overeng/effect-swift"
+    ]
+  },
+  "name": "@overeng/effect-swift",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "license": "Apache-2.0",
+  "exports": {
+    ".": "./src/compiler.mjs",
+    "./artifacts": "./src/artifacts.mjs",
+    "./project": "./src/project.mjs",
+    "./rpc": "./src/rpc.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/compiler.test.mjs"
+  }
+}

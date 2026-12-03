@@ -5,10 +5,12 @@
     "src/wire.ts",
     "conformance/generate.mjs",
     "conformance/vectors.mjs",
-    "conformance/SwiftTests.template.swift"
+    "conformance/SwiftTests.template.swift",
+    "@overeng/effect-swift/compiler.mjs",
+    "@overeng/effect-swift/project.mjs"
   ],
-  "toolchain": "effect@4.1.0; closed-wire-profile-v1",
-  "sha256": "d151e10c1c61870f464fd28daa4e66442721dddd151499e48a12c557d45794be",
+  "toolchain": "effect@4.1.0; closed-wire-profile-v2",
+  "sha256": "5c4b55ac2d63a0516e92e603ccca13bde944a37cf370529e519681ea278a3a51",
   "outputs": [
     "*.schema.json",
     "vectors.json",

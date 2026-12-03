@@ -1,6 +1,7 @@
 // @genie-bootstrap
 import { privatePackageDefaults } from '../../../genie/external.ts'
 import { catalog, exportEntry, packageJson, workspaceMember } from '../../../genie/internal.ts'
+import effectSwiftPkg from '../effect-swift/package.json.genie.ts'
 
 export default packageJson(
   {
@@ -39,6 +40,7 @@ export default packageJson(
   catalog.compose({
     workspace: workspaceMember({ memberPath: 'packages/@overeng/device-pairing' }),
     dependencies: {
+      workspace: [effectSwiftPkg],
       external: {
         ...catalog.pick('effect'),
         'qrcode-terminal': '0.12.0',

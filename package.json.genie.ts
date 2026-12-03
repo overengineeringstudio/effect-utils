@@ -13,6 +13,7 @@ import contentAddressPkg from './packages/@overeng/content-address/package.json.
 import dataGraphPkg from './packages/@overeng/data-graph/package.json.genie.ts'
 import devbarPkg from './packages/@overeng/devbar/package.json.genie.ts'
 import devicePairingPkg from './packages/@overeng/device-pairing/package.json.genie.ts'
+import effectSwiftPkg from './packages/@overeng/effect-swift/package.json.genie.ts'
 import effectAiClaudeCliPkg from './packages/@overeng/effect-ai-claude-cli/package.json.genie.ts'
 import effectAiGatewayPkg from './packages/@overeng/effect-ai-gateway/package.json.genie.ts'
 import effectAutomergePkg from './packages/@overeng/effect-automerge/package.json.genie.ts'
@@ -81,6 +82,7 @@ export const rootWorkspacePackages = [
   dataGraphPkg,
   devbarPkg,
   devicePairingPkg,
+  effectSwiftPkg,
   metersPkg,
   effectSocketPkg,
   effectAiClaudeCliPkg,
