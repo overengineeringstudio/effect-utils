@@ -19,8 +19,7 @@ export const requirePlainPoolCheckout = ({ path }: { path: string }) =>
       runPoolCommand({
         cwd: path,
         command: 'git',
-        args: ['--no-replace-objects', ...args],
-        env: { GIT_NO_LAZY_FETCH: '1' },
+        args: ['--no-replace-objects', '--no-lazy-fetch', ...args],
       })
     const configuration = (yield* git(['config', '--null', '--list'])).split('\0')
     for (const entry of configuration) {
@@ -87,13 +86,13 @@ export const inspectPlainPoolSource = ({
         args: [
           '--no-optional-locks',
           '--no-replace-objects',
+          '--no-lazy-fetch',
           '-c',
           'core.fsmonitor=false',
           '-c',
           'core.untrackedCache=false',
           ...args,
         ],
-        env: { GIT_NO_LAZY_FETCH: '1' },
       })
     if (
       (yield* fs.realPath(path)) !== path ||

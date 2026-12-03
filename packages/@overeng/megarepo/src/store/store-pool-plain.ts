@@ -434,8 +434,13 @@ export const makePlainPoolController = (config: PlainPoolConfig) =>
                 yield* runPoolCommand({
                   cwd: config.bare,
                   command: 'git',
-                  args: ['cat-file', '-e', `${config.commit}^{commit}`],
-                  env: { GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' },
+                  args: [
+                    '--no-replace-objects',
+                    '--no-lazy-fetch',
+                    'cat-file',
+                    '-e',
+                    `${config.commit}^{commit}`,
+                  ],
                 })
                 yield* createStoreWorktree({
                   storeBasePath: EffectPath.unsafe.absoluteDir(`${config.base}/`),
@@ -469,7 +474,6 @@ export const makePlainPoolController = (config: PlainPoolConfig) =>
                         '--max-bytes',
                         String(config.maxSlotBytes),
                       ],
-                      env: { GIT_NO_LAZY_FETCH: '1', GIT_NO_REPLACE_OBJECTS: '1' },
                     })
                     const created = yield* source(slot, { requireBarrier: false })
                     yield* protectPlainPoolRoot({ ...slot, ...created, bare: config.bare })

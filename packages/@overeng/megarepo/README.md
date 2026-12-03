@@ -913,6 +913,8 @@ the index. Registration and index-writing Git processes pin the same effective
 immutable Nix-store hooks path, preserving mandatory policy rather than disabling hooks.
 Only one canonical immutable hooks policy from the normal global config is accepted;
 repository, worktree, system, command and included-file overrides are refused.
+Read-only Git disables replacement objects and lazy fetching with command flags;
+child tools retain the normal PATH and global policy instead of a partial replacement environment.
 Configured smudge/process filters or fsmonitor programs are refused.
 Qualification compares raw filesystem enumeration and stage-0 index
 metadata, not `git status` or working-tree diff/filter programs; unexpected empty

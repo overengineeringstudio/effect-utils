@@ -155,7 +155,7 @@ describe('plain pool source without census or deletion', () => {
     }).pipe(withTestCtx(test)),
   )
   it.effect(
-    'refuses mutable hook paths even when they contain a checkout hook, without executing it',
+    'refuses mutable global hook paths even when they contain a checkout hook, without executing it',
     (test) =>
       Effect.gen(function* () {
         const { fs, target, git } = yield* fixture
@@ -167,20 +167,20 @@ describe('plain pool source without census or deletion', () => {
           `#!/bin/sh\nprintf ran > ${JSON.stringify(sentinel)}\n`,
         )
         yield* fs.chmod(join(hooks, 'post-checkout'), 0o700)
-        yield* git(['config', 'core.hooksPath', hooks])
+        yield* git(['config', '--global', 'core.hooksPath', hooks])
         const error = yield* requirePlainPoolCheckout({ path: target.bare }).pipe(Effect.flip)
         expect(error.message).toContain('canonical immutable')
         expect(yield* fs.exists(sentinel)).toBe(false)
       }).pipe(withTestCtx(test)),
   )
   it.effect(
-    'refuses an empty mutable hook directory rather than disabling mandatory hooks',
+    'refuses an empty mutable global hook directory rather than disabling mandatory hooks',
     (test) =>
       Effect.gen(function* () {
         const { fs, target, git } = yield* fixture
         const hooks = join(target.bare, 'empty-hooks')
         yield* fs.makeDirectory(hooks)
-        yield* git(['config', 'core.hooksPath', hooks])
+        yield* git(['config', '--global', 'core.hooksPath', hooks])
         const error = yield* requirePlainPoolCheckout({ path: target.bare }).pipe(Effect.flip)
         expect(error.message).toContain('canonical immutable')
       }).pipe(withTestCtx(test)),
@@ -212,7 +212,7 @@ describe('plain pool source without census or deletion', () => {
   it.effect('refuses index-only blob changes while preserving raw source bytes', (test) =>
     Effect.gen(function* () {
       const { fs, target, inspect, git } = yield* fixture
-      const otherBlob = yield* git(['rev-parse', 'HEAD:.gitignore'])
+      const otherBlob = yield* git(['rev-parse', `${target.commit}:.gitignore`])
       yield* Git.runCommand({
         cwd: target.path,
         args: ['update-index', '--cacheinfo', `100644,${otherBlob},source.txt`],
