@@ -2,7 +2,7 @@
 // Source: index.js.genie.ts
 // Generated from packages/@overeng/app-control/src/effect-atom/index.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:9cd3570770636cf8e526bffcc00526a155c526dccfee66525da82214708b6ff7
+// Bun 1.4.4; input sha256:c37287d65e13fc20926fbf2fe6c1b80d82bcf67a69c4f37d737df7776a9a836c
 // packages/@overeng/app-control/src/effect-atom/index.ts
 import { Cause, Context, Effect, Exit, Fiber, Option, Schema, Scope } from "effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -189,7 +189,14 @@ var bindAtomApp = (api) => {
             ...apply !== undefined ? {
               apply: (context, input) => apply({ input, run: runner(context) })
             } : {},
-            task: (ctx, input) => command.task({ input, ctx, run: runner(ctx) }),
+            task: (ctx, input) => command.task({
+              input,
+              ctx: {
+                ...ctx,
+                refetch: (query, queryInput) => ctx.refetch(bindLoader(query), queryInput)
+              },
+              run: runner(ctx)
+            }),
             ...rollback !== undefined ? {
               rollback: (context, input, before, error) => rollback({ input, before, error, run: runner(context) })
             } : {},

@@ -8,9 +8,14 @@ import { AppTask, AtomApp } from './index.ts'
 type State = { optimistic: string | null }
 const Empty = Schema.Struct({})
 
-test.each(['success', 'failure'] as const)(
-  'publishes the final child %s and overlay release in one revision',
-  async (outcome) => {
+test.each([
+  { method: 'service', outcome: 'success' },
+  { method: 'service', outcome: 'failure' },
+  { method: 'context', outcome: 'success' },
+  { method: 'context', outcome: 'failure' },
+] as const)(
+  'publishes the final $method child $outcome and overlay release in one revision',
+  async ({ method, outcome }) => {
     const server = Promise.withResolvers<void>()
     const fresh = Promise.withResolvers<string>()
     const settled = Promise.withResolvers<void>()
@@ -35,9 +40,14 @@ test.each(['success', 'failure'] as const)(
       commands: {
         save: AtomApp.command(Schema.String, {
           optimistic: (value) => (state: State) => ({ ...state, optimistic: value }),
-          task: () =>
+          // eslint-disable-next-line overeng/named-args -- Implements AtomApp's positional input/context task contract.
+          task: (_input, ctx) =>
             Effect.promise(() => server.promise).pipe(
-              Effect.andThen(AppTask.refetch(remote, {})),
+              Effect.andThen(
+                method === 'context'
+                  ? Effect.sync(() => ctx.refetch(remote, {}))
+                  : AppTask.refetch(remote, {}),
+              ),
               Effect.as('accepted'),
             ),
         }),

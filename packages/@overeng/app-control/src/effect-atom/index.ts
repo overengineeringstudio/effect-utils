@@ -454,10 +454,18 @@ const bindAtomApp = (
                       apply({ input, run: runner(context) }),
                   }
                 : {}),
-              // The core task context is passed through untouched so its idempotency key stays authoritative.
+              // Resolve builder-local loaders without changing core ownership or replay identity.
               // eslint-disable-next-line overeng/named-args -- Implements the core task callback's positional contract.
               task: (ctx: TaskContext<TState>, input: never) =>
-                command.task({ input, ctx, run: runner(ctx) }),
+                command.task({
+                  input,
+                  ctx: {
+                    ...ctx,
+                    // eslint-disable-next-line overeng/named-args -- Implements the public positional Context.refetch contract.
+                    refetch: (query, queryInput) => ctx.refetch(bindLoader(query), queryInput),
+                  },
+                  run: runner(ctx),
+                }),
               ...(rollback !== undefined
                 ? {
                     // eslint-disable-next-line overeng/named-args -- Implements the core rollback callback's positional contract.
