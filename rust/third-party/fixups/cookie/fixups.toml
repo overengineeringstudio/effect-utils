@@ -1,0 +1,2 @@
+# Preserve the compiler probe selecting nightly documentation support.
+buildscript.run = true

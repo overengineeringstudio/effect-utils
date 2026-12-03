@@ -1,0 +1,2 @@
+# Derive the wasm_browser cfg alias from the declared target.
+buildscript.run = true

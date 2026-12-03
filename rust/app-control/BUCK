@@ -1,0 +1,164 @@
+# Generated file - DO NOT EDIT
+# Source: BUCK.genie.ts
+
+# Projection source: rust/app-control/BUCK.genie.ts
+# Projection schema version: 1
+# Projection generator: effect-utils/rust/cargo-buck2-package-projection
+# Semantic fingerprint: sha256:62a2d6cebee70679b2eab2cd76823718b65a613706ac55bdddd00d0fad9687f6
+# Semantic inputs: genie/buck2/mod.ts, packages/@overeng/otel-scrape/Cargo.toml, packages/@overeng/otelite/Cargo.toml, packages/@overeng/pingping/Cargo.toml, packages/@overeng/pingping/crates/netinfo-macos/Cargo.toml, rust/Cargo.lock, rust/Cargo.toml, rust/ai-gateway/Cargo.toml, rust/app-control-macros/Cargo.toml, rust/app-control/BUCK.genie.ts, rust/app-control/Cargo.toml, rust/app-control/inbox/Cargo.toml, rust/app-control/src/**/*.rs, rust/app-control/tauri-demo/Cargo.toml, rust/app-control/tests/**/*.rs, rust/buck2-tools/archive-tool/Cargo.toml, rust/buck2-tools/core/Cargo.toml, rust/buck2-tools/core/cargo-buck2-package-projection.ts, rust/buck2-tools/events/Cargo.toml, rust/buck2-tools/fingerprint/Cargo.toml, rust/buck2-tools/product/Cargo.toml, rust/ci-storage/Cargo.toml, rust/content-address-contract/Cargo.toml, rust/content-address-core/Cargo.toml, rust/content-address-interop/Cargo.toml, rust/effect-rust-fixtures/hash-core/Cargo.toml, rust/effect-rust-fixtures/hash-interop/Cargo.toml, rust/effect-rust-fixtures/math-core/Cargo.toml, rust/effect-rust-fixtures/math-interop/Cargo.toml, rust/effect-rust-fixtures/napi-adapter/Cargo.toml, rust/effect-rust-fixtures/wasm-adapter/Cargo.toml, rust/effect-rust-macros/Cargo.toml, rust/effect-rust/Cargo.toml, rust/reindeer.toml, rust/third-party/BUCK, rust/work-storage/Cargo.toml, rust/worktree-lease/Cargo.toml
+# Test projection: disabled (opt in with testPackagePaths).
+# Doctests: unsupported (unit and integration harnesses only).
+# Runtime manifest paths: std::env::var supported; baked env! paths at runtime unsupported/gated.
+# Regenerate: devenv tasks run genie:run
+
+load("@prelude//:prelude.bzl", "native")
+load("//buck2:static_checks.bzl", "static_source_set")
+load("//buck2/products:defs.bzl", "build_product")
+load("//buck2/platforms:defs.bzl", "host_platform_label")
+load("//buck2/rust:library.bzl", "rust_product_library")
+static_source_set(
+    name = "static_sources",
+    prefix = "rust/app-control",
+    srcs = [
+        "BUCK",
+        "BUCK.genie.ts",
+        "Cargo.toml",
+        "src/async_value.rs",
+        "src/cache.rs",
+        "src/host.rs",
+        "src/lib.rs",
+        "src/observe.rs",
+        "src/outcomes.rs",
+        "src/transport.rs",
+        "src/typescript.rs",
+        "tests/cache_publication.rs",
+        "tests/observe.rs",
+        "tests/outcomes.rs",
+        "tests/projected.rs",
+        "tests/runtime.rs",
+        "tests/task_lifetime.rs",
+        "tests/transport.rs",
+    ] + glob(["rust-toolchain.toml"]),
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/Cargo.toml",
+    src = "Cargo.toml",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/src/async_value.rs",
+    src = "src/async_value.rs",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/src/cache.rs",
+    src = "src/cache.rs",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/src/host.rs",
+    src = "src/host.rs",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/src/lib.rs",
+    src = "src/lib.rs",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/src/observe.rs",
+    src = "src/observe.rs",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/src/outcomes.rs",
+    src = "src/outcomes.rs",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/src/transport.rs",
+    src = "src/transport.rs",
+    visibility = ["PUBLIC"],
+)
+
+native.export_file(
+    name = "cargo-source/src/typescript.rs",
+    src = "src/typescript.rs",
+    visibility = ["PUBLIC"],
+)
+
+native.rust_library(
+    name = "lib",
+    crate = "app_control",
+    crate_root = "rust/app-control/src/lib.rs",
+    mapped_srcs = {
+        "Cargo.toml": "rust/app-control/Cargo.toml",
+        "src/async_value.rs": "rust/app-control/src/async_value.rs",
+        "src/cache.rs": "rust/app-control/src/cache.rs",
+        "src/host.rs": "rust/app-control/src/host.rs",
+        "src/lib.rs": "rust/app-control/src/lib.rs",
+        "src/observe.rs": "rust/app-control/src/observe.rs",
+        "src/outcomes.rs": "rust/app-control/src/outcomes.rs",
+        "src/transport.rs": "rust/app-control/src/transport.rs",
+        "src/typescript.rs": "rust/app-control/src/typescript.rs",
+    },
+    deps = [
+        "//rust/app-control-macros:lib",
+        "//rust/third-party:futures-util",
+        "//rust/third-party:jsonschema",
+        "//rust/third-party:schemars",
+        "//rust/third-party:serde",
+        "//rust/third-party:serde_json",
+        "//rust/third-party:tokio",
+        "//rust/third-party:tokio-tungstenite",
+        "//rust/third-party:uuid",
+    ],
+    edition = "2021",
+    features = [
+        "default",
+    ],
+    env = {
+        "CARGO_PKG_NAME": "app-control",
+        "CARGO_PKG_VERSION": "0.0.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "0",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Typed application operations, committed query frames, and scoped async tasks",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0",
+        "CARGO_PKG_LICENSE_FILE": "",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_CRATE_NAME": "app_control",
+        "CARGO_MANIFEST_DIR": "rust/app-control",
+    },
+    visibility = [
+        "PUBLIC",
+    ],
+)
+
+rust_product_library(
+    name = "app-control-product-library",
+    library = ":lib",
+    recipe = "cargo-workspace:app-control@0.0.0",
+    target_platform = host_platform_label(),
+)
+
+build_product(
+    name = "app-control-product",
+    artifact = ":app-control-product-library",
+    product_name = "app-control",
+    target_platform = host_platform_label(),
+)

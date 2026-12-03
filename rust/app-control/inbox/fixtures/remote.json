@@ -1,0 +1,8 @@
+{
+  "latencyMs": 300,
+  "starFailureId": "work-03",
+  "starFailure": {
+    "tag": "RemoteRejected",
+    "message": "Star rejected for work-03"
+  }
+}

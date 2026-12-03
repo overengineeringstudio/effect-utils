@@ -1,0 +1,12 @@
+{
+  "$genie": {
+    "source": "package.json.genie.ts",
+    "warning": "DO NOT EDIT - changes will be overwritten"
+  },
+  "name": "inbox-tauri-web-bindings",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0"
+  }
+}

@@ -1,0 +1,5 @@
+# Stage the crate-shipped WebView2 loader libraries and retain Windows linkage.
+# Native SDK tools and libraries must be declared by the consuming platform.
+[buildscript.run]
+rustc_link_lib = true
+rustc_link_search = true

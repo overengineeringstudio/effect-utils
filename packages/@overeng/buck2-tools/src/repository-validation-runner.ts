@@ -318,6 +318,8 @@ const checkWorkspaceContract = ({
   })
   const expectedCargoPackages = [
     'ai-gateway',
+    'app-control',
+    'app-control-macros',
     'buck2-archive-tool',
     'buck2-events',
     'buck2-fingerprint',
@@ -333,6 +335,8 @@ const checkWorkspaceContract = ({
     'effect-rust-macros',
     'hash-core',
     'hash-interop',
+    'inbox',
+    'inbox-tauri-demo',
     'math-core',
     'math-interop',
     'otel-scrape',

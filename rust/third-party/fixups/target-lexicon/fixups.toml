@@ -1,0 +1,2 @@
+# Generate host.rs from the declared target triple and probe compiler support.
+buildscript.run = true

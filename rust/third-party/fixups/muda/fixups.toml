@@ -1,0 +1,2 @@
+# Preserve feature-conflict diagnostics for the selected GTK backend.
+buildscript.run = true

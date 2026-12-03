@@ -1,0 +1,2 @@
+# Preserve target atomic support and thread-sanitizer cfg detection.
+buildscript.run = true

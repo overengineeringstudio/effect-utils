@@ -1,0 +1,4 @@
+# Preserve the crate-shipped Windows x86 GNU/LLVM import-library search path.
+[buildscript.run]
+rustc_link_lib = true
+rustc_link_search = true

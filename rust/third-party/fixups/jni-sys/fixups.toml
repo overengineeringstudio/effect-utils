@@ -1,0 +1,5 @@
+# Preserve JNI cfg declarations and upstream JVM link setup when its test mode is requested.
+# Native SDK tools and libraries must be declared by the consuming platform.
+[buildscript.run]
+rustc_link_lib = true
+rustc_link_search = true

@@ -1,0 +1,2 @@
+# Preserve compiler-version detection for const TypeId support.
+buildscript.run = true

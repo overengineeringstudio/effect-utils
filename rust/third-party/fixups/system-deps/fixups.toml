@@ -1,0 +1,2 @@
+# Run the upstream feature-gated native dependency setup; do not invent SDK paths.
+buildscript.run = true

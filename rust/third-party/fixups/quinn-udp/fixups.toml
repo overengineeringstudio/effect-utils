@@ -1,0 +1,2 @@
+# Derive platform and fast-Apple-datapath cfg aliases from target and features.
+buildscript.run = true

@@ -1,0 +1,5 @@
+# Probe the actual JavaScriptCoreGTK SDK and retain its native link directives.
+# Native SDK tools and libraries must be declared by the consuming platform.
+[buildscript.run]
+rustc_link_lib = true
+rustc_link_search = true

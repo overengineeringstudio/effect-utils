@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "inputFingerprint": "sha256:019e056710946dae911f238a943d8a6dd7f8172fb40553d6d87bf810c5a9521b",
-  "generatedAt": "2026-11-26T16:50:42.683Z",
+  "inputFingerprint": "sha256:2da3541436acc77f5fcad03f126d5f0a430739f7bd242efec2f3a48fec428674",
+  "generatedAt": "2026-12-03T07:53:38.201Z",
   "runtime": {
     "name": "bun",
     "version": "1.4.4"
@@ -121,11 +121,11 @@
     },
     {
       "path": "rust/Cargo.lock",
-      "sha256": "0522e5d4f912d03c7f2ea88b53cadf942a652fab113269b8686c27e3ed315c77"
+      "sha256": "edbcf96091670d105f9636b0cdc8f16fcd0fa8dd49469d96b4f4478f978087bf"
     },
     {
       "path": "rust/Cargo.toml",
-      "sha256": "bdbc29dcffc87354302345ce379b7b7c6cd27ac3ca06eb217c0bae830a0e24d0"
+      "sha256": "7b5d97e612c63be9242087a56f7dc45437c125b6e04be3e03035f042f02ea6f1"
     },
     {
       "path": "rust/content-address-contract/generation-freshness.ts",

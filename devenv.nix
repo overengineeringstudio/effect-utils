@@ -1827,11 +1827,22 @@ in
     '';
   };
 
+  tasks."cargo:test:app-control" = {
+    description = "Test app-control, its inferred operations, and headless Tauri 2 IPC";
+    exec = trace.exec "cargo:test:app-control" ''
+      set -euo pipefail
+      cd "''${DEVENV_ROOT:-$PWD}"
+      exec nix-shell rust/app-control/shell.nix --run \
+        'cargo test --locked --manifest-path rust/Cargo.toml --package app-control --package app-control-macros --package inbox --package inbox-tauri-demo --features inbox-tauri-demo/tauri'
+    '';
+  };
+
   tasks."cargo:check" = {
     description = "Test, lint, and format-check the shared Cargo workspace";
     after = [
       "cargo:test:work-storage"
       "cargo:test:buck2-foundation"
+      "cargo:test:app-control"
       "cargo:proto-bindings:check"
       "lint:check:rust"
     ];
