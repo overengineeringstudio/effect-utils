@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "inputFingerprint": "sha256:c8968328eb3cd17a62c28a031913c5e01fc01a73a7d2e8e574bb6c0a9843061f",
-  "generatedAt": "2026-12-01T07:03:05.595Z",
+  "inputFingerprint": "sha256:2da3541436acc77f5fcad03f126d5f0a430739f7bd242efec2f3a48fec428674",
+  "generatedAt": "2026-12-03T07:53:38.201Z",
   "runtime": {
     "name": "bun",
     "version": "1.4.4"
@@ -121,7 +121,7 @@
     },
     {
       "path": "rust/Cargo.lock",
-      "sha256": "a6d1da6c62284fd580aa2436ffe3249284a4bd58bb8e04da9b60f8abef327538"
+      "sha256": "edbcf96091670d105f9636b0cdc8f16fcd0fa8dd49469d96b4f4478f978087bf"
     },
     {
       "path": "rust/Cargo.toml",

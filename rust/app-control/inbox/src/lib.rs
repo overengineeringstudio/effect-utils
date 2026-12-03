@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::sync::Mutex;
+pub mod probes;
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -93,6 +94,61 @@ pub struct Detail {
     pub starred: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum FailureMode {
+    Undeclared,
+    InvalidData,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "_tag")]
+pub enum RemoteError {
+    RemoteRejected { message: String, id: String },
+    ItemNotFound { message: String, id: String },
+}
+impl std::fmt::Display for RemoteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RemoteRejected { message, .. } | Self::ItemNotFound { message, .. } => {
+                formatter.write_str(message)
+            }
+        }
+    }
+}
+
+/// Conformance fault injection: the serializer deliberately violates RemoteError.
+pub struct ProbeFailure(FailureMode);
+impl std::fmt::Display for ProbeFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self.0 {
+            FailureMode::Undeclared => "Probe undeclared failure",
+            FailureMode::InvalidData => "Probe invalid data",
+        })
+    }
+}
+impl Serialize for ProbeFailure {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            FailureMode::Undeclared => serde_json::json!({
+                "_tag":"ProbeUndeclared","message":"Probe undeclared failure"
+            }),
+            FailureMode::InvalidData => serde_json::json!({
+                "_tag":"RemoteRejected","message":"Probe invalid data","id":404
+            }),
+        }
+        .serialize(serializer)
+    }
+}
+impl JsonSchema for ProbeFailure {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        RemoteError::schema_name()
+    }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        RemoteError::json_schema(generator)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(tag = "_tag")]
 pub enum DetailError {
@@ -106,13 +162,13 @@ impl std::fmt::Display for DetailError {
     }
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Clone, Serialize, JsonSchema)]
 #[serde(tag = "_tag")]
-enum StarError {
+pub enum InboxError {
     RemoteRejected { message: String, id: String },
     ItemNotFound { message: String, id: String },
 }
-impl std::fmt::Display for StarError {
+impl std::fmt::Display for InboxError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::RemoteRejected { message, .. } | Self::ItemNotFound { message, .. } => {
@@ -132,6 +188,7 @@ struct RemoteConfig {
 struct FakeServer {
     details: BTreeMap<String, Detail>,
     config: RemoteConfig,
+    star_outcomes: BTreeMap<String, Result<(), InboxError>>,
 }
 impl Default for FakeServer {
     fn default() -> Self {
@@ -141,6 +198,7 @@ impl Default for FakeServer {
             details: details.into_iter().map(|d| (d.id.clone(), d)).collect(),
             config: serde_json::from_str(include_str!("../fixtures/remote.json"))
                 .expect("remote fixture"),
+            star_outcomes: BTreeMap::new(),
         }
     }
 }
@@ -159,20 +217,36 @@ impl FakeServer {
                 id,
             })
     }
-    async fn star(server: Arc<Mutex<Self>>, id: String, starred: bool) -> Result<(), StarError> {
+    async fn star(
+        server: Arc<Mutex<Self>>,
+        id: String,
+        starred: bool,
+        idempotency_key: String,
+    ) -> Result<(), InboxError> {
         let latency = server.lock().await.config.latency_ms;
         tokio::time::sleep(Duration::from_millis(latency)).await;
         let mut server = server.lock().await;
-        if id == server.config.star_failure_id {
-            return Err(StarError::RemoteRejected {
-                message: server.config.star_failure.message.clone(),
+        if let Some(outcome) = server.star_outcomes.get(&idempotency_key) {
+            return outcome.clone();
+        }
+        let outcome = server.apply_star(id, starred);
+        server
+            .star_outcomes
+            .insert(idempotency_key, outcome.clone());
+        outcome
+    }
+
+    fn apply_star(&mut self, id: String, starred: bool) -> Result<(), InboxError> {
+        if id == self.config.star_failure_id {
+            return Err(InboxError::RemoteRejected {
+                message: self.config.star_failure.message.clone(),
                 id,
             });
         }
-        let item = server
+        let item = self
             .details
             .get_mut(&id)
-            .ok_or_else(|| StarError::ItemNotFound {
+            .ok_or_else(|| InboxError::ItemNotFound {
                 message: format!("No detail for {id}"),
                 id,
             })?;
@@ -182,6 +256,7 @@ impl FakeServer {
 }
 
 /// The fields and unwrapped methods never escape into UI modules.
+#[derive(Clone)]
 pub struct Inbox {
     items: Vec<Item>,
     view: View,
@@ -190,6 +265,8 @@ pub struct Inbox {
     undo: Vec<String>,
     stars: BTreeMap<String, bool>,
     server: Arc<Mutex<FakeServer>>,
+    probe: probes::State,
+    probes: Arc<probes::Runtime>,
 }
 impl Default for Inbox {
     fn default() -> Self {
@@ -218,6 +295,8 @@ impl Default for Inbox {
             unread_count: 7,
             undo: Vec::new(),
             server: Arc::new(Mutex::new(FakeServer::default())),
+            probe: probes::State::default(),
+            probes: Arc::new(probes::Runtime::default()),
         }
     }
 }
@@ -267,9 +346,40 @@ impl Inbox {
         // Seeded bug: sync refreshes badges, not the unread filter projection.
         self.refresh_badges();
     }
+
+    fn optimistic_star(id: &str, starred: &bool) -> impl FnOnce(&mut Self) {
+        let id = id.to_owned();
+        let starred = *starred;
+        move |state| {
+            state.stars.insert(id, starred);
+        }
+    }
+    fn optimistic_probe_save(key: &str, value: &str, _refetch: &bool) -> impl FnOnce(&mut Self) {
+        let key = key.to_owned();
+        let value = value.to_owned();
+        move |state| state.probe.values.entry(key).or_default().push(value)
+    }
+    fn optimistic_probe_save_pair(
+        key: &str,
+        other_key: &str,
+        value: &str,
+    ) -> impl FnOnce(&mut Self) {
+        let key = key.to_owned();
+        let other_key = other_key.to_owned();
+        let value = value.to_owned();
+        move |state| {
+            state
+                .probe
+                .values
+                .entry(key)
+                .or_default()
+                .push(value.clone());
+            state.probe.values.entry(other_key).or_default().push(value);
+        }
+    }
 }
 
-#[app_control::app(name = "inbox")]
+#[app_control::app(name = "inbox", errors = InboxError)]
 impl Inbox {
     /// Visible inbox rows, including the selected folder and filter.
     fn items(&self) -> Vec<Item> {
@@ -311,6 +421,7 @@ impl Inbox {
     }
     /// Fetch server detail without blocking the committed app state.
     #[query(refetch = "refetch_detail")]
+    #[errors(DetailError)]
     fn item_detail(&self, id: String) -> Fetch<Detail, DetailError> {
         let server = self.server.clone();
         Fetch::new(async move { FakeServer::detail(server, id).await })
@@ -406,21 +517,179 @@ impl Inbox {
             Ok::<(), app_control::Error>(())
         })
     }
-    /// Optimistically star an item; restore its prior value on server rejection.
+    /// Optimistically star an item; the library owns the temporary overlay.
+    #[optimistic(Self::optimistic_star)]
     fn star_remote(&mut self, id: String, starred: bool, tasks: &mut Tasks<Self>) -> TaskRef {
-        let previous = self.stars.insert(id.clone(), starred);
         let server = self.server.clone();
-        let key = id.clone();
-        tasks
-            .keyed(&key)
-            .rollback(move |state| {
-                if let Some(previous) = previous {
-                    state.stars.insert(key, previous);
-                } else {
-                    state.stars.remove(&key);
-                }
+        tasks.keyed(&id).spawn_with(move |app| async move {
+            let idempotency_key = app.idempotency_key().expect("keyed flight").to_owned();
+            FakeServer::star(server, id.clone(), starred, idempotency_key).await?;
+            app.commit(move |state| {
+                state.stars.insert(id, starred);
             })
-            .spawn(async move { FakeServer::star(server, id, starred).await })
+            .await;
+            Ok::<(), InboxError>(())
+        })
+    }
+    /// Exercise normalization of undeclared and schema-invalid task failures.
+    #[errors(RemoteError)]
+    fn probe_task_failure(&mut self, mode: FailureMode, tasks: &mut Tasks<Self>) -> TaskRef {
+        tasks.spawn(async move { Err::<(), _>(ProbeFailure(mode)) })
+    }
+    /// Exercise the query's own declared errors, independently of app defaults.
+    fn probe_query_failure(&self, mode: FailureMode) -> Fetch<Detail, ProbeFailure> {
+        Fetch::new(async move { Err(ProbeFailure(mode)) })
+    }
+    /// Portable conformance progress and optimistic values.
+    fn probe_state(&self) -> probes::State {
+        self.probe.clone()
+    }
+    /// Release one numbered save or fetch gate without changing app state.
+    fn probe_release(
+        &mut self,
+        channel: probes::Channel,
+        key: String,
+        call: std::num::NonZeroU64,
+        ok: bool,
+    ) {
+        self.probes.release(channel, key, call, ok);
+    }
+    /// Gated keyed save, with authoritative commit or child-refetch publication.
+    #[optimistic(Self::optimistic_probe_save)]
+    #[errors(RemoteError)]
+    fn probe_save(
+        &mut self,
+        key: String,
+        value: String,
+        refetch: bool,
+        tasks: &mut Tasks<Self>,
+    ) -> TaskRef {
+        let runtime = self.probes.clone();
+        tasks.keyed(&key).spawn_with(move |app| async move {
+            let attempt = probes::Attempt {
+                key: key.clone(),
+                value: value.clone(),
+                idempotency_key: app.idempotency_key().expect("keyed probe").to_owned(),
+            };
+            app.write(move |state| state.probe.attempts.push(attempt))
+                .await;
+            if !runtime.wait(probes::Channel::Save, &key).await {
+                return Err(app_control::Error::from_tagged(
+                    RemoteError::RemoteRejected {
+                        message: format!("Probe save rejected for {key}"),
+                        id: key,
+                    },
+                ));
+            }
+            if refetch {
+                runtime.append(&key, value);
+                app.refetch("probeServer", serde_json::json!({"key":key}))?;
+            } else {
+                app.commit(move |state| state.probe.values.entry(key).or_default().push(value))
+                    .await;
+            }
+            Ok::<(), app_control::Error>(())
+        })
+    }
+    /// Append to two records under one optimistic owner and numbered save gate.
+    #[optimistic(Self::optimistic_probe_save_pair)]
+    #[errors(RemoteError)]
+    fn probe_save_pair(
+        &mut self,
+        key: String,
+        other_key: String,
+        value: String,
+        tasks: &mut Tasks<Self>,
+    ) -> TaskRef {
+        let runtime = self.probes.clone();
+        tasks.keyed(&key).spawn_with(move |app| async move {
+            let attempt = probes::Attempt {
+                key: key.clone(),
+                value: value.clone(),
+                idempotency_key: app.idempotency_key().expect("keyed probe").to_owned(),
+            };
+            app.write(move |state| state.probe.attempts.push(attempt))
+                .await;
+            if !runtime.wait(probes::Channel::Save, &key).await {
+                return Err(app_control::Error::from_tagged(
+                    RemoteError::RemoteRejected {
+                        message: format!("Probe save rejected for {key}"),
+                        id: key,
+                    },
+                ));
+            }
+            runtime.append(&key, value.clone());
+            runtime.append(&other_key, value);
+            app.refetch("probeServer", serde_json::json!({"key":key}))?;
+            app.refetch("probeServer", serde_json::json!({"key":other_key}))?;
+            Ok::<(), app_control::Error>(())
+        })
+    }
+    /// Capture every committed frame across a synchronous group of gate releases.
+    fn probe_release_batch(
+        &mut self,
+        releases: Vec<probes::Release>,
+        task_ids: Vec<std::num::NonZeroU64>,
+        keys: Vec<String>,
+        tasks: &mut Tasks<Self>,
+    ) -> TaskRef {
+        let runtime = self.probes.clone();
+        tasks.spawn_with(move |app| async move {
+            let selections: Vec<app_control::QuerySelection> = keys
+                .into_iter()
+                .map(|key| app_control::QuerySelection::Input {
+                    name: "probeView".into(),
+                    input: serde_json::json!({"key":key}),
+                })
+                .collect();
+            let mut observation = app.observe(selections)?;
+            let observer = app.task_observer();
+            let mut snapshots = vec![observation.next().await?];
+            // No suspension is permitted between these releases.
+            for release in releases {
+                runtime.release(release.channel, release.key, release.call, release.ok);
+            }
+            for task_id in task_ids {
+                observer.wait(task_id.get()).await?;
+            }
+            // Task waits cross the terminal publication fence. Drain all frames
+            // queued through that fence without waiting for another revision.
+            while let Some(snapshot) = observation.try_next()? {
+                snapshots.push(snapshot);
+            }
+            Ok::<_, app_control::Error>(snapshots)
+        })
+    }
+    /// Gated authoritative server values; explicit refresh supersedes older loads.
+    #[query(refetch = "probe_refetch_server")]
+    fn probe_server(&self, key: String) -> Fetch<probes::ServerValue, RemoteError> {
+        self.probes.clone().fetch(key)
+    }
+    /// Authoritative values plus issue-ordered optimistic additions.
+    #[query(project = probe_server)]
+    fn probe_view(&self, mut server: probes::ServerValue, key: String) -> probes::ServerValue {
+        server
+            .values
+            .extend(self.probe.values.get(&key).into_iter().flatten().cloned());
+        server
+    }
+    /// Subscribe to a retained task outcome without polling or retaining the app.
+    #[errors(probes::NoErrors)]
+    fn probe_task_outcome(
+        &self,
+        task_id: std::num::NonZeroU64,
+        control: &app_control::Control<Self>,
+    ) -> Fetch<probes::Outcome, app_control::Error> {
+        let observer = control.task_observer();
+        Fetch::new(async move {
+            let task = observer.wait(task_id.get()).await?;
+            let status = match task.status.as_str() {
+                "done" => probes::Status::Done,
+                "failed" => probes::Status::Failed,
+                _ => unreachable!("task observer returns only terminal outcomes"),
+            };
+            Ok(probes::Outcome { status })
+        })
     }
 }
 
@@ -443,15 +712,14 @@ mod tests {
         app.dismiss_toast().await.unwrap();
         app.archive("work-01".into(), Source::List).await.unwrap();
         app.archive("work-02".into(), Source::List).await.unwrap();
-        assert!(
-            app.view()
-                .await
-                .unwrap()
-                .value
-                .toast
-                .unwrap()
-                .contains("Review proposal")
-        );
+        assert!(app
+            .view()
+            .await
+            .unwrap()
+            .value
+            .toast
+            .unwrap()
+            .contains("Review proposal"));
         app.undo().await.unwrap();
         let items = app.items().await.unwrap().value;
         assert!(items.iter().any(|i| i.id == "work-01"));
@@ -502,13 +770,11 @@ mod tests {
         app.star_remote("work-03".into(), true).await.unwrap();
         assert_eq!(app.stars().await.unwrap().value["work-03"], true);
         let idle = app.rpc("app.idle", json!({})).await.unwrap();
-        assert!(
-            idle["tasks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|t| t["status"] == "failed" && t["error"]["tag"] == "RemoteRejected")
-        );
+        assert!(idle["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["status"] == "failed" && t["error"]["tag"] == "RemoteRejected"));
         let stars = app.stars().await.unwrap().value;
         assert!(stars["work-01"]);
         assert!(!stars["work-03"]);
@@ -540,13 +806,11 @@ mod tests {
         assert_eq!(failure["stale"], true);
         assert_eq!(failure["value"]["id"], "work-01");
         assert_eq!(failure["error"]["tag"], "ItemNotFound");
-        assert!(
-            idle["tasks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|task| task["status"] == "failed")
-        );
+        assert!(idle["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["status"] == "failed"));
         assert_eq!(
             serde_json::to_value(app.detail_view("work-01".into()).await.unwrap().value).unwrap(),
             failure
@@ -620,10 +884,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn keyed_commands_share_work_and_rollback_before_failure() {
+    async fn identical_keyed_intents_share_work_and_library_overlays_expire() {
         let app = Inbox::default().into_app();
         let first = app.star_remote("work-03".into(), true).await.unwrap();
-        let duplicate = app.star_remote("work-03".into(), false).await.unwrap();
+        let duplicate = app.star_remote("work-03".into(), true).await.unwrap();
         assert_eq!(
             serde_json::to_value(first.result).unwrap(),
             serde_json::to_value(duplicate.result).unwrap()
@@ -695,5 +959,40 @@ mod tests {
         assert_eq!(first.result, duplicate.result);
         app.rpc("app.idle", json!({})).await.unwrap();
         assert_eq!(app.items().await.unwrap().value.len(), 17);
+    }
+
+    #[tokio::test]
+    async fn rejected_intents_reuse_the_server_idempotency_key_until_input_changes() {
+        let state = Inbox::default();
+        let server = state.server.clone();
+        let app = state.into_app();
+        app.star_remote("work-03".into(), true).await.unwrap();
+        app.rpc("app.idle", json!({})).await.unwrap();
+        app.star_remote("work-03".into(), true).await.unwrap();
+        app.rpc("app.idle", json!({})).await.unwrap();
+        assert_eq!(server.lock().await.star_outcomes.len(), 1);
+        app.star_remote("work-03".into(), false).await.unwrap();
+        app.rpc("app.idle", json!({})).await.unwrap();
+        assert_eq!(server.lock().await.star_outcomes.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn changed_keyed_intents_get_distinct_tasks_and_stack_state_transforms() {
+        let app = Inbox::default().into_app();
+        let first = app.star_remote("work-01".into(), true).await.unwrap();
+        let second = app.star_remote("work-01".into(), false).await.unwrap();
+        assert_ne!(first.result, second.result);
+        assert!(!app.stars().await.unwrap().value["work-01"]);
+        let idle = app
+            .rpc("app.idle", json!({"returnQueries":["stars"]}))
+            .await
+            .unwrap();
+        assert!(!idle["queries"][0]["value"]["work-01"].as_bool().unwrap());
+        assert_eq!(idle["tasks"].as_array().unwrap().len(), 2);
+        assert!(idle["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|task| task["status"] == "done"));
     }
 }

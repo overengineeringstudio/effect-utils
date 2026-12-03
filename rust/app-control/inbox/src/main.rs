@@ -169,12 +169,11 @@ async fn main() -> MainResult<()> {
         });
     }
     let (rendered, mut updates) = tokio::sync::mpsc::channel(1);
-    let polling_app = app.control();
     let host = app_control::host::run_with(
         app.control(),
-        move |session| {
+        move |app| {
             if let Some(every) = poll_every {
-                session.poll(polling_app, "sync", serde_json::json!({}), every)?;
+                app.poll("sync", serde_json::json!({}), every)?;
             }
             Ok(())
         },

@@ -14026,6 +14026,63 @@ cargo.rust_library(
     visibility = [],
 )
 
+alias(
+    name = "uuid",
+    actual = ":uuid-1",
+    visibility = ["PUBLIC"],
+)
+
+crate_archive(
+    name = "uuid-1.29.3.crate",
+    sha256 = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64",
+    strip_prefix = "uuid-1.29.3",
+    urls = ["https://static.crates.io/crates/uuid/1.29.3/download"],
+    visibility = [],
+)
+
+cargo.rust_library(
+    name = "uuid-1",
+    srcs = [":uuid-1.29.3.crate"],
+    crate = "uuid",
+    crate_root = "uuid-1.29.3.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "uuid",
+        "CARGO_CRATE_NAME": "uuid",
+        "CARGO_MANIFEST_DIR": "uuid-1.29.3.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A library to generate and parse UUIDs.",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "uuid",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/uuid-rs/uuid",
+        "CARGO_PKG_RUST_VERSION": "1.89.0",
+        "CARGO_PKG_VERSION": "1.29.3",
+        "CARGO_PKG_VERSION_MAJOR": "1",
+        "CARGO_PKG_VERSION_MINOR": "29",
+        "CARGO_PKG_VERSION_PATCH": "3",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "rng",
+        "std",
+        "v4",
+    ],
+    platform = {
+        "linux-arm64": dict(
+            deps = [":getrandom-0.4"],
+        ),
+        "linux-x86_64": dict(
+            deps = [":getrandom-0.4"],
+        ),
+        "macos-arm64": dict(
+            deps = [":getrandom-0.4"],
+        ),
+    },
+    visibility = [],
+)
+
 crate_archive(
     name = "uuid-simd-0.8.0.crate",
     sha256 = "23b082222b4f6619906941c17eb2297fff4c2fb96cb60164170522942a200bd8",

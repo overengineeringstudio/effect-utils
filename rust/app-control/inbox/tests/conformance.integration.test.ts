@@ -52,12 +52,17 @@ test('Rust Inbox passes reference conformance and P9 through the actual broker',
     const description = await rpc('app.describe') as { ops: { name: string; errors?: Record<string, unknown> }[] }
     expect(description.ops.find(op => op.name === 'refetchDetail')).toMatchObject({ refetches: 'itemDetail' })
     const first = await rpc('app.invoke', { name: 'starRemote', input: { id: 'work-03', starred: true } }) as { result: unknown }
-    const duplicate = await rpc('app.invoke', { name: 'starRemote', input: { id: 'work-03', starred: false } }) as { result: unknown }
+    const duplicate = await rpc('app.invoke', { name: 'starRemote', input: { id: 'work-03', starred: true } }) as { result: unknown }
     expect(duplicate.result).toEqual(first.result)
     expect(await rpc('app.query', { name: 'stars', input: {} })).toMatchObject({ value: { 'work-03': true } })
     const settled = await rpc('app.idle', { returnQueries: ['stars'] })
     const error = { tag: 'RemoteRejected', message: 'Star rejected for work-03', data: { _tag: 'RemoteRejected', message: 'Star rejected for work-03', id: 'work-03' } }
     expect(settled).toMatchObject({ queries: [{ name: 'stars', input: {}, value: { 'work-03': false } }], tasks: expect.arrayContaining([expect.objectContaining({ key: 'work-03', status: 'failed', error })]) })
+    const queuedFirst = await rpc('app.invoke', { name: 'starRemote', input: { id: 'work-03', starred: false } }) as { result: unknown }
+    const queuedSecond = await rpc('app.invoke', { name: 'starRemote', input: { id: 'work-03', starred: true } }) as { result: unknown }
+    expect(queuedSecond.result).not.toEqual(queuedFirst.result)
+    expect(await rpc('app.query', { name: 'stars', input: {} })).toMatchObject({ value: { 'work-03': true } })
+    expect(await rpc('app.idle', { returnQueries: ['stars'] })).toMatchObject({ queries: [{ name: 'stars', input: {}, value: { 'work-03': false } }] })
     const errors = description.ops.find(op => op.name === 'itemDetail')?.errors
     expect(errors).toBeDefined()
     if (errors) validateDocument(errors, { _tag: 'ItemNotFound', message: 'No detail for missing', id: 'missing' })

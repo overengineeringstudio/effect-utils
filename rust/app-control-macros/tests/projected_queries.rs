@@ -1,10 +1,10 @@
 #![allow(unexpected_cfgs)]
 
 use app_control::serde_json::{self, json};
-use app_control::{AsyncValue, Fetch, QueryReceipt, app};
+use app_control::{app, AsyncValue, Fetch, QueryReceipt};
 use std::sync::{
-    Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc,
 };
 use tokio::sync::Semaphore;
 
@@ -139,12 +139,10 @@ async fn multi_source_projection_hides_injected_values_and_preserves_source_orde
     assert_eq!(view["value"]["value"], "server:one/3/one/local:4");
     assert_eq!(detail.calls.load(Ordering::SeqCst), 1);
     assert_eq!(count.calls.load(Ordering::SeqCst), 1);
-    assert!(
-        serde_json::from_value::<RenderedCombinedViewInput>(
-            json!({"id":"one", "detail":"forged", "count":99})
-        )
-        .is_err()
-    );
+    assert!(serde_json::from_value::<RenderedCombinedViewInput>(
+        json!({"id":"one", "detail":"forged", "count":99})
+    )
+    .is_err());
     let error = app
         .rpc(
             "app.query",

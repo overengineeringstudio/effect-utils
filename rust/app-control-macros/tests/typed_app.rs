@@ -1,7 +1,7 @@
 #![allow(unexpected_cfgs)]
 
 use app_control::serde_json::{self, json};
-use app_control::{Fetch, Result, TaskRef, Tasks, app};
+use app_control::{app, Fetch, Result, TaskRef, Tasks};
 
 struct Notebook {
     lines: Vec<String>,
@@ -33,6 +33,12 @@ impl Notebook {
     #[query(refetch = "reload")]
     fn detail(&self, id: String) -> Fetch<String> {
         Fetch::new(async move { Ok(format!("detail:{id}")) })
+    }
+
+    /// Observe one tracked task without exposing the runtime context on the wire.
+    fn task_outcome(&self, task_id: u64, control: &app_control::Control<Self>) -> Fetch<String> {
+        let observer = control.task_observer();
+        Fetch::new(async move { Ok(observer.wait(task_id).await?.status) })
     }
 
     /// Commit a rendered line from a tracked task.
@@ -91,12 +97,10 @@ async fn typed_methods_frames_watch_and_schema_share_the_real_runtime() {
     let deliver = ops.iter().find(|op| op["name"] == "deliver").unwrap();
     let reload = ops.iter().find(|op| op["name"] == "reload").unwrap();
     assert_eq!(reload["refetches"], "detail");
-    assert!(
-        !description["build"]["machineVersion"]
-            .as_str()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(!description["build"]["machineVersion"]
+        .as_str()
+        .unwrap()
+        .is_empty());
     assert!(deliver["input"]["properties"].get("tasks").is_none());
     let serialized = serde_json::to_value(frame).unwrap();
     let entries = serialized["queries"].as_array().unwrap();
@@ -126,7 +130,7 @@ async fn no_input_and_command_inputs_reject_unknown_fields() {
         .unwrap_err();
     assert_eq!(error.tag, "InvalidInput");
     assert_eq!(app.snapshot().await.unwrap().revision, 0);
-    assert_eq!(app.reject().await.unwrap_err().tag, "Rejected");
+    assert_eq!(app.reject().await.unwrap_err().tag, "TaskFailed");
     assert_eq!(app.snapshot().await.unwrap().revision, 0);
 }
 
@@ -149,4 +153,33 @@ async fn async_queries_and_generated_refetch_helpers_use_tracked_tasks() {
     assert_eq!(task.name, "deliver");
     app.rpc("app.idle", json!({})).await.unwrap();
     assert_eq!(app.lines().await.unwrap().value, ["from-task"]);
+}
+
+#[tokio::test]
+async fn async_query_context_observes_tasks_without_becoming_a_wire_input() {
+    let app = notebook();
+    let description = app.rpc("app.describe", json!({})).await.unwrap();
+    let outcome = description["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["name"] == "taskOutcome")
+        .unwrap();
+    assert_eq!(outcome["kind"], "query");
+    assert!(outcome["input"]["properties"]["taskId"].is_object());
+    assert!(outcome["input"]["properties"].get("control").is_none());
+    let input = NotebookTaskOutcomeInput { task_id: 1 };
+    assert_eq!(serde_json::to_value(input).unwrap(), json!({"taskId": 1}));
+    assert!(serde_json::from_value::<NotebookTaskOutcomeInput>(
+        json!({"taskId": 1, "control": {}})
+    )
+    .is_err());
+
+    let task = app.deliver("observed".into()).await.unwrap().result;
+    let first = serde_json::to_value(app.task_outcome(task.id).await.unwrap()).unwrap();
+    assert_eq!(first["value"]["_tag"], "Loading");
+    app.rpc("app.idle", json!({})).await.unwrap();
+    let settled = serde_json::to_value(app.task_outcome(task.id).await.unwrap()).unwrap();
+    assert_eq!(settled["value"]["_tag"], "Success");
+    assert_eq!(settled["value"]["value"], "done");
 }

@@ -3,16 +3,22 @@
 //! An ops-only impl transform: receiver and Fetch return types determine kind.
 //! Query metadata supports only `project` and `refetch`; doc comments describe ops.
 //! Projections inject ordered source values before public input parameters.
+//! `#[app(errors = E)]` sets the default error schema and fills the omitted error
+//! parameter of `Result<T>`/`Fetch<T>` returns. Per-op `#[errors(E)]` overrides
+//! the schema independently of an explicit return error type.
+//! Fetch queries may inject `&Control<Self>` without adding a wire input.
+//! `#[optimistic(factory)]` commands replay `factory(&input...)` as a task-owned
+//! overlay through `Tasks::optimistic`.
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
 use syn::{
-    Attribute, Error, FnArg, GenericArgument, Ident, ImplItem, ImplItemFn, ItemImpl, LitStr, Meta,
-    Pat, PathArguments, ReturnType, Token, Type, Visibility,
     parse::{Parse, ParseStream},
     parse_macro_input, parse_quote,
     spanned::Spanned,
     visit_mut::VisitMut,
+    Attribute, Error, ExprPath, FnArg, GenericArgument, Ident, ImplItem, ImplItemFn, ItemImpl,
+    LitStr, Meta, Pat, PathArguments, ReturnType, Token, Type, Visibility,
 };
 
 #[proc_macro_attribute]
@@ -26,31 +32,45 @@ pub fn app(args: TokenStream, item: TokenStream) -> TokenStream {
 
 struct AppArgs {
     name: LitStr,
+    errors: Option<Type>,
 }
 impl Parse for AppArgs {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let key: Ident = input.parse()?;
-        if key != "name" {
-            return Err(Error::new(
-                key.span(),
-                "expected name = \"application-name\"",
-            ));
-        }
-        input.parse::<Token![=]>()?;
-        let name: LitStr = input.parse()?;
-        if name.value().trim().is_empty() {
-            return Err(Error::new(
-                name.span(),
-                "application name must not be empty",
-            ));
-        }
-        if input.peek(Token![,]) {
+        let mut name: Option<LitStr> = None;
+        let mut errors = None;
+        while !input.is_empty() {
+            let key: Ident = input.parse()?;
+            input.parse::<Token![=]>()?;
+            if key == "name" {
+                if name.is_some() {
+                    return Err(Error::new(key.span(), "duplicate name option"));
+                }
+                let value: LitStr = input.parse()?;
+                if value.value().trim().is_empty() {
+                    return Err(Error::new(
+                        value.span(),
+                        "application name must not be empty",
+                    ));
+                }
+                name = Some(value);
+            } else if key == "errors" {
+                if errors.is_some() {
+                    return Err(Error::new(key.span(), "duplicate errors option"));
+                }
+                errors = Some(input.parse::<Type>()?);
+            } else {
+                return Err(Error::new(
+                    key.span(),
+                    "expected name = \"application-name\" or errors = ErrorType",
+                ));
+            }
+            if input.is_empty() {
+                break;
+            }
             input.parse::<Token![,]>()?;
         }
-        if !input.is_empty() {
-            return Err(input.error("unexpected app option"));
-        }
-        Ok(Self { name })
+        let name = name.ok_or_else(|| input.error("expected name = \"application-name\""))?;
+        Ok(Self { name, errors })
     }
 }
 
@@ -143,27 +163,35 @@ fn type_argument(ty: &Type, name: &str) -> Option<Type> {
     })
 }
 
-fn type_arguments(ty: &Type, name: &str) -> Vec<Type> {
+/// Returns the error parameter of a `Result`/`Fetch` type named `wrapper`, inserting
+/// `default` when the signature omits it; the flag reports an explicit parameter.
+fn error_parameter(ty: &mut Type, wrapper: &str, default: &Type) -> Option<(Type, bool)> {
     let Type::Path(path) = ty else {
-        return Vec::new();
+        return None;
     };
-    let Some(segment) = path.path.segments.last() else {
-        return Vec::new();
-    };
-    if segment.ident != name {
-        return Vec::new();
+    let segment = path.path.segments.last_mut()?;
+    if segment.ident != wrapper {
+        return None;
     }
-    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
-        return Vec::new();
+    let PathArguments::AngleBracketed(arguments) = &mut segment.arguments else {
+        return None;
     };
-    arguments
+    let types: Vec<_> = arguments
         .args
         .iter()
         .filter_map(|arg| match arg {
             GenericArgument::Type(ty) => Some(ty.clone()),
             _ => None,
         })
-        .collect()
+        .collect();
+    match types.as_slice() {
+        [_] => {
+            arguments.args.push(GenericArgument::Type(default.clone()));
+            Some((default.clone(), false))
+        }
+        [_, error] => Some((error.clone(), true)),
+        _ => None,
+    }
 }
 
 fn is_tasks(ty: &Type) -> bool {
@@ -250,7 +278,9 @@ fn description(method: &ImplItemFn) -> syn::Result<LitStr> {
 }
 
 fn operation_attribute(attr: &Attribute) -> bool {
-    attr.path().is_ident("query") || attr.path().is_ident("command")
+    ["query", "command", "errors", "optimistic"]
+        .iter()
+        .any(|name| attr.path().is_ident(name))
 }
 
 fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
@@ -281,6 +311,14 @@ fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
         words(&state_ident.to_string()).join("_")
     );
     let name = args.name;
+    let app_errors = args
+        .errors
+        .as_ref()
+        .map(|errors| quote!(.errors::<#errors>()));
+    let default_error: Type = args
+        .errors
+        .clone()
+        .unwrap_or_else(|| parse_quote!(::app_control::Error));
     let mut inputs = Vec::new();
     let mut registrations = Vec::new();
     let mut methods = Vec::new();
@@ -292,26 +330,39 @@ fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
         let ImplItem::Fn(method) = member else {
             continue;
         };
-        let attrs: Vec<_> = method
-            .attrs
-            .iter()
-            .filter(|attr| operation_attribute(attr))
-            .cloned()
-            .collect();
-        if attrs.len() > 1 {
-            return Err(Error::new(method.span(), "duplicate operation metadata"));
-        }
-        let options = if let Some(attr) = attrs.first() {
-            if !attr.path().is_ident("query") {
+        let mut query_options = None;
+        let mut op_errors: Option<Type> = None;
+        let mut optimistic: Option<ExprPath> = None;
+        for attr in method.attrs.iter().filter(|attr| operation_attribute(attr)) {
+            if attr.path().is_ident("command") {
                 return Err(Error::new(
                     attr.span(),
                     "command kinds are inferred from &mut self",
                 ));
+            } else if attr.path().is_ident("query") {
+                if query_options.is_some() {
+                    return Err(Error::new(attr.span(), "duplicate operation metadata"));
+                }
+                query_options = Some(attr.parse_args::<OpArgs>()?);
+            } else if attr.path().is_ident("errors") {
+                if op_errors.is_some() {
+                    return Err(Error::new(attr.span(), "duplicate errors metadata"));
+                }
+                op_errors = Some(attr.parse_args::<Type>()?);
+            } else if optimistic.is_some() {
+                return Err(Error::new(attr.span(), "duplicate optimistic metadata"));
+            } else {
+                let factory = attr.parse_args::<ExprPath>()?;
+                if !factory.attrs.is_empty() {
+                    return Err(Error::new(
+                        factory.span(),
+                        "optimistic expects a factory function path",
+                    ));
+                }
+                optimistic = Some(factory);
             }
-            attr.parse_args::<OpArgs>()?
-        } else {
-            OpArgs::default()
-        };
+        }
+        let options = query_options.unwrap_or_default();
         if method.sig.asyncness.is_some()
             || method.sig.constness.is_some()
             || method.sig.unsafety.is_some()
@@ -375,6 +426,9 @@ fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
         let mut arguments = Vec::new();
         let mut names = Vec::new();
         let mut tasks_seen = false;
+        let mut control_seen = false;
+        let asynchronous = query
+            && matches!(&method.sig.output, ReturnType::Type(_, ty) if type_argument(ty, "Fetch").is_some());
         let sources = options.project.as_deref().unwrap_or_default();
         let projected = options.project.is_some();
         let mut source_names = Vec::new();
@@ -383,6 +437,29 @@ fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
             let FnArg::Typed(argument) = argument else {
                 unreachable!()
             };
+            let context_type = match &*argument.ty {
+                Type::Reference(reference) => &*reference.elem,
+                ty => ty,
+            };
+            if let Some(context_state) = type_argument(context_type, "Control") {
+                if !matches!(&*argument.ty, Type::Reference(reference) if reference.mutability.is_none())
+                    || !matches!(&context_state, Type::Path(path) if path.qself.is_none() && path.path.is_ident("Self"))
+                {
+                    return Err(Error::new(
+                        argument.ty.span(),
+                        "query context must be an immutable &Control<Self> parameter",
+                    ));
+                }
+                if !asynchronous || control_seen {
+                    return Err(Error::new(
+                        argument.span(),
+                        "only Fetch queries can inject one &Control<Self> parameter",
+                    ));
+                }
+                control_seen = true;
+                arguments.push(quote!(&__appctl_control));
+                continue;
+            }
             if is_tasks(&argument.ty) {
                 if query || tasks_seen {
                     return Err(Error::new(
@@ -432,20 +509,24 @@ fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
                 "project requires one value parameter per source before public inputs",
             ));
         }
-        let mut output: Type = match &method.sig.output {
-            ReturnType::Default => parse_quote!(()),
-            ReturnType::Type(_, ty) => (**ty).clone(),
-        };
-        ReplaceSelf(&state).visit_type_mut(&mut output);
-        let fallible = !query && type_argument(&output, "Result").is_some();
-        if fallible {
-            output = type_argument(&output, "Result").expect("checked Result type");
-        }
-        let asynchronous = query && type_argument(&output, "Fetch").is_some();
-        if asynchronous && options.project.is_some() {
+        if optimistic.is_some() && query {
             return Err(Error::new(
-                output.span(),
-                "projected queries return their value, not Fetch",
+                method.sig.span(),
+                "only commands may declare optimistic transforms",
+            ));
+        }
+        if optimistic.is_some() && !tasks_seen {
+            return Err(Error::new(
+                method.sig.span(),
+                "optimistic commands must inject &mut Tasks<Self>; the overlay belongs to the task they spawn",
+            ));
+        }
+        let returns = |wrapper: &str| matches!(&method.sig.output, ReturnType::Type(_, ty) if type_argument(ty, wrapper).is_some());
+        let fallible = !asynchronous && returns("Result");
+        if projected && (asynchronous || fallible) {
+            return Err(Error::new(
+                method.sig.output.span(),
+                "projected queries return their value; errors come from their Fetch sources",
             ));
         }
         if options.refetch.is_some() && !asynchronous {
@@ -454,15 +535,46 @@ fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
                 "refetch metadata requires a Fetch query",
             ));
         }
-        let fetch_error = type_arguments(&output, "Fetch")
-            .get(1)
-            .cloned()
-            .unwrap_or_else(|| parse_quote!(::app_control::Error));
+        // Metadata overrides the schema without changing an explicit Rust error type.
+        let mut operation_errors = op_errors.clone();
+        let mut error_type = None;
+        if asynchronous || fallible {
+            let ReturnType::Type(_, ty) = &mut method.sig.output else {
+                unreachable!("checked Result or Fetch return type")
+            };
+            let default = op_errors.as_ref().unwrap_or(&default_error);
+            let wrapper = if asynchronous { "Fetch" } else { "Result" };
+            let (error, explicit) = error_parameter(ty, wrapper, default).ok_or_else(|| {
+                Error::new(
+                    ty.span(),
+                    "expected Result<T>, Result<T, E>, Fetch<T> or Fetch<T, E>",
+                )
+            })?;
+            if explicit && operation_errors.is_none() {
+                operation_errors = Some(error.clone());
+            }
+            error_type = Some(error);
+        } else if query && op_errors.is_some() {
+            return Err(Error::new(
+                method.sig.span(),
+                "errors metadata requires a fallible query returning Result<T> or Fetch<T>; projections report their sources' errors",
+            ));
+        }
+        let mut output: Type = match &method.sig.output {
+            ReturnType::Default => parse_quote!(()),
+            ReturnType::Type(_, ty) => (**ty).clone(),
+        };
+        ReplaceSelf(&state).visit_type_mut(&mut output);
+        if fallible {
+            output = type_argument(&output, "Result").expect("checked Result type");
+        }
         if asynchronous {
             output = type_argument(&output, "Fetch").expect("checked Fetch return type");
         }
+        // Only optimistic commands persist a replay copy of their input.
+        let clone = optimistic.as_ref().map(|_| quote!(::core::clone::Clone,));
         inputs.push(quote! {
-            #[derive(::app_control::serde::Serialize, ::app_control::serde::Deserialize, ::app_control::schemars::JsonSchema)]
+            #[derive(#clone ::app_control::serde::Serialize, ::app_control::serde::Deserialize, ::app_control::schemars::JsonSchema)]
             #[serde(crate = "app_control::serde", rename_all = "camelCase", deny_unknown_fields)]
             #[schemars(crate = "app_control::schemars")]
             pub struct #input_type { #(#fields,)* }
@@ -477,18 +589,37 @@ fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
                 |__appctl_state, __appctl_input, (#(#source_names,)*)| #invoke
             ))
         } else if asynchronous {
-            quote!(.async_query::<#input_type, #output, #fetch_error>(#wire, #desc, |__appctl_state, __appctl_input| #invoke))
+            let fetch_error = error_type.as_ref().expect("Fetch error parameter");
+            if control_seen {
+                quote!(.async_query_with::<#input_type, #output, #fetch_error>(#wire, #desc, |__appctl_state, __appctl_input, __appctl_control| #invoke))
+            } else {
+                quote!(.async_query::<#input_type, #output, #fetch_error>(#wire, #desc, |__appctl_state, __appctl_input| #invoke))
+            }
+        } else if query && fallible {
+            quote!(.fallible_query::<#input_type, #output>(#wire, #desc, |__appctl_state, __appctl_input| #invoke.map_err(::app_control::Error::from_tagged)))
         } else if query {
             quote!(.query::<#input_type, #output>(#wire, #desc, |__appctl_state, __appctl_input| #invoke))
         } else {
             let body = if fallible {
-                invoke
+                quote!(#invoke.map_err(::app_control::Error::from_tagged))
             } else {
                 quote!(::core::result::Result::Ok(#invoke))
             };
-            quote!(.command::<#input_type, #output>(#wire, #desc, |__appctl_state, __appctl_input, __appctl_tasks| #body))
+            // The factory sees borrowed public inputs and is replayed over each read.
+            let replay = optimistic.as_ref().map(|factory| {
+                quote! {
+                    let __appctl_replay = ::core::clone::Clone::clone(&__appctl_input);
+                    __appctl_tasks.optimistic(move |__appctl_overlay: &mut #state| {
+                        (#factory(#(&__appctl_replay.#names),*))(__appctl_overlay)
+                    });
+                }
+            });
+            quote!(.command::<#input_type, #output>(#wire, #desc, |__appctl_state, __appctl_input, __appctl_tasks| { #replay #body }))
         };
         registrations.push(registration);
+        if let Some(errors) = &operation_errors {
+            registrations.push(quote!(.operation_errors::<#errors>(#wire)));
+        }
         let receipt = if query {
             let value = if asynchronous || projected {
                 quote!(::app_control::AsyncValue<#output>)
@@ -590,7 +721,7 @@ fn expand(args: AppArgs, mut item: ItemImpl) -> syn::Result<Tokens> {
         }
         impl #state {
             pub fn into_app(self) -> #handle {
-                #handle { __appctl_control: ::app_control::App::new(#name, self) #(#registrations)* .build() }
+                #handle { __appctl_control: ::app_control::App::new(#name, self) #app_errors #(#registrations)* .build() }
             }
         }
         impl #handle {
@@ -627,7 +758,42 @@ mod tests {
     use super::*;
 
     fn expansion(source: &str) -> syn::Result<Tokens> {
-        expand(syn::parse_str("name = \"test\"")?, syn::parse_str(source)?)
+        expansion_with("name = \"test\"", source)
+    }
+
+    fn expansion_with(args: &str, source: &str) -> syn::Result<Tokens> {
+        expand(syn::parse_str(args)?, syn::parse_str(source)?)
+    }
+
+    fn original_signature(syntax: &syn::File, name: &str) -> String {
+        let syn::Item::Impl(original) = &syntax.items[0] else {
+            panic!("missing original impl")
+        };
+        original
+            .items
+            .iter()
+            .find_map(|member| match member {
+                ImplItem::Fn(method) if method.sig.ident == name => {
+                    let output = &method.sig.output;
+                    Some(quote!(#output).to_string())
+                }
+                _ => None,
+            })
+            .expect("original method")
+    }
+
+    fn input_derives(syntax: &syn::File, name: &str) -> String {
+        syntax
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Struct(item) if item.ident == name => {
+                    let attrs = &item.attrs;
+                    Some(quote!(#(#attrs)*).to_string())
+                }
+                _ => None,
+            })
+            .expect("generated input")
     }
 
     #[test]
@@ -696,6 +862,283 @@ mod tests {
                 "accepted invalid operation: {source}"
             );
         }
+    }
+
+    #[test]
+    fn fetch_queries_inject_control_in_place_without_wire_parameters() {
+        let tokens = expansion(
+            "impl Inbox { \
+                fn outcome(&self, task_id: u64, control: &Control<Self>, label: String) -> Fetch<String> { loop {} } \
+                fn ready(&self, control: &app_control::Control<Self>) -> Fetch<bool> { loop {} } \
+                fn plain(&self) -> Fetch<String> { loop {} } \
+            }",
+        )
+        .unwrap();
+        let syntax: syn::File = syn::parse2(tokens.clone()).unwrap();
+        for (name, expected) in [
+            ("InboxOutcomeInput", vec!["task_id", "label"]),
+            ("InboxReadyInput", vec![]),
+        ] {
+            let input = syntax
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    syn::Item::Struct(item) if item.ident == name => Some(item),
+                    _ => None,
+                })
+                .unwrap();
+            let fields: Vec<_> = input
+                .fields
+                .iter()
+                .map(|field| field.ident.as_ref().unwrap().to_string())
+                .collect();
+            assert_eq!(fields, expected);
+        }
+        let text = tokens.to_string();
+        assert!(text.contains(
+            "async_query_with :: < InboxOutcomeInput , String , :: app_control :: Error >"
+        ));
+        assert!(text.contains("| __appctl_state , __appctl_input , __appctl_control | __appctl_state . outcome (__appctl_input . task_id , & __appctl_control , __appctl_input . label)"));
+        assert!(text.contains("__appctl_state . ready (& __appctl_control)"));
+        assert!(
+            text.contains("async_query :: < InboxPlainInput , String , :: app_control :: Error >")
+        );
+        assert!(!text.contains("pub control :"));
+
+        let mut ty: Type = parse_quote!(&app_control::Control<Self>);
+        let state: Type = parse_quote!(Inbox);
+        ReplaceSelf(&state).visit_type_mut(&mut ty);
+        assert_eq!(
+            quote!(#ty).to_string(),
+            "& app_control :: Control < Inbox >"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_control_contexts_with_specific_diagnostics() {
+        for (signature, message) in [
+            ("fn outcome(&self, control: &mut Control<Self>) -> Fetch<String>", "immutable &Control<Self>"),
+            ("fn outcome(&self, control: Control<Self>) -> Fetch<String>", "immutable &Control<Self>"),
+            ("fn outcome(&self, control: &Control<Other>) -> Fetch<String>", "immutable &Control<Self>"),
+            ("fn outcome(&self, control: &Control<Self>) -> String", "only Fetch queries"),
+            ("fn outcome(&self, control: &Control<Self>) -> Result<String>", "only Fetch queries"),
+            ("fn outcome(&mut self, control: &Control<Self>) -> Fetch<String>", "only Fetch queries"),
+            ("fn outcome(&self, first: &Control<Self>, second: &app_control::Control<Self>) -> Fetch<String>", "only Fetch queries"),
+            ("#[query(project = source)] fn outcome(&self, source: String, control: &Control<Self>) -> String", "only Fetch queries"),
+        ] {
+            let error = expansion(&format!("impl Inbox {{ {signature} {{ loop {{}} }} }}"))
+                .unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[test]
+    fn app_options_accept_name_and_default_errors_in_any_order() {
+        for args in [
+            "name = \"test\"",
+            "name = \"test\",",
+            "name = \"test\", errors = DomainError",
+            "errors = DomainError, name = \"test\"",
+            "name = \"test\", errors = domain::Error<Detail>,",
+        ] {
+            assert!(syn::parse_str::<AppArgs>(args).is_ok(), "rejected: {args}");
+        }
+        let args = syn::parse_str::<AppArgs>("errors = DomainError, name = \"test\"").unwrap();
+        assert_eq!(args.name.value(), "test");
+        let errors = args.errors.unwrap();
+        assert_eq!(quote!(#errors).to_string(), "DomainError");
+        for args in [
+            "",
+            "errors = DomainError",
+            "name = \"\"",
+            "name = \"a\", name = \"b\"",
+            "name = \"a\", errors = A, errors = B",
+            "name = \"a\", error = A",
+            "name = \"a\" errors = A",
+            "name = \"a\", errors = \"A\"",
+            "name = \"a\", errors",
+        ] {
+            assert!(
+                syn::parse_str::<AppArgs>(args).is_err(),
+                "accepted invalid app options: {args}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_errors_and_optimistic_metadata() {
+        for source in [
+            "impl Inbox { #[optimistic(overlay)] fn items(&self) -> Vec<String> { vec![] } }",
+            "impl Inbox { #[optimistic(overlay)] fn star(&mut self, id: String) {} }",
+            "impl Inbox { #[optimistic(overlay)] #[optimistic(other)] fn star(&mut self, tasks: &mut Tasks<Self>) {} }",
+            "impl Inbox { #[optimistic] fn star(&mut self, tasks: &mut Tasks<Self>) {} }",
+            "impl Inbox { #[optimistic()] fn star(&mut self, tasks: &mut Tasks<Self>) {} }",
+            "impl Inbox { #[optimistic(\"overlay\")] fn star(&mut self, tasks: &mut Tasks<Self>) {} }",
+            "impl Inbox { #[optimistic(overlay, other)] fn star(&mut self, tasks: &mut Tasks<Self>) {} }",
+            "impl Inbox { #[optimistic(|state| ())] fn star(&mut self, tasks: &mut Tasks<Self>) {} }",
+            "impl Inbox { #[errors] fn save(&mut self) -> Result<()> { loop {} } }",
+            "impl Inbox { #[errors()] fn save(&mut self) -> Result<()> { loop {} } }",
+            "impl Inbox { #[errors(A)] #[errors(B)] fn save(&mut self) -> Result<()> { loop {} } }",
+            "impl Inbox { #[errors(A)] fn items(&self) -> Vec<String> { vec![] } }",
+            "impl Inbox { fn item_detail(&self, id: String) -> Fetch<String> { loop {} } #[errors(A)] #[query(project = item_detail)] fn view(&self, detail: String, id: String) -> String { detail } }",
+            "impl Inbox { fn item_detail(&self, id: String) -> Fetch<String> { loop {} } #[query(project = item_detail)] fn view(&self, detail: String, id: String) -> Result<String> { loop {} } }",
+        ] {
+            assert!(
+                expansion(source).is_err(),
+                "accepted invalid metadata: {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn app_default_errors_fill_omitted_parameters_and_overrides_win() {
+        let tokens = expansion_with(
+            "name = \"test\", errors = DomainError",
+            "impl Inbox { \
+                fn save(&mut self) -> Result<()> { loop {} } \
+                fn detail(&self, id: String) -> Fetch<String> { loop {} } \
+                fn lookup(&self, id: String) -> app_control::Result<String> { loop {} } \
+                #[errors(SyncError)] fn sync(&mut self, tasks: &mut Tasks<Self>) -> Result<TaskRef> { loop {} } \
+                fn other(&self) -> Fetch<String, OtherError> { loop {} } \
+                fn plain(&mut self) -> Result<(), app_control::Error> { loop {} } \
+                #[errors(SyncError)] fn kick(&mut self, tasks: &mut Tasks<Self>) -> TaskRef { loop {} } \
+                #[errors(SyncError)] fn same(&mut self) -> Result<(), SyncError> { loop {} } \
+                #[errors(A)] fn override_command(&mut self) -> Result<(), B> { loop {} } \
+                #[errors(A)] fn override_query(&self) -> Fetch<String, B> { loop {} } \
+                fn count(&self) -> usize { 0 } \
+            }",
+        )
+        .unwrap();
+        let syntax: syn::File = syn::parse2(tokens.clone()).unwrap();
+        for (name, output) in [
+            ("save", "-> Result < () , DomainError >"),
+            ("detail", "-> Fetch < String , DomainError >"),
+            (
+                "lookup",
+                "-> app_control :: Result < String , DomainError >",
+            ),
+            ("sync", "-> Result < TaskRef , SyncError >"),
+            ("other", "-> Fetch < String , OtherError >"),
+            ("plain", "-> Result < () , app_control :: Error >"),
+            ("kick", "-> TaskRef"),
+            ("same", "-> Result < () , SyncError >"),
+            ("override_command", "-> Result < () , B >"),
+            ("override_query", "-> Fetch < String , B >"),
+            ("count", "-> usize"),
+        ] {
+            assert_eq!(original_signature(&syntax, name), output, "{name}");
+        }
+        let syn::Item::Impl(original) = &syntax.items[0] else {
+            panic!("missing original impl")
+        };
+        for member in &original.items {
+            let ImplItem::Fn(method) = member else {
+                continue;
+            };
+            assert!(!method.attrs.iter().any(operation_attribute));
+        }
+        let text = tokens.to_string();
+        assert!(text.contains("App :: new (\"test\" , self) . errors :: < DomainError > ()"));
+        assert!(text.contains("command :: < InboxSaveInput , () >"));
+        assert!(text.contains(
+            "__appctl_state . save () . map_err (:: app_control :: Error :: from_tagged)"
+        ));
+        assert!(text.contains("async_query :: < InboxDetailInput , String , DomainError >"));
+        assert!(text.contains("fallible_query :: < InboxLookupInput , String >"));
+        assert!(text.contains(
+            "__appctl_state . lookup (__appctl_input . id) . map_err (:: app_control :: Error :: from_tagged)"
+        ));
+        assert!(text.contains("async_query :: < InboxOtherInput , String , OtherError >"));
+        assert!(text.contains("async_query :: < InboxOverrideQueryInput , String , B >"));
+        assert!(text.contains("query :: < InboxCountInput , usize >"));
+        for (errors, wire) in [
+            ("SyncError", "sync"),
+            ("OtherError", "other"),
+            ("app_control :: Error", "plain"),
+            ("SyncError", "kick"),
+            ("SyncError", "same"),
+            ("A", "overrideCommand"),
+            ("A", "overrideQuery"),
+        ] {
+            assert!(
+                text.contains(&format!("operation_errors :: < {errors} > (\"{wire}\")")),
+                "{wire}"
+            );
+        }
+        for wire in ["save", "detail", "lookup", "count"] {
+            assert!(!text.contains(&format!("> (\"{wire}\")")), "{wire}");
+        }
+        assert!(!text.contains("operation_errors :: < DomainError >"));
+    }
+
+    #[test]
+    fn omitted_errors_without_app_default_use_the_runtime_error() {
+        let tokens = expansion(
+            "impl Inbox { fn save(&mut self) -> Result<()> { loop {} } fn detail(&self) -> Fetch<String> { loop {} } fn lookup(&self) -> Result<String> { loop {} } }",
+        )
+        .unwrap();
+        let syntax: syn::File = syn::parse2(tokens.clone()).unwrap();
+        assert_eq!(
+            original_signature(&syntax, "save"),
+            "-> Result < () , :: app_control :: Error >"
+        );
+        assert_eq!(
+            original_signature(&syntax, "detail"),
+            "-> Fetch < String , :: app_control :: Error >"
+        );
+        let text = tokens.to_string();
+        assert!(!text.contains(". errors ::"));
+        assert!(!text.contains("operation_errors"));
+        assert!(
+            text.contains("async_query :: < InboxDetailInput , String , :: app_control :: Error >")
+        );
+        assert!(text.contains("fallible_query :: < InboxLookupInput , String >"));
+    }
+
+    #[test]
+    fn optimistic_commands_replay_a_cloned_input_through_the_factory_before_the_body() {
+        let tokens = expansion(
+            "impl Inbox { \
+                #[optimistic(star_overlay)] fn star(&mut self, id: String, tasks: &mut Tasks<Self>, starred: bool) -> TaskRef { loop {} } \
+                #[optimistic(Overlay::archive)] fn archive(&mut self, tasks: &mut Tasks<Self>) -> Result<TaskRef> { loop {} } \
+                fn open(&mut self, id: String) {} \
+            }",
+        )
+        .unwrap();
+        let syntax: syn::File = syn::parse2(tokens.clone()).unwrap();
+        assert!(input_derives(&syntax, "InboxStarInput").contains(":: core :: clone :: Clone"));
+        assert!(input_derives(&syntax, "InboxArchiveInput").contains(":: core :: clone :: Clone"));
+        assert!(!input_derives(&syntax, "InboxOpenInput").contains("Clone"));
+        let syn::Item::Impl(original) = &syntax.items[0] else {
+            panic!("missing original impl")
+        };
+        let ImplItem::Fn(star) = &original.items[0] else {
+            panic!("missing method")
+        };
+        assert!(!star.attrs.iter().any(operation_attribute));
+        let text = tokens.to_string();
+        let replay = "let __appctl_replay = :: core :: clone :: Clone :: clone (& __appctl_input) ; \
+            __appctl_tasks . optimistic (move | __appctl_overlay : & mut Inbox | { \
+            (star_overlay (& __appctl_replay . id , & __appctl_replay . starred)) (__appctl_overlay) }) ;";
+        let optimistic = text.find(replay).expect("star replay");
+        let body = text
+            .find(":: core :: result :: Result :: Ok (__appctl_state . star (__appctl_input . id , __appctl_tasks , __appctl_input . starred))")
+            .expect("star body");
+        assert!(optimistic < body);
+        assert!(text.contains("(Overlay :: archive ()) (__appctl_overlay)"));
+        assert!(text.contains(
+            "__appctl_state . archive (__appctl_tasks) . map_err (:: app_control :: Error :: from_tagged)"
+        ));
+        assert_eq!(text.matches(". optimistic (").count(), 2);
+        let input = syntax
+            .items
+            .iter()
+            .find_map(|item| match item {
+                syn::Item::Struct(item) if item.ident == "InboxStarInput" => Some(item),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(input.fields.len(), 2);
     }
 
     #[test]
@@ -777,11 +1220,9 @@ mod tests {
                 };
                 for signature in methods {
                     assert_eq!(signature.inputs.len(), 2);
-                    assert!(
-                        quote!(#signature)
-                            .to_string()
-                            .contains("AsyncValue < String >")
-                    );
+                    assert!(quote!(#signature)
+                        .to_string()
+                        .contains("AsyncValue < String >"));
                 }
             }
             let text = tokens.to_string();
@@ -854,11 +1295,9 @@ mod tests {
             };
             for signature in signatures {
                 assert_eq!(signature.inputs.len(), 2);
-                assert!(
-                    quote!(#signature)
-                        .to_string()
-                        .contains("CommandReceipt < :: app_control :: TaskRef >")
-                );
+                assert!(quote!(#signature)
+                    .to_string()
+                    .contains("CommandReceipt < :: app_control :: TaskRef >"));
             }
         }
     }

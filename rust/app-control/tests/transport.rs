@@ -2,10 +2,10 @@ use app_control::schemars::JsonSchema;
 use app_control::{App, DevConfig};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::{
     net::TcpListener,
-    time::{Duration, timeout},
+    time::{timeout, Duration},
 };
 use tokio_tungstenite::{accept_async, tungstenite::Message};
 
@@ -69,7 +69,7 @@ async fn registration_rejection_is_reported_by_session_closed() {
 }
 
 #[tokio::test]
-async fn polling_is_scope_owned_and_schedules_do_not_block_idle() {
+async fn polling_is_app_owned_and_schedules_do_not_block_idle() {
     timeout(Duration::from_secs(5), async {
         let listener = listener().await;
         let port = listener.local_addr().unwrap().port();
@@ -83,7 +83,7 @@ async fn polling_is_scope_owned_and_schedules_do_not_block_idle() {
                 Ok(())
             })
             .build();
-        let mut session = app.enable_with(DevConfig {
+        let session = app.enable_with(DevConfig {
             port,
             token: "token".into(),
             instance: None,
@@ -99,19 +99,14 @@ async fn polling_is_scope_owned_and_schedules_do_not_block_idle() {
             .await
             .unwrap();
         assert_eq!(
-            session
-                .poll(app.clone(), "tick", json!({}), Duration::ZERO)
-                .unwrap_err()
-                .tag,
+            app.poll("tick", json!({}), Duration::ZERO).unwrap_err().tag,
             "InvalidInput"
         );
-        session
-            .poll(app.clone(), "tick", json!({}), Duration::from_secs(60))
+        app.poll("tick", json!({}), Duration::from_secs(60))
             .unwrap();
         let idle = app.call("app.idle", json!({"timeoutMs":0})).await.unwrap();
         assert_eq!(idle["tasks"], json!([]));
-        session
-            .poll(app.clone(), "tick", json!({}), Duration::from_millis(1))
+        app.poll("tick", json!({}), Duration::from_millis(1))
             .unwrap();
         tick.notified().await;
         assert!(
@@ -131,6 +126,7 @@ async fn polling_is_scope_owned_and_schedules_do_not_block_idle() {
             None | Some(Err(_)) => {}
             Some(Ok(message)) => assert!(message.is_close()),
         }
+        app.shutdown();
     })
     .await
     .expect("polling test deadline");

@@ -3,21 +3,30 @@
 //!
 //! Ops-only `#[app]` implementations infer queries from `&self`, commands from
 //! `&mut self`, and asynchronous queries from `Fetch<T, E>`. Tasks inherit the
-//! command name; `tasks.keyed(key).rollback(change).spawn(future)` shares pending
-//! work and commits rollback before publishing failure. Use `spawn_with` when
-//! work needs a `TaskApp` for commits or child tasks. Snapshot frames always carry
-//! `{name,input,value}` arrays under one revision, including the built-in `tasks`
-//! query (latest outcome per command/key). Native hosts own enable and polling
-//! lifetimes through `host::run_with`; dropping the session cancels its schedules.
+//! command name; `tasks.keyed(key).rollback(change).spawn(future)` joins pending
+//! work with the identical command input, queues changed input behind its
+//! predecessor, and commits rollback before publishing failure.
+//! `tasks.optimistic(transform)` attaches a replayable state transform to the
+//! next task spawned by the command: reads see committed state plus pending
+//! overlays in issue order, while commands and `TaskApp::commit` change only
+//! committed state. An overlay leaves with its authoritative commit or child
+//! refetch publication, never later than a same-key successor. Keyed tasks expose
+//! `TaskApp::idempotency_key`, reused only when an identical intent is reissued
+//! after failure. Use `spawn_with` for commits or tracked child refetches.
+//! Snapshot frames carry `{name,input,value}` arrays under one revision, including
+//! the built-in `tasks` query (latest outcome per command/key). Native hosts own
+//! application lifetime; dropping developer transport does not stop app work.
 pub use app_control_macros::app;
 use futures_util::FutureExt;
-use schemars::{JsonSchema, schema_for};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Value, json};
+use schemars::{schema_for, JsonSchema};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    any::TypeId,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     future::Future,
     marker::PhantomData,
+    ops::Deref,
     pin::Pin,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -25,7 +34,12 @@ use std::{
 use tokio::sync::watch;
 pub use {schemars, serde, serde_json};
 
+pub mod host;
+pub use host::DevSession;
+mod outcomes;
 mod transport;
+mod typescript;
+pub use outcomes::TaskObserver;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -61,14 +75,15 @@ impl Error {
                 };
             }
         }
-        let tag = data
+        let Some(tag) = data
             .get("_tag")
             .or_else(|| data.get("tag"))
             .and_then(Value::as_str)
-            .unwrap_or("Error")
-            .to_owned();
+        else {
+            return Self::new("TaskFailed", message);
+        };
         Self {
-            tag,
+            tag: tag.to_owned(),
             message,
             data: Some(data),
         }
@@ -135,12 +150,20 @@ pub struct Task {
     pub id: u64,
     pub name: String,
     pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<Error>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
     #[serde(skip)]
     parent: Option<u64>,
+    #[serde(skip)]
+    owner: u64,
+    #[serde(skip)]
+    latest: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -151,7 +174,7 @@ pub struct SnapshotEntry {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-enum QuerySelection {
+pub enum QuerySelection {
     Name(String),
     Input { name: String, input: Value },
 }
@@ -169,93 +192,12 @@ impl QuerySelection {
     }
 }
 
-/// Closed wire states; stale variants carry an earlier success, including retry errors.
-#[derive(Debug, Clone, PartialEq)]
-pub enum AsyncValue<T> {
-    Loading,
-    LoadingError(Error),
-    LoadingStale(T),
-    LoadingStaleError(T, Error),
-    Success(T),
-    Failure(Error),
-    FailureStale(T, Error),
-}
-impl<T: Serialize> Serialize for AsyncValue<T> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        let v = match self {
-            Self::Loading => json!({"_tag":"Loading","stale":false}),
-            Self::LoadingError(error) => json!({"_tag":"Loading","stale":false,"error":error}),
-            Self::LoadingStale(v) => json!({"_tag":"Loading","stale":true,"value":v}),
-            Self::LoadingStaleError(v, e) => {
-                json!({"_tag":"Loading","stale":true,"value":v,"error":e})
-            }
-            Self::Success(v) => json!({"_tag":"Success","stale":false,"value":v}),
-            Self::Failure(e) => json!({"_tag":"Failure","stale":false,"error":e}),
-            Self::FailureStale(v, e) => json!({"_tag":"Failure","stale":true,"value":v,"error":e}),
-        };
-        v.serialize(s)
-    }
-}
-impl<'de, T: DeserializeOwned> Deserialize<'de> for AsyncValue<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let mut v = Value::deserialize(d)?;
-        let o = v
-            .as_object_mut()
-            .ok_or_else(|| serde::de::Error::custom("AsyncValue must be an object"))?;
-        let tag = o.remove("_tag");
-        let stale = o.remove("stale");
-        let value = o.remove("value");
-        let error = o.remove("error");
-        let parse = |v| serde_json::from_value(v).map_err(serde::de::Error::custom);
-        if !o.is_empty() {
-            return Err(serde::de::Error::custom("unknown AsyncValue field"));
-        }
-        match (
-            tag.as_ref().and_then(Value::as_str),
-            stale.and_then(|s| s.as_bool()),
-            value,
-            error,
-        ) {
-            (Some("Loading"), Some(false), None, None) => Ok(Self::Loading),
-            (Some("Loading"), Some(false), None, Some(error)) => Ok(Self::LoadingError(
-                serde_json::from_value(error).map_err(serde::de::Error::custom)?,
-            )),
-            (Some("Loading"), Some(true), Some(v), None) => Ok(Self::LoadingStale(parse(v)?)),
-            (Some("Loading"), Some(true), Some(v), Some(e)) => Ok(Self::LoadingStaleError(
-                parse(v)?,
-                serde_json::from_value(e).map_err(serde::de::Error::custom)?,
-            )),
-            (Some("Success"), Some(false), Some(v), None) => Ok(Self::Success(parse(v)?)),
-            (Some("Failure"), Some(false), None, Some(e)) => Ok(Self::Failure(
-                serde_json::from_value(e).map_err(serde::de::Error::custom)?,
-            )),
-            (Some("Failure"), Some(true), Some(v), Some(e)) => Ok(Self::FailureStale(
-                parse(v)?,
-                serde_json::from_value(e).map_err(serde::de::Error::custom)?,
-            )),
-            _ => Err(serde::de::Error::custom("invalid AsyncValue state")),
-        }
-    }
-}
-impl<T: JsonSchema> JsonSchema for AsyncValue<T> {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        format!("AsyncValue_{}", T::schema_name()).into()
-    }
-    fn json_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let value = g.subschema_for::<T>();
-        let error = g.subschema_for::<Error>();
-        let states = [("Loading",false,false,false),("Loading",false,false,true),("Loading",true,true,false),("Loading",true,true,true),("Success",false,true,false),("Failure",false,false,true),("Failure",true,true,true)].into_iter().map(|(tag,stale,has_value,has_error)| {
-            let mut props = json!({"_tag":{"const":tag},"stale":{"const":stale}}); let mut required = vec!["_tag","stale"];
-            if has_value { props["value"]=encode(&value); required.push("value"); } if has_error { props["error"]=encode(&error); required.push("error"); }
-            json!({"type":"object","additionalProperties":false,"properties":props,"required":required})
-        }).collect::<Vec<_>>();
-        serde_json::from_value(json!({"oneOf":states})).expect("valid schema")
-    }
-}
+mod async_value;
+pub use async_value::AsyncValue;
 
 type Query<S> = Box<dyn Fn(&S, Value) -> Result<Value> + Send + Sync>;
 type Command<S> = Box<dyn Fn(&mut S, Value, &mut Tasks<S>) -> Result<Value> + Send + Sync>;
-type Loader<S> = Box<dyn Fn(&S, Value) -> Result<Fetch<Value>> + Send + Sync>;
+type Loader<S> = Box<dyn Fn(&S, Value, &Control<S>) -> Result<Fetch<Value>> + Send + Sync>;
 type Projection<S> = Box<dyn Fn(&S, Value, Value) -> Result<Value> + Send + Sync>;
 enum Handler<S> {
     Query(Query<S>),
@@ -270,12 +212,19 @@ struct Op<S> {
     description: Value,
     validator: jsonschema::Validator,
     no_input: bool,
+    /// Fallible synchronous queries cannot be forced into the published frame.
+    fallible: bool,
+    /// Error schema inferred from the handler's own explicit error type.
+    errors: Option<Value>,
+    errors_validator: Option<jsonschema::Validator>,
     handler: Handler<S>,
 }
 pub struct App<S> {
     name: String,
     state: S,
     ops: BTreeMap<String, Op<S>>,
+    errors: Option<Value>,
+    operation_errors: BTreeMap<String, Value>,
 }
 impl<S: Send + 'static> App<S> {
     pub fn new(name: &str, state: S) -> Self {
@@ -284,7 +233,26 @@ impl<S: Send + 'static> App<S> {
             name: name.into(),
             state,
             ops: BTreeMap::new(),
+            errors: None,
+            operation_errors: BTreeMap::new(),
         }
+    }
+    /// Default error schema for commands, fallible queries and async queries whose
+    /// handler names no explicit error type. Resolved at `build`, independent of order.
+    pub fn errors<E: JsonSchema + 'static>(mut self) -> Self {
+        assert!(self.errors.is_none(), "application errors declared twice");
+        self.errors = Some(encode(schema_for!(E)));
+        self
+    }
+    /// Per-operation error schema; wins over inferred and application defaults.
+    pub fn operation_errors<E: JsonSchema + 'static>(mut self, name: &str) -> Self {
+        assert!(
+            self.operation_errors
+                .insert(name.into(), encode(schema_for!(E)))
+                .is_none(),
+            "operation errors for {name} declared twice"
+        );
+        self
     }
     fn insert<I: Serialize + DeserializeOwned + JsonSchema, O: JsonSchema>(
         &mut self,
@@ -322,6 +290,9 @@ impl<S: Send + 'static> App<S> {
             description: json!({"name":name,"kind":kind,"effect":if kind=="command"{"write"}else{"read"},"description":text,"input":input,"output":output,"examples":[{"input":example}]}),
             validator,
             no_input,
+            fallible: false,
+            errors: None,
+            errors_validator: None,
             handler,
         };
         assert!(
@@ -347,6 +318,26 @@ impl<S: Send + 'static> App<S> {
         );
         self
     }
+    /// Synchronous query that can fail; it is read on demand and never forced into frames.
+    pub fn fallible_query<I, O>(
+        mut self,
+        name: &str,
+        description: &str,
+        run: impl Fn(&S, I) -> Result<O> + Send + Sync + 'static,
+    ) -> Self
+    where
+        I: Serialize + DeserializeOwned + JsonSchema + 'static,
+        O: Serialize + DeserializeOwned + JsonSchema + 'static,
+    {
+        self.insert::<I, O>(
+            name,
+            description,
+            "query",
+            Handler::Query(Box::new(move |s, i| run(s, decode(i)?).map(encode))),
+        );
+        self.ops.get_mut(name).expect("inserted query").fallible = true;
+        self
+    }
     pub fn command<I, O>(
         mut self,
         name: &str,
@@ -366,10 +357,24 @@ impl<S: Send + 'static> App<S> {
         self
     }
     pub fn async_query<I, O, E>(
-        mut self,
+        self,
         name: &str,
         description: &str,
         run: impl Fn(&S, I) -> Fetch<O, E> + Send + Sync + 'static,
+    ) -> Self
+    where
+        I: Serialize + DeserializeOwned + JsonSchema + 'static,
+        O: Serialize + DeserializeOwned + JsonSchema + Send + 'static,
+        E: Serialize + std::fmt::Display + JsonSchema + Send + 'static,
+    {
+        self.async_query_with(name, description, move |state, input, _| run(state, input))
+    }
+    /// Async-query context is provided without exposing a state borrow to its future.
+    pub fn async_query_with<I, O, E>(
+        mut self,
+        name: &str,
+        description: &str,
+        run: impl Fn(&S, I, &Control<S>) -> Fetch<O, E> + Send + Sync + 'static,
     ) -> Self
     where
         I: Serialize + DeserializeOwned + JsonSchema + 'static,
@@ -380,15 +385,17 @@ impl<S: Send + 'static> App<S> {
             name,
             description,
             "query",
-            Handler::Async(Box::new(move |s, i| {
-                let fetch = run(s, decode(i)?);
+            Handler::Async(Box::new(move |s, i, control| {
+                let fetch = run(s, decode(i)?, control);
                 Ok(Fetch::new(async move {
                     fetch.await.map(encode).map_err(Error::from_tagged)
                 }))
             })),
         );
-        self.ops.get_mut(name).expect("inserted query").description["errors"] =
-            encode(schema_for!(E));
+        // The generic `Error` means "no explicit error type", so the app default applies.
+        if TypeId::of::<E>() != TypeId::of::<Error>() {
+            self.ops.get_mut(name).expect("inserted query").errors = Some(encode(schema_for!(E)));
+        }
         self
     }
     pub fn refetch_command<I>(mut self, name: &str, description: &str, query: &str) -> Self
@@ -436,7 +443,40 @@ impl<S: Send + 'static> App<S> {
         );
         self
     }
-    pub fn build(self) -> Control<S> {
+    pub fn build(mut self) -> Control<S> {
+        for name in self.operation_errors.keys() {
+            assert!(
+                self.ops.contains_key(name),
+                "operation errors name unknown operation {name}"
+            );
+        }
+        // Override > handler's explicit type > app default; absent declarations are closed.
+        for (name, op) in &mut self.ops {
+            let defaulted = match op.handler {
+                Handler::Command(_) | Handler::Async(_) => true,
+                Handler::Query(_) => op.fallible,
+                Handler::Projected { .. } => false,
+            };
+            let errors = self
+                .operation_errors
+                .get(name)
+                .or(op.errors.as_ref())
+                .or(self.errors.as_ref().filter(|_| defaulted))
+                .cloned();
+            if let Some(errors) = errors {
+                if errors == Value::Bool(false)
+                    || errors.get("not").is_some_and(|schema| {
+                        schema == &Value::Bool(true)
+                            || schema.as_object().is_some_and(|value| value.is_empty())
+                    })
+                {
+                    continue;
+                }
+                op.errors_validator =
+                    Some(jsonschema::validator_for(&errors).expect("valid errors JSON Schema"));
+                op.description["errors"] = errors;
+            }
+        }
         for (name, op) in &self.ops {
             if let Handler::Projected { sources, .. } = &op.handler {
                 for source in sources.iter() {
@@ -472,7 +512,15 @@ impl<S: Send + 'static> App<S> {
             revision: 0,
             tasks: vec![],
             next_task: 0,
+            settled_tasks: VecDeque::with_capacity(100),
+            completions: BTreeMap::new(),
+            workers: BTreeMap::new(),
+            polls: Vec::new(),
+            closed: false,
             cache: BTreeMap::new(),
+            overlays: Vec::new(),
+            rollbacks: BTreeMap::new(),
+            intents: BTreeMap::new(),
             logs: VecDeque::new(),
             sequence: 0,
         };
@@ -486,6 +534,7 @@ impl<S: Send + 'static> App<S> {
                 inner: Mutex::new(inner),
                 frames,
                 events,
+                observers: Mutex::new(observe::Registry::default()),
             }),
         }
     }
@@ -583,10 +632,51 @@ fn example(s: &Value, root: &Value, depth: usize) -> Option<Value> {
     }
 }
 
+mod observe;
+pub use observe::Observation;
+mod cache;
 struct Cache {
     value: Value,
     previous: Option<Value>,
     generation: u64,
+    pending_epoch: Option<u64>,
+    staged: VecDeque<Publication>,
+}
+struct Publication {
+    epoch: u64,
+    result: Result<Value>,
+}
+type Transform<S> = Box<dyn Fn(&mut S) + Send>;
+/// Replayable optimistic transforms owned by exactly one task.
+struct Overlay<S> {
+    task: u64,
+    scope: u64,
+    clone: fn(&S) -> S,
+    transforms: Vec<Transform<S>>,
+    work_pending: bool,
+    fetches: BTreeMap<String, Vec<u64>>,
+}
+/// Latest keyed intent: the full canonical command input and its idempotency key.
+#[derive(Clone)]
+struct Intent {
+    input: String,
+    idempotency_key: String,
+    scope: u64,
+    task: u64,
+}
+/// Committed state, or a clone with every pending overlay replayed in issue order.
+enum View<'a, S> {
+    Committed(&'a S),
+    Overlaid(S),
+}
+impl<S> Deref for View<'_, S> {
+    type Target = S;
+    fn deref(&self) -> &S {
+        match self {
+            Self::Committed(state) => state,
+            Self::Overlaid(state) => state,
+        }
+    }
 }
 struct Inner<S> {
     state: S,
@@ -595,14 +685,87 @@ struct Inner<S> {
     revision: u64,
     tasks: Vec<Task>,
     next_task: u64,
+    settled_tasks: VecDeque<u64>,
+    completions: BTreeMap<u64, watch::Sender<Option<Task>>>,
+    workers: BTreeMap<u64, tokio::task::AbortHandle>,
+    polls: Vec<tokio::task::AbortHandle>,
+    closed: bool,
     cache: BTreeMap<String, Cache>,
+    overlays: Vec<Overlay<S>>,
+    rollbacks: BTreeMap<u64, Rollback<S>>,
+    /// Keyed by command name and canonical task key.
+    intents: BTreeMap<(String, String), Intent>,
     logs: VecDeque<Value>,
     sequence: u64,
 }
 impl<S> Inner<S> {
+    fn view(&self) -> View<'_, S> {
+        let Some(first) = self.overlays.first() else {
+            return View::Committed(&self.state);
+        };
+        let mut state = (first.clone)(&self.state);
+        for overlay in &self.overlays {
+            for transform in &overlay.transforms {
+                transform(&mut state);
+            }
+        }
+        View::Overlaid(state)
+    }
+    fn operation_error(&self, name: &str, error: Error) -> Error {
+        if self
+            .ops
+            .get(name)
+            .and_then(|op| op.errors_validator.as_ref())
+            .is_some_and(|validator| {
+                error
+                    .data
+                    .as_ref()
+                    .is_some_and(|data| validator.is_valid(data))
+                    || validator.is_valid(&encode(&error))
+            })
+        {
+            error
+        } else {
+            Error::new("TaskFailed", error.message)
+        }
+    }
+    fn settled(&mut self, id: u64, source: Option<&str>) {
+        self.notify_outcome(id);
+        let task = self
+            .tasks
+            .iter()
+            .find(|task| task.id == id)
+            .expect("recorded task");
+        let failed = task.error.is_some() && task.parent.is_none();
+        if let Some(overlay) = self.overlays.iter_mut().find(|overlay| overlay.task == id) {
+            overlay.work_pending = false;
+        }
+        self.release_overlays(None, failed.then_some(id), source);
+        if self.settled_tasks.len() == 100 {
+            let expired = self
+                .settled_tasks
+                .pop_front()
+                .expect("full settlement history");
+            self.tasks.retain(|task| task.id != expired || task.latest);
+        }
+        self.settled_tasks.push_back(id);
+    }
+    fn notify_outcome(&mut self, id: u64) {
+        if let Some(sender) = self.completions.remove(&id) {
+            if sender.receiver_count() > 0 {
+                let task = self
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == id)
+                    .expect("recorded outcome");
+                sender.send_replace(Some(task.clone()));
+            }
+        }
+    }
     fn frame(&self) -> Value {
+        let view = self.view();
         let queries=self.ops.iter().filter_map(|(name,op)|match &op.handler {
-            Handler::Query(f) if op.no_input=>Some(json!({"name":name,"input":{},"value":f(&self.state,json!({})).expect("no-input projection")})),_=>None
+            Handler::Query(f) if op.no_input && !op.fallible=>Some(json!({"name":name,"input":{},"value":f(&*view,json!({})).expect("no-input projection")})),_=>None
         }).chain(std::iter::once(json!({"name":"tasks","input":{},"value":self.latest_tasks()}))).collect::<Vec<_>>();
         json!({"revision":self.revision,"queries":queries})
     }
@@ -636,11 +799,14 @@ impl<S> Inner<S> {
         Ok(())
     }
     fn value(&self, name: &str, input: Value) -> Result<Value> {
+        self.value_in(&self.view(), name, input)
+    }
+    fn value_in(&self, state: &S, name: &str, input: Value) -> Result<Value> {
         if name == "tasks" {
             return Ok(encode(self.latest_tasks()));
         }
         match &self.ops[name].handler {
-            Handler::Query(f) => f(&self.state, input),
+            Handler::Query(f) => f(state, input).map_err(|error| self.operation_error(name, error)),
             Handler::Async(_) => Ok(self
                 .cache
                 .get(&format!("{name}:{}", canonical(&input)))
@@ -649,7 +815,7 @@ impl<S> Inner<S> {
             Handler::Projected { sources, select } => {
                 let states = sources
                     .iter()
-                    .map(|n| self.value(n, input.clone()))
+                    .map(|n| self.value_in(state, n, input.clone()))
                     .collect::<Result<Vec<_>>>()?;
                 let failed = states.iter().any(|state| state["_tag"] == "Failure");
                 let error = states
@@ -666,7 +832,7 @@ impl<S> Inner<S> {
                     return Ok(value);
                 }
                 let value = select(
-                    &self.state,
+                    state,
                     input,
                     Value::Array(states.iter().map(|s| s["value"].clone()).collect()),
                 )?;
@@ -687,7 +853,8 @@ impl<S> Inner<S> {
     }
     fn projections(&self, names: &[QuerySelection]) -> Result<Value> {
         self.names(names)?;
-        names.iter().map(|s|Ok(json!({"name":s.name(),"input":s.input(),"value":self.value(s.name(),s.input())?}))).collect::<Result<Vec<_>>>().map(Value::Array)
+        let view = self.view();
+        names.iter().map(|s|Ok(json!({"name":s.name(),"input":s.input(),"value":self.value_in(&view,s.name(),s.input())?}))).collect::<Result<Vec<_>>>().map(Value::Array)
     }
     fn log(&mut self, method: &str, p: &Value, error: Option<&Error>) {
         self.sequence += 1;
@@ -708,6 +875,7 @@ struct Shared<S> {
     inner: Mutex<Inner<S>>,
     frames: watch::Sender<Value>,
     events: watch::Sender<u64>,
+    observers: Mutex<observe::Registry>,
 }
 impl<S> Shared<S> {
     fn lock(&self) -> MutexGuard<'_, Inner<S>> {
@@ -716,6 +884,7 @@ impl<S> Shared<S> {
     fn publish(&self, g: &Inner<S>) {
         self.frames.send_replace(g.frame());
         self.events.send_modify(|e| *e += 1);
+        self.publish_observations(g);
     }
 }
 pub struct Control<S> {
@@ -747,13 +916,24 @@ impl<T: DeserializeOwned> Watch<T> {
         Ok(())
     }
 }
-type Job<S> = Box<dyn FnOnce(TaskApp<S>) -> Fetch<()> + Send>;
+type Job<S> = Box<dyn FnOnce(TaskApp<S>) -> Fetch<Value> + Send>;
 type Rollback<S> = Box<dyn FnOnce(&mut S) + Send>;
+/// Launch-time facts of one tracked task.
+#[derive(Default)]
+struct Flight {
+    /// Same-key predecessor that must settle before this task's work starts.
+    after: Option<u64>,
+    idempotency_key: Option<String>,
+    scope: Option<u64>,
+}
 enum Work<S> {
     Job {
         reference: TaskRef,
         key: Option<Value>,
         rollback: Option<Rollback<S>>,
+        overlay: Option<Overlay<S>>,
+        intent: Option<(String, Intent)>,
+        flight: Flight,
         job: Job<S>,
     },
     Duplicate(Option<Rollback<S>>),
@@ -766,13 +946,20 @@ enum Work<S> {
 pub struct Tasks<S> {
     next: u64,
     command: String,
-    pending: Vec<Task>,
+    /// Canonical full command input: the intent identity of keyed tasks.
+    input: String,
+    /// Latest intent and its task status per canonical key of this command.
+    intents: BTreeMap<String, (Intent, String)>,
+    optimistic: Option<Overlay<S>>,
     work: Vec<Work<S>>,
 }
 pub struct TaskBuilder<'a, S> {
     tasks: &'a mut Tasks<S>,
     key: Option<Value>,
     rollback: Option<Rollback<S>>,
+}
+fn fresh_idempotency_key() -> String {
+    uuid::Uuid::new_v4().to_string()
 }
 impl<S: Send + 'static> Tasks<S> {
     fn reference(&mut self, name: &str) -> TaskRef {
@@ -782,6 +969,26 @@ impl<S: Send + 'static> Tasks<S> {
             id: self.next,
             name: name.into(),
         }
+    }
+    /// Stages a replayable transform for the next task this command spawns. Reads replay
+    /// it over committed state after earlier overlays, until authoritative publication. Stages
+    /// joining an identical pending flight, or never followed by a spawn, are discarded.
+    pub fn optimistic(&mut self, transform: impl Fn(&mut S) + Send + 'static) -> &mut Self
+    where
+        S: Clone,
+    {
+        self.optimistic
+            .get_or_insert_with(|| Overlay {
+                task: 0,
+                scope: 0,
+                clone: <S as Clone>::clone,
+                transforms: Vec::new(),
+                work_pending: true,
+                fetches: BTreeMap::new(),
+            })
+            .transforms
+            .push(Box::new(transform));
+        self
     }
     pub fn keyed(&mut self, key: impl Serialize) -> TaskBuilder<'_, S> {
         TaskBuilder {
@@ -801,8 +1008,9 @@ impl<S: Send + 'static> Tasks<S> {
         }
     }
     pub fn spawn<
+        O: Serialize + Send + 'static,
         E: Serialize + std::fmt::Display + Send + 'static,
-        F: Future<Output = Result<(), E>> + Send + 'static,
+        F: Future<Output = Result<O, E>> + Send + 'static,
     >(
         &mut self,
         future: F,
@@ -810,8 +1018,9 @@ impl<S: Send + 'static> Tasks<S> {
         self.spawn_with(move |_| future)
     }
     pub fn spawn_with<
+        O: Serialize + Send + 'static,
         E: Serialize + std::fmt::Display + Send + 'static,
-        F: Future<Output = Result<(), E>> + Send + 'static,
+        F: Future<Output = Result<O, E>> + Send + 'static,
     >(
         &mut self,
         job: impl FnOnce(TaskApp<S>) -> F + Send + 'static,
@@ -839,52 +1048,82 @@ impl<S: Send + 'static> TaskBuilder<'_, S> {
         self
     }
     pub fn spawn<
+        O: Serialize + Send + 'static,
         E: Serialize + std::fmt::Display + Send + 'static,
-        F: Future<Output = Result<(), E>> + Send + 'static,
+        F: Future<Output = Result<O, E>> + Send + 'static,
     >(
         self,
         future: F,
     ) -> TaskRef {
         self.spawn_with(move |_| future)
     }
+    /// Keyed spawns join a pending flight with the identical command input. Changed input
+    /// becomes a new task queued behind the pending predecessor; its overlay stacks in issue order.
+    /// An identical intent reissued after failure reuses the idempotency key; anything
+    /// else gets a fresh one.
     pub fn spawn_with<
+        O: Serialize + Send + 'static,
         E: Serialize + std::fmt::Display + Send + 'static,
-        F: Future<Output = Result<(), E>> + Send + 'static,
+        F: Future<Output = Result<O, E>> + Send + 'static,
     >(
         self,
         job: impl FnOnce(TaskApp<S>) -> F + Send + 'static,
     ) -> TaskRef {
-        if self.key.is_some() {
-            if let Some(task) = self
-                .tasks
-                .pending
-                .iter()
-                .find(|t| t.name == self.tasks.command && t.key == self.key)
-            {
+        let key = self.key.as_ref().map(canonical);
+        if let Some((latest, status)) = key.as_ref().and_then(|key| self.tasks.intents.get(key)) {
+            if status == "pending" && latest.input == self.tasks.input {
                 let reference = TaskRef {
-                    id: task.id,
-                    name: task.name.clone(),
+                    id: latest.task,
+                    name: self.tasks.command.clone(),
                 };
-                // Undo only the duplicate invocation's optimistic apply.
+                // The pending flight's overlay already shows this intent; undo only the
+                // duplicate invocation's committed apply.
+                self.tasks.optimistic = None;
                 self.tasks.work.push(Work::Duplicate(self.rollback));
                 return reference;
             }
         }
         let reference = self.tasks.reference(&self.tasks.command.clone());
-        self.tasks.pending.push(Task {
-            id: reference.id,
-            name: reference.name.clone(),
-            key: self.key.clone(),
-            status: "pending".into(),
-            error: None,
-            parent: None,
-        });
+        let overlay = self.tasks.optimistic.take();
+        let mut flight = Flight::default();
+        let mut intent = None;
+        if let Some(key) = key {
+            let latest = self.tasks.intents.get(&key);
+            let idempotency_key = match latest {
+                Some((latest, status))
+                    if status == "failed" && latest.input == self.tasks.input =>
+                {
+                    latest.idempotency_key.clone()
+                }
+                _ => fresh_idempotency_key(),
+            };
+            flight = Flight {
+                after: latest
+                    .filter(|(_, status)| status == "pending")
+                    .map(|(latest, _)| latest.task),
+                idempotency_key: Some(idempotency_key.clone()),
+                scope: Some(latest.map_or(reference.id, |(latest, _)| latest.scope)),
+            };
+            let issued = Intent {
+                input: self.tasks.input.clone(),
+                idempotency_key,
+                task: reference.id,
+                scope: flight.scope.expect("keyed scope"),
+            };
+            self.tasks
+                .intents
+                .insert(key.clone(), (issued.clone(), "pending".into()));
+            intent = Some((key, issued));
+        }
         self.tasks.work.push(Work::Job {
             reference: reference.clone(),
             key: self.key,
             rollback: self.rollback,
+            overlay,
+            intent,
+            flight,
             job: Box::new(move |app| {
-                Fetch::new(async move { job(app).await.map_err(Error::from_tagged) })
+                Fetch::new(async move { job(app).await.map(encode).map_err(Error::from_tagged) })
             }),
         });
         reference
@@ -893,29 +1132,55 @@ impl<S: Send + 'static> TaskBuilder<'_, S> {
 pub struct TaskApp<S> {
     control: Control<S>,
     command: String,
-    id: u64,
+    root: u64,
+    idempotency_key: Option<String>,
+    owner: u64,
 }
 impl<S> Clone for TaskApp<S> {
     fn clone(&self) -> Self {
         Self {
             control: self.control.clone(),
             command: self.command.clone(),
-            id: self.id,
+            root: self.root,
+            idempotency_key: self.idempotency_key.clone(),
+            owner: self.owner,
         }
     }
 }
+impl<S> TaskApp<S> {
+    /// Stable across an identical intent reissued after failure; always set for keyed tasks.
+    pub fn idempotency_key(&self) -> Option<&str> {
+        self.idempotency_key.as_deref()
+    }
+}
 impl<S: Send + 'static> TaskApp<S> {
+    /// Publishes authoritative state and acknowledges this task's optimistic overlay.
     pub async fn commit<R>(&self, change: impl FnOnce(&mut S) -> R + Send) -> R {
+        self.write_inner(change, true)
+    }
+    /// Independent progress or bookkeeping write; does not acknowledge the overlay.
+    pub async fn write<R>(&self, change: impl FnOnce(&mut S) -> R + Send) -> R {
+        self.write_inner(change, false)
+    }
+    fn write_inner<R>(&self, change: impl FnOnce(&mut S) -> R + Send, acknowledge: bool) -> R {
         let mut g = self.control.shared.lock();
+        if g.closed {
+            drop(g);
+            panic!("application is shut down");
+        }
         let result = change(&mut g.state);
+        if acknowledge {
+            g.release_overlays(Some((self.owner, self.root)), None, None);
+        }
         g.revision += 1;
         self.control.shared.publish(&g);
         result
     }
     /// Child work is registered before launch, so idle includes the whole task tree.
     pub fn spawn<
+        O: Serialize + Send + 'static,
         E: Serialize + std::fmt::Display + Send + 'static,
-        F: Future<Output = Result<(), E>> + Send + 'static,
+        F: Future<Output = Result<O, E>> + Send + 'static,
     >(
         &self,
         future: F,
@@ -923,8 +1188,9 @@ impl<S: Send + 'static> TaskApp<S> {
         self.spawn_with(move |_| future)
     }
     pub fn spawn_with<
+        O: Serialize + Send + 'static,
         E: Serialize + std::fmt::Display + Send + 'static,
-        F: Future<Output = Result<(), E>> + Send + 'static,
+        F: Future<Output = Result<O, E>> + Send + 'static,
     >(
         &self,
         job: impl FnOnce(TaskApp<S>) -> F + Send + 'static,
@@ -935,20 +1201,126 @@ impl<S: Send + 'static> TaskApp<S> {
             id: g.next_task,
             name: self.command.clone(),
         };
-        Control::record(&mut g, &reference);
-        g.tasks.last_mut().expect("recorded child task").parent = Some(self.id);
+        Control::record(
+            &mut g,
+            &reference,
+            None,
+            None,
+            Some((self.root, self.owner)),
+        );
+        if g.closed {
+            let error = Error::new("TaskFailed", "application is shut down");
+            let task = g.tasks.last_mut().expect("recorded child task");
+            task.status = "failed".into();
+            task.error = Some(error);
+            g.settled(reference.id, None);
+            g.revision += 1;
+            self.control.shared.publish(&g);
+            return reference;
+        }
         self.control.shared.publish(&g);
         drop(g);
         self.control.launch(
             reference.clone(),
             Box::new(move |app| {
-                Fetch::new(async move { job(app).await.map_err(Error::from_tagged) })
+                Fetch::new(async move { job(app).await.map(encode).map_err(Error::from_tagged) })
             }),
+            Flight::default(),
         );
         reference
     }
+    /// Registers a child fetch before launch. Its cache outcome and the last overlay
+    /// release are atomic, independently of the already-settled command TaskRef.
+    pub fn refetch(&self, query: &str, input: Value) -> Result<TaskRef> {
+        let mut g = self.control.shared.lock();
+        if g.closed {
+            return Err(Error::new(
+                "InstanceDisconnected",
+                "application is shut down",
+            ));
+        }
+        g.next_task += 1;
+        let reference = TaskRef {
+            id: g.next_task,
+            name: format!("{query}.fetch"),
+        };
+        let job = self.control.prepare_fetch(
+            &mut g,
+            query,
+            input.clone(),
+            reference.clone(),
+            Some(self.root),
+        )?;
+        Control::record(
+            &mut g,
+            &reference,
+            None,
+            Some(input),
+            Some((self.root, self.owner)),
+        );
+        g.revision += 1;
+        self.control.shared.publish(&g);
+        drop(g);
+        self.control
+            .launch(reference.clone(), job, Flight::default());
+        Ok(reference)
+    }
 }
 impl<S: Send + 'static> Control<S> {
+    /// Application teardown, distinct from pausing developer transport. Pending work
+    /// fails in reverse issue order; no later task commit or poll can mutate state.
+    pub fn shutdown(&self) {
+        let mut g = self.shared.lock();
+        if g.closed {
+            return;
+        }
+        g.closed = true;
+        for worker in std::mem::take(&mut g.workers).into_values() {
+            worker.abort();
+        }
+        for poll in g.polls.drain(..) {
+            poll.abort();
+        }
+        for index in (0..g.tasks.len()).rev() {
+            if g.tasks[index].status != "pending" {
+                continue;
+            }
+            let id = g.tasks[index].id;
+            if let Some(rollback) = g.rollbacks.remove(&id) {
+                rollback(&mut g.state);
+            }
+            let error = Error::new("TaskFailed", "application is shut down");
+            let params = json!({"name":g.tasks[index].name});
+            g.log("app.task", &params, Some(&error));
+            g.tasks[index].status = "failed".into();
+            g.tasks[index].error = Some(error);
+            if g.settled_tasks.len() == 100 {
+                g.settled_tasks.pop_front();
+            }
+            g.settled_tasks.push_back(id);
+            g.notify_outcome(id);
+        }
+        let Inner {
+            tasks,
+            settled_tasks,
+            ..
+        } = &mut *g;
+        tasks.retain(|task| task.latest || settled_tasks.contains(&task.id));
+        g.overlays.clear();
+        for cache in g.cache.values_mut() {
+            if cache.value["_tag"] == "Loading" {
+                let error = Error::new("TaskFailed", "application is shut down");
+                cache.value = match &cache.previous {
+                    Some(value) => {
+                        json!({"_tag":"Failure","stale":true,"value":value,"error":error})
+                    }
+                    None => json!({"_tag":"Failure","stale":false,"error":error}),
+                };
+            }
+        }
+        g.revision += 1;
+        self.shared.publish(&g);
+    }
     pub fn watch<T: DeserializeOwned>(&self) -> Watch<T> {
         Watch {
             rx: self.shared.frames.subscribe(),
@@ -978,6 +1350,7 @@ impl<S: Send + 'static> Control<S> {
         name: &str,
         input: Value,
         reference: TaskRef,
+        root: Option<u64>,
     ) -> Result<Job<S>> {
         let op = g
             .ops
@@ -986,11 +1359,17 @@ impl<S: Send + 'static> Control<S> {
         op.validator
             .validate(&input)
             .map_err(|e| invalid(e.to_string()))?;
+        if g.closed {
+            return Err(Error::new(
+                "InstanceDisconnected",
+                "application is shut down",
+            ));
+        }
         let Handler::Async(load) = &op.handler else {
             return Err(Error::new("UnknownOp", name));
         };
-        let fetch = load(&g.state, input.clone())?;
         let key = format!("{name}:{}", canonical(&input));
+        let fetch = load(&*g.view(), input, self)?;
         let previous = g.cache.get(&key).and_then(|c| c.previous.clone());
         let mut value = match &previous {
             Some(value) => json!({"_tag":"Loading","stale":true,"value":value}),
@@ -999,74 +1378,120 @@ impl<S: Send + 'static> Control<S> {
         if let Some(error) = g.cache.get(&key).and_then(|cache| cache.value.get("error")) {
             value["error"] = error.clone();
         }
-        g.cache.insert(
-            key.clone(),
-            Cache {
-                value,
-                previous,
-                generation: reference.id,
-            },
-        );
         let id = reference.id;
+        let cache = g.cache.entry(key.clone()).or_insert_with(|| Cache {
+            value: Value::Null,
+            previous: None,
+            generation: id,
+            pending_epoch: None,
+            staged: VecDeque::new(),
+        });
+        // Only still-pending work shares an epoch. Staged truth is immutable.
+        let epoch = cache.pending_epoch.unwrap_or(id);
+        cache.value = value;
+        cache.generation = id;
+        cache.pending_epoch = Some(epoch);
+        if let Some(overlay) =
+            root.and_then(|root| g.overlays.iter_mut().find(|overlay| overlay.task == root))
+        {
+            let epochs = overlay.fetches.entry(key.clone()).or_default();
+            if epochs.last() != Some(&epoch) {
+                epochs.push(epoch);
+            }
+        }
+        let query = name.to_owned();
         Ok(Box::new(move |app| {
             Fetch::new(async move {
                 let result = std::panic::AssertUnwindSafe(fetch)
                     .catch_unwind()
                     .await
-                    .unwrap_or_else(|_| Err(Error::new("InternalError", "tracked fetch panicked")));
+                    .unwrap_or_else(|_| Err(Error::new("TaskFailed", "tracked fetch panicked")));
                 let mut g = app.control.shared.lock();
-                // Superseded fetches may finish but cannot overwrite a newer generation.
-                if g.cache.get(&key).is_some_and(|c| c.generation == id) {
-                    let c = g.cache.get_mut(&key).expect("fetch cache entry retained");
-                    match &result {
-                        Ok(v) => {
-                            c.previous = Some(v.clone());
-                            c.value = json!({"_tag":"Success","stale":false,"value":v});
-                        }
-                        Err(e) => {
-                            c.value = match &c.previous {
-                                Some(v) => {
-                                    json!({"_tag":"Failure","stale":true,"value":v,"error":e})
-                                }
-                                None => json!({"_tag":"Failure","stale":false,"error":e}),
-                            };
-                        }
-                    }
+                if g.closed {
+                    return Err(Error::new("TaskFailed", "application is shut down"));
+                }
+                let result = result.map_err(|error| g.operation_error(&query, error));
+                let outcome = result.as_ref().map(|_| ()).map_err(Clone::clone);
+                let task_result = result.as_ref().ok().cloned();
+                // Superseded pending work settles without changing its epoch.
+                if let Some(cache) = g.cache.get_mut(&key).filter(|cache| cache.generation == id) {
+                    cache.pending_epoch = None;
+                    cache.staged.push_back(Publication { epoch, result });
                 }
                 g.log(
                     "app.task",
                     &json!({"name":reference.name}),
-                    result.as_ref().err(),
+                    outcome.as_ref().err(),
                 );
-                // Cache values and task outcomes form one committed frame.
                 if let Some(task) = g.tasks.iter_mut().find(|task| task.id == id) {
-                    task.status = if result.is_ok() { "done" } else { "failed" }.into();
-                    task.error = result.as_ref().err().cloned();
+                    task.status = if outcome.is_ok() { "done" } else { "failed" }.into();
+                    task.error = outcome.as_ref().err().cloned();
+                    task.result = task_result;
                 }
+                g.settled(id, Some(&key));
                 g.revision += 1;
                 app.control.shared.publish(&g);
-                result.map(|_| ())
+                outcome.map(|_| Value::Null)
             })
         }))
     }
-    fn launch(&self, reference: TaskRef, job: Job<S>) {
+    fn is_pending(&self, id: u64) -> bool {
+        self.shared
+            .lock()
+            .tasks
+            .iter()
+            .any(|task| task.id == id && task.status == "pending")
+    }
+    /// Runs one recorded task after its predecessor settles. The command outcome
+    /// does not wait for child fetches; their last settlement releases its overlay.
+    fn launch(&self, reference: TaskRef, job: Job<S>, flight: Flight) {
         let control = self.clone();
-        tokio::spawn(async move {
+        let id = reference.id;
+        let worker = tokio::spawn(async move {
+            let (owner, root) = {
+                let g = control.shared.lock();
+                if g.closed {
+                    return;
+                }
+                let task = g
+                    .tasks
+                    .iter()
+                    .find(|task| task.id == reference.id)
+                    .expect("recorded task");
+                (task.owner, task.parent.unwrap_or(task.id))
+            };
+            if let Some(after) = flight.after {
+                let mut events = control.shared.events.subscribe();
+                while control.is_pending(after) {
+                    if events.changed().await.is_err() {
+                        break;
+                    }
+                }
+            }
             let app = TaskApp {
                 control: control.clone(),
                 command: reference.name.clone(),
-                id: reference.id,
+                root,
+                owner,
+                idempotency_key: flight.idempotency_key,
             };
             let outcome = std::panic::AssertUnwindSafe(async move { job(app).await })
                 .catch_unwind()
                 .await
-                .unwrap_or_else(|_| Err(Error::new("InternalError", "tracked task panicked")));
+                .unwrap_or_else(|_| Err(Error::new("TaskFailed", "tracked task panicked")));
             let mut g = control.shared.lock();
+            g.workers.remove(&reference.id);
             if let Some(index) = g
                 .tasks
                 .iter()
                 .position(|task| task.id == reference.id && task.status == "pending")
             {
+                let outcome = outcome.map_err(|error| g.operation_error(&reference.name, error));
+                let rollback = g.rollbacks.remove(&reference.id);
+                if let (Err(_), Some(rollback)) = (&outcome, rollback) {
+                    // Rollback commits before the failure is published.
+                    rollback(&mut g.state);
+                }
                 g.log(
                     "app.task",
                     &json!({"name":reference.name}),
@@ -1074,20 +1499,59 @@ impl<S: Send + 'static> Control<S> {
                 );
                 let task = &mut g.tasks[index];
                 task.status = if outcome.is_ok() { "done" } else { "failed" }.into();
-                task.error = outcome.err();
+                match outcome {
+                    Ok(value) => task.result = Some(value),
+                    Err(error) => task.error = Some(error),
+                }
+                g.settled(reference.id, None);
                 g.revision += 1;
                 control.shared.publish(&g);
             }
         });
+        let abort = worker.abort_handle();
+        let mut g = self.shared.lock();
+        if !g.closed
+            && g.tasks
+                .iter()
+                .any(|task| task.id == id && task.status == "pending")
+        {
+            g.workers.insert(id, abort);
+        } else {
+            abort.abort();
+        }
     }
-    fn record(g: &mut Inner<S>, reference: &TaskRef) {
+    fn record(
+        g: &mut Inner<S>,
+        reference: &TaskRef,
+        key: Option<Value>,
+        input: Option<Value>,
+        parent: Option<(u64, u64)>,
+    ) {
+        if parent.is_none() {
+            if let Some(index) = g
+                .tasks
+                .iter()
+                .position(|task| task.latest && task.name == reference.name && task.key == key)
+            {
+                g.tasks[index].latest = false;
+                if g.tasks[index].status != "pending"
+                    && !g.settled_tasks.contains(&g.tasks[index].id)
+                {
+                    g.tasks.remove(index);
+                }
+            }
+        }
         g.tasks.push(Task {
             id: reference.id,
             name: reference.name.clone(),
-            key: None,
+            key,
+            input,
             status: "pending".into(),
             error: None,
-            parent: None,
+            result: None,
+            parent: parent.map(|(id, _)| id),
+            owner: parent.map_or(reference.id, |(_, owner)| owner),
+            latest: parent.is_none(),
         });
     }
     fn query(&self, name: &str, input: Value) -> Result<Value> {
@@ -1107,7 +1571,9 @@ impl<S: Send + 'static> Control<S> {
             .validate(&input)
             .map_err(|e| invalid(e.to_string()))?;
         match &op.handler {
-            Handler::Query(f) => Ok(json!({"value":f(&g.state,input)?,"revision":g.revision})),
+            Handler::Query(f) => Ok(
+                json!({"value":f(&*g.view(),input).map_err(|error| g.operation_error(name, error))?,"revision":g.revision}),
+            ),
             Handler::Command(_) => Err(Error::new("UnknownOp", name)),
             Handler::Async(_) => {
                 let key = format!("{name}:{}", canonical(&input));
@@ -1117,12 +1583,13 @@ impl<S: Send + 'static> Control<S> {
                         id: g.next_task,
                         name: format!("{name}.fetch"),
                     };
-                    let job = self.prepare_fetch(&mut g, name, input.clone(), reference.clone())?;
-                    Self::record(&mut g, &reference);
+                    let job =
+                        self.prepare_fetch(&mut g, name, input.clone(), reference.clone(), None)?;
+                    Self::record(&mut g, &reference, None, Some(input), None);
                     let receipt = json!({"value":g.cache[&key].value,"revision":g.revision});
                     self.shared.publish(&g);
                     drop(g);
-                    self.launch(reference, job);
+                    self.launch(reference, job, Flight::default());
                     return Ok(receipt);
                 }
                 Ok(json!({"value":g.cache[&key].value,"revision":g.revision}))
@@ -1154,17 +1621,18 @@ impl<S: Send + 'static> Control<S> {
                             source,
                             input.clone(),
                             reference.clone(),
+                            None,
                         ) {
                             Ok(job) => job,
                             Err(error) => {
                                 drop(g);
                                 for (reference, job) in launch {
-                                    self.launch(reference, job);
+                                    self.launch(reference, job, Flight::default());
                                 }
                                 return Err(error);
                             }
                         };
-                        Self::record(&mut g, &reference);
+                        Self::record(&mut g, &reference, None, Some(input.clone()), None);
                         launch.push((reference, job));
                     }
                 }
@@ -1177,7 +1645,7 @@ impl<S: Send + 'static> Control<S> {
                 }
                 drop(g);
                 for (reference, job) in launch {
-                    self.launch(reference, job);
+                    self.launch(reference, job, Flight::default());
                 }
                 receipt
             }
@@ -1238,6 +1706,12 @@ impl<S: Send + 'static> Control<S> {
                 self.prepare_selections(&names)?;
                 let mut g = self.shared.lock();
                 g.names(&names)?;
+                if g.closed {
+                    return Err(Error::new(
+                        "InstanceDisconnected",
+                        "application is shut down",
+                    ));
+                }
                 let op = g
                     .ops
                     .get(name)
@@ -1245,22 +1719,33 @@ impl<S: Send + 'static> Control<S> {
                 op.validator
                     .validate(&input)
                     .map_err(|e| invalid(e.to_string()))?;
+                let intents = g
+                    .intents
+                    .iter()
+                    .filter(|((command, _), _)| command == name)
+                    .map(|((_, key), intent)| {
+                        let status = g
+                            .tasks
+                            .iter()
+                            .find(|task| task.id == intent.task)
+                            .map_or_else(|| "done".into(), |task| task.status.clone());
+                        (key.clone(), (intent.clone(), status))
+                    })
+                    .collect();
                 let mut tasks = Tasks {
                     next: g.next_task,
                     command: name.into(),
-                    pending: g
-                        .tasks
-                        .iter()
-                        .filter(|t| t.status == "pending")
-                        .cloned()
-                        .collect(),
+                    input: canonical(&input),
+                    intents,
+                    optimistic: None,
                     work: vec![],
                 };
                 let Inner { state, ops, .. } = &mut *g;
                 let result = match &ops[name].handler {
-                    Handler::Command(f) => f(state, input, &mut tasks)?,
+                    Handler::Command(f) => f(state, input, &mut tasks),
                     _ => return Err(Error::new("UnknownOp", name)),
-                };
+                }
+                .map_err(|error| g.operation_error(name, error))?;
                 g.next_task = tasks.next;
                 let mut launch = vec![];
                 for work in tasks.work {
@@ -1274,49 +1759,26 @@ impl<S: Send + 'static> Control<S> {
                             reference,
                             key,
                             rollback,
+                            overlay,
+                            intent,
+                            flight,
                             job,
                         } => {
-                            Self::record(&mut g, &reference);
-                            g.tasks.last_mut().expect("recorded task").key = key;
-                            let task_id = reference.id;
-                            let job: Job<S> = Box::new(move |app| {
-                                Fetch::new(async move {
-                                    let outcome = std::panic::AssertUnwindSafe(async {
-                                        job(app.clone()).await
-                                    })
-                                    .catch_unwind()
-                                    .await
-                                    .unwrap_or_else(|_| {
-                                        Err(Error::new("InternalError", "tracked task panicked"))
-                                    });
-                                    if let Err(error) = &outcome {
-                                        // Keep the rollback-before-failure ordering without
-                                        // letting a new same-key command enter between them.
-                                        let mut state = app.control.shared.lock();
-                                        if let Some(rollback) = rollback {
-                                            rollback(&mut state.state);
-                                            state.revision += 1;
-                                            app.control.shared.publish(&state);
-                                        }
-                                        state.log(
-                                            "app.task",
-                                            &json!({"name":app.command}),
-                                            Some(error),
-                                        );
-                                        let task = state
-                                            .tasks
-                                            .iter_mut()
-                                            .find(|task| task.id == task_id)
-                                            .expect("tracked task retained");
-                                        task.status = "failed".into();
-                                        task.error = Some(error.clone());
-                                        state.revision += 1;
-                                        app.control.shared.publish(&state);
-                                    }
-                                    outcome
-                                })
-                            });
-                            launch.push((reference, job));
+                            Self::record(&mut g, &reference, key, None, None);
+                            let scope = flight.scope.unwrap_or(reference.id);
+                            g.tasks.last_mut().expect("recorded root task").owner = scope;
+                            if let Some(rollback) = rollback {
+                                g.rollbacks.insert(reference.id, rollback);
+                            }
+                            if let Some(mut overlay) = overlay {
+                                overlay.task = reference.id;
+                                overlay.scope = scope;
+                                g.overlays.push(overlay);
+                            }
+                            if let Some((key, intent)) = intent {
+                                g.intents.insert((name.to_owned(), key), intent);
+                            }
+                            launch.push((reference, job, flight));
                         }
                         Work::Refetch {
                             reference,
@@ -1327,14 +1789,15 @@ impl<S: Send + 'static> Control<S> {
                             let job: Job<S> = match self.prepare_fetch(
                                 &mut g,
                                 &query,
-                                input,
+                                input.clone(),
                                 reference.clone(),
+                                None,
                             ) {
                                 Ok(job) => job,
                                 Err(e) => Box::new(move |_| Fetch::new(async move { Err(e) })),
                             };
-                            Self::record(&mut g, &reference);
-                            launch.push((reference, job));
+                            Self::record(&mut g, &reference, None, Some(input), None);
+                            launch.push((reference, job, Flight::default()));
                         }
                     }
                 }
@@ -1345,8 +1808,8 @@ impl<S: Send + 'static> Control<S> {
                     receipt["queries"] = g.projections(&names)?;
                 }
                 drop(g);
-                for (reference, job) in launch {
-                    self.launch(reference, job);
+                for (reference, job, flight) in launch {
+                    self.launch(reference, job, flight);
                 }
                 Ok(receipt)
             }
@@ -1495,346 +1958,10 @@ impl Predicate {
     }
 }
 
-/// Dropping the owner closes its socket and all subscription/wait workers.
-pub struct DevSession {
-    task: tokio::task::JoinHandle<Result<()>>,
-    polls: Vec<tokio::task::JoinHandle<()>>,
-}
-impl DevSession {
-    pub async fn closed(&mut self) -> Result<()> {
-        (&mut self.task)
-            .await
-            .map_err(|e| Error::new("InstanceDisconnected", e.to_string()))?
-    }
-    /// Schedules are scope-owned, not tasks. Idle only waits for work each tick starts.
-    pub fn poll<S: Send + 'static>(
-        &mut self,
-        control: Control<S>,
-        command: impl Into<String>,
-        input: Value,
-        every: Duration,
-    ) -> Result<()> {
-        if every.is_zero() {
-            return Err(invalid("poll interval must be positive"));
-        }
-        let command = command.into();
-        {
-            let g = control.shared.lock();
-            let op = g
-                .ops
-                .get(&command)
-                .ok_or_else(|| Error::new("UnknownOp", &command))?;
-            if !matches!(op.handler, Handler::Command(_)) {
-                return Err(Error::new("UnknownOp", &command));
-            }
-            op.validator
-                .validate(&input)
-                .map_err(|e| invalid(e.to_string()))?;
-        }
-        self.polls.push(tokio::spawn(async move {
-            let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                let _ = control
-                    .call("app.invoke", json!({"name":command,"input":input}))
-                    .await;
-            }
-        }));
-        Ok(())
-    }
-}
-impl Drop for DevSession {
-    fn drop(&mut self) {
-        self.task.abort();
-        for poll in &self.polls {
-            poll.abort();
-        }
-    }
-}
-
-/// Scope-owned native host: publishes the initial frame, then reacts to state or shutdown.
-pub mod host {
-    use super::*;
-    pub async fn run<S: Send + 'static>(
-        app: Control<S>,
-        render: impl FnMut(Value) -> Result<()>,
-    ) -> Result<()> {
-        run_with(app, |_| Ok(()), render).await
-    }
-    pub async fn run_with<S: Send + 'static>(
-        app: Control<S>,
-        configure: impl FnOnce(&mut DevSession) -> Result<()>,
-        render: impl FnMut(Value) -> Result<()>,
-    ) -> Result<()> {
-        let mut session = app.enable();
-        configure(&mut session)?;
-        run_session(app, session, render).await
-    }
-
-    async fn run_session<S: Send + 'static>(
-        app: Control<S>,
-        mut session: DevSession,
-        mut render: impl FnMut(Value) -> Result<()>,
-    ) -> Result<()> {
-        let mut frames = app.watch::<Value>();
-        let mut control_open = true;
-        render(frames.borrow())?;
-        loop {
-            tokio::select! {
-                result=session.closed(),if control_open=>{
-                    if let Err(error) = result {
-                        eprintln!("app-control: developer control unavailable ({error}); native host remains active");
-                    }
-                    control_open = false;
-                },
-                result=tokio::signal::ctrl_c()=>return result.map_err(super::transport::transport_error),
-                result=frames.changed()=>{result?;render(frames.borrow())?;}
-            }
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[derive(Serialize, Deserialize, JsonSchema)]
-        struct Empty {}
-
-        #[tokio::test]
-        async fn unavailable_control_does_not_stop_native_frames() {
-            let app = App::new("host", 0u64)
-                .query::<Empty, u64>("count", "Count", |state, _| *state)
-                .command::<Empty, ()>("increment", "Increment", |state, _, _| {
-                    *state += 1;
-                    Ok(())
-                })
-                .build();
-            let session = DevSession {
-                task: tokio::spawn(async {
-                    Err(Error::new(
-                        "CapabilityUnavailable",
-                        "Developer control disabled",
-                    ))
-                }),
-                polls: Vec::new(),
-            };
-            let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
-            let mut runner = tokio::spawn(run_session(app.clone(), session, move |frame| {
-                send.send(frame).expect("frame receiver retained");
-                Ok(())
-            }));
-            assert_eq!(receive.recv().await.unwrap()["revision"], 0);
-            assert!(
-                tokio::time::timeout(Duration::from_millis(20), &mut runner)
-                    .await
-                    .is_err()
-            );
-            app.call("app.invoke", json!({"name":"increment"}))
-                .await
-                .unwrap();
-            let frame = tokio::time::timeout(Duration::from_secs(1), receive.recv())
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(frame["revision"], 1);
-            runner.abort();
-            assert!(runner.await.unwrap_err().is_cancelled());
-        }
-    }
-}
-
 /// Explicit owner configuration; tokens are never included in describe metadata.
 pub struct DevConfig {
     pub port: u16,
     pub token: String,
     pub instance: Option<String>,
     pub ui_attach: Option<Value>,
-}
-
-impl<S: Send + 'static> Control<S> {
-    /// Schema-derived types and the native Tauri adapter's typed invoking surface.
-    pub async fn typescript(&self) -> Result<String> {
-        let g = self.shared.lock();
-        let mut out = format!(
-            "// GENERATED — DO NOT EDIT. Source: app-control runtime operation schemas.\n// machineVersion: {}\nexport type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;\n",
-            g.description["build"]["machineVersion"]
-                .as_str()
-                .expect("build identity")
-        );
-        for (name, op) in &g.ops {
-            for (suffix, field) in [("Input", "input"), ("Receipt", "output")] {
-                let schema = &op.description[field];
-                out.push_str(&format!(
-                    "export type {}{} = {};\n",
-                    pascal(name),
-                    suffix,
-                    ts_schema(schema, schema, 0)?
-                ));
-            }
-        }
-        let tasks = g.description["ops"]
-            .as_array()
-            .expect("operation list")
-            .iter()
-            .find(|op| op["name"] == "tasks")
-            .expect("built-in tasks query");
-        for (suffix, field) in [("Input", "input"), ("Receipt", "output")] {
-            let schema = &tasks[field];
-            out.push_str(&format!(
-                "export type Tasks{suffix} = {};\n",
-                ts_schema(schema, schema, 0)?
-            ));
-        }
-        out.push_str("export type SnapshotEntry =\n");
-        for (name, op) in &g.ops {
-            if !matches!(op.handler, Handler::Command(_)) {
-                let ty = pascal(name);
-                out.push_str(&format!(
-                    "  | {{ name: {}; input: {ty}Input; value: {ty}Receipt['value'] }}\n",
-                    encode(name)
-                ));
-            }
-        }
-        out.push_str("  | { name: 'tasks'; input: TasksInput; value: TasksReceipt['value'] };\nexport type AppFrame = { revision: number; queries: SnapshotEntry[] };\nexport function makeCommands(invoke: Invoke) { return {\n");
-        for (name, op) in &g.ops {
-            let ty = pascal(name);
-            let native = snake(name);
-            if op.no_input {
-                out.push_str(&format!(
-                    "  {}: (): Promise<{ty}Receipt> => invoke<{ty}Receipt>({}),\n",
-                    encode(name),
-                    encode(native)
-                ));
-            } else {
-                out.push_str(&format!("  {}: (input: {ty}Input): Promise<{ty}Receipt> => invoke<{ty}Receipt>({}, input),\n",encode(name),encode(native)));
-            }
-        }
-        out.push_str(
-            "  appSnapshot: (): Promise<AppFrame> => invoke<AppFrame>('app_snapshot'),\n}; }\n",
-        );
-        Ok(out)
-    }
-}
-fn pascal(name: &str) -> String {
-    let mut chars = name.chars();
-    chars
-        .next()
-        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
-        .unwrap_or_default()
-}
-fn snake(name: &str) -> String {
-    let mut out = String::new();
-    for c in name.chars() {
-        if c.is_uppercase() {
-            if !out.is_empty() {
-                out.push('_');
-            }
-            out.extend(c.to_lowercase());
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-fn ts_schema(s: &Value, root: &Value, depth: usize) -> Result<String> {
-    if depth > 64 {
-        return Err(Error::new(
-            "InvalidInput",
-            "recursive schema cannot be emitted as an inline TypeScript type",
-        ));
-    }
-    if s == &json!(true) {
-        return Ok("unknown".into());
-    }
-    if s == &json!(false) {
-        return Ok("never".into());
-    }
-    if let Some(r) = s["$ref"].as_str() {
-        let target = root
-            .pointer(
-                r.strip_prefix('#')
-                    .ok_or_else(|| invalid("external schema references are not supported"))?,
-            )
-            .ok_or_else(|| invalid("unresolved schema reference"))?;
-        return ts_schema(target, root, depth + 1);
-    }
-    if let Some(v) = s.get("const") {
-        return Ok(v.to_string());
-    }
-    if let Some(a) = s["enum"].as_array() {
-        return Ok(a
-            .iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join(" | "));
-    }
-    for (field, join) in [("oneOf", " | "), ("anyOf", " | "), ("allOf", " & ")] {
-        if let Some(a) = s[field].as_array() {
-            return Ok(format!(
-                "({})",
-                a.iter()
-                    .map(|v| ts_schema(v, root, depth + 1))
-                    .collect::<Result<Vec<_>>>()?
-                    .join(join)
-            ));
-        }
-    }
-    if let Some(types) = s["type"].as_array() {
-        return Ok(types
-            .iter()
-            .map(|t| {
-                let mut branch = s.clone();
-                branch["type"] = t.clone();
-                ts_schema(&branch, root, depth + 1)
-            })
-            .collect::<Result<Vec<_>>>()?
-            .join(" | "));
-    }
-    Ok(match s["type"].as_str() {
-        Some("null") => "null".into(),
-        Some("boolean") => "boolean".into(),
-        Some("integer" | "number") => "number".into(),
-        Some("string") => "string".into(),
-        Some("array") => {
-            if let Some(items) = s["prefixItems"].as_array() {
-                format!(
-                    "[{}]",
-                    items
-                        .iter()
-                        .map(|v| ts_schema(v, root, depth + 1))
-                        .collect::<Result<Vec<_>>>()?
-                        .join(", ")
-                )
-            } else {
-                format!("Array<{}>", ts_schema(&s["items"], root, depth + 1)?)
-            }
-        }
-        Some("object") => {
-            let mut fields = Vec::new();
-            if let Some(props) = s["properties"].as_object() {
-                for (name, value) in props {
-                    let required = s["required"]
-                        .as_array()
-                        .is_some_and(|a| a.contains(&json!(name)));
-                    fields.push(format!(
-                        "{}{}: {}",
-                        encode(name),
-                        if required { "" } else { "?" },
-                        ts_schema(value, root, depth + 1)?
-                    ));
-                }
-            }
-            let object = format!("{{ {} }}", fields.join("; "));
-            if s["additionalProperties"].is_object() {
-                format!(
-                    "{object} & Record<string, {}>",
-                    ts_schema(&s["additionalProperties"], root, depth + 1)?
-                )
-            } else {
-                object
-            }
-        }
-        _ => "unknown".into(),
-    })
 }

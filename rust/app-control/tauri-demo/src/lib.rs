@@ -8,8 +8,14 @@ pub fn register<R: tauri::Runtime>(
     builder: tauri::Builder<R>,
     inbox: InboxApp,
 ) -> tauri::Builder<R> {
+    let control = inbox.control();
     builder
         .manage(inbox)
+        .plugin(
+            tauri::plugin::Builder::<R>::new("app-control")
+                .on_drop(move |_| control.shutdown())
+                .build(),
+        )
         .invoke_handler(inbox::inbox_tauri_handler!())
 }
 
@@ -17,10 +23,11 @@ pub fn register<R: tauri::Runtime>(
 mod tests {
     use super::*;
     use inbox::Inbox;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
+    use std::time::Duration;
     use tauri::{
+        test::{get_ipc_response, mock_builder, mock_context, noop_assets, MockRuntime},
         Manager,
-        test::{MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets},
     };
 
     fn query<'a>(frame: &'a Value, name: &str) -> &'a Value {
@@ -85,7 +92,7 @@ mod tests {
     }
 
     #[test]
-    fn asynchronous_queries_and_rollback_survive_native_command_dispatch() {
+    fn asynchronous_queries_and_library_owned_overlays_survive_native_command_dispatch() {
         let app = register(mock_builder(), Inbox::default().into_app())
             .build(mock_context(noop_assets()))
             .unwrap();
@@ -95,13 +102,31 @@ mod tests {
         let loading = invoke(&webview, "item_detail", json!({"id":"work-01"})).unwrap();
         assert_eq!(loading["value"], json!({"_tag":"Loading","stale":false}));
         let core = app.state::<InboxApp>();
+        let description =
+            tauri::async_runtime::block_on(core.rpc("app.describe", json!({}))).unwrap();
+        let operations = description["ops"].as_array().unwrap();
+        assert_eq!(
+            operations
+                .iter()
+                .find(|op| op["name"] == "starRemote")
+                .unwrap()["errors"]["title"],
+            "InboxError"
+        );
+        assert_eq!(
+            operations
+                .iter()
+                .find(|op| op["name"] == "itemDetail")
+                .unwrap()["errors"]["title"],
+            "DetailError"
+        );
         tauri::async_runtime::block_on(core.rpc("app.idle", json!({}))).unwrap();
         assert_eq!(
             invoke(&webview, "item_detail", json!({"id":"work-01"})).unwrap()["value"]["_tag"],
             "Success"
         );
         assert_eq!(
-            invoke(&webview, "detail_view", json!({"id":"work-01"})).unwrap()["value"]["value"]["starred"],
+            invoke(&webview, "detail_view", json!({"id":"work-01"})).unwrap()["value"]["value"]
+                ["starred"],
             false
         );
         assert_eq!(
@@ -124,7 +149,8 @@ mod tests {
         assert_eq!(optimistic["revision"], started["revision"]);
         assert_eq!(optimistic["value"]["value"]["starred"], true);
         assert_eq!(
-            invoke(&webview, "item_detail", json!({"id":"work-03"})).unwrap()["value"]["value"]["starred"],
+            invoke(&webview, "item_detail", json!({"id":"work-03"})).unwrap()["value"]["value"]
+                ["starred"],
             false
         );
         let idle = tauri::async_runtime::block_on(
@@ -132,15 +158,72 @@ mod tests {
         )
         .unwrap();
         assert_eq!(query(&idle, "stars")["work-03"], false);
-        assert!(
-            idle["tasks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|task| task["error"]["tag"] == "RemoteRejected")
-        );
+        assert!(idle["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| task["error"]["tag"] == "RemoteRejected"));
         let rendered = invoke(&webview, "detail_view", json!({"id":"work-03"})).unwrap();
         assert_eq!(rendered["revision"], idle["revision"]);
         assert_eq!(rendered["value"]["value"]["starred"], false);
+    }
+
+    /// Window visibility is a presentation fact: the application owns its tasks and polls
+    /// until an explicit shutdown, which a native host performs at its true exit.
+    #[test]
+    fn hiding_the_window_leaves_app_tasks_and_polls_running_until_shutdown() {
+        let app = register(mock_builder(), Inbox::default().into_app())
+            .build(mock_context(noop_assets()))
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .unwrap();
+        let core = app.state::<InboxApp>();
+        let control = core.control();
+        let started = invoke(&webview, "sync", json!({})).unwrap();
+        assert_eq!(started["result"]["name"], "sync");
+        // Polls spawn on the runtime that also drives Tauri commands.
+        tauri::async_runtime::block_on(async {
+            control.poll("sync", json!({}), Duration::from_millis(5))
+        })
+        .unwrap();
+        webview.hide().unwrap();
+        let tasks = tauri::async_runtime::block_on(core.rpc("app.tasks", json!({}))).unwrap();
+        assert!(tasks["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|task| { task["id"] == started["result"]["id"] && task["status"] == "pending" }));
+        // Batch 1 is the hidden-window delivery of the explicit sync; batch 2 only exists
+        // when a later poll tick started new work after it settled.
+        let synced = tauri::async_runtime::block_on(core.rpc(
+            "app.wait",
+            json!({"query":"view","predicate":{"pointer":"/syncBatch","op":"gte","value":2},"timeoutMs":10000}),
+        ))
+        .unwrap();
+        assert!(synced["value"]["syncBatch"].as_u64().unwrap() >= 2);
+
+        control.shutdown();
+        let error = tauri::async_runtime::block_on(core.rpc("app.invoke", json!({"name":"sync"})))
+            .unwrap_err();
+        assert_eq!(error.tag, "InstanceDisconnected");
+        let tasks = tauri::async_runtime::block_on(core.rpc("app.tasks", json!({}))).unwrap();
+        assert!(tasks["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|task| task["status"] != "pending"));
+        // A tick already running on another worker at shutdown may still log once.
+        std::thread::sleep(Duration::from_millis(20));
+        let logs = tauri::async_runtime::block_on(core.rpc("app.logs", json!({}))).unwrap();
+        let since = logs.as_array().unwrap().last().unwrap()["sequence"].clone();
+        std::thread::sleep(Duration::from_millis(50));
+        let later =
+            tauri::async_runtime::block_on(core.rpc("app.logs", json!({"since":since}))).unwrap();
+        assert!(later
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["method"] != "app.invoke"));
     }
 }

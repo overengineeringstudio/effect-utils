@@ -1,12 +1,12 @@
 use app_control::schemars::JsonSchema;
 use app_control::{App, AsyncValue, Control, Error, Fetch, QueryReceipt, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
     sync::{
-        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
     },
 };
 use tokio::sync::Semaphore;
@@ -76,6 +76,8 @@ fn fixture(a: Source<String>, b: Source<u64>, selected: Arc<AtomicUsize>) -> Con
         .async_query::<Input, u64, Error>("second", "Second remote source", move |_, i| {
             b.load(i.amount)
         })
+        .operation_errors::<Error>("first")
+        .operation_errors::<Error>("second")
         .projected_query::<Input, (String, u64), String>(
             "rendered",
             "Render remote data with local state",
@@ -262,7 +264,7 @@ async fn projections_share_sources_and_project_stale_values_at_the_command_revis
         .await
         .unwrap();
     let idle = app.call("app.idle", json!({})).await.unwrap();
-    assert_eq!(idle["tasks"][4]["error"]["tag"], "UnknownOp");
+    assert_eq!(idle["tasks"][4]["error"]["tag"], "TaskFailed");
     assert_eq!(query(&app, "rendered").await["value"], failed["value"]);
     assert_eq!(a.calls(), vec![9, 9]);
     assert_eq!(b.calls(), vec![9, 9]);
@@ -389,17 +391,15 @@ async fn projection_and_all_original_source_inputs_are_validated_before_fetching
 
 #[test]
 fn invalid_projection_declarations_are_rejected_and_forward_sources_are_supported() {
-    assert!(
-        std::panic::catch_unwind(|| {
-            App::new("empty", ()).projected_query::<Empty, (), u64>(
-                "rendered",
-                "Empty sources",
-                &[],
-                |_, _, ()| 0,
-            );
-        })
-        .is_err()
-    );
+    assert!(std::panic::catch_unwind(|| {
+        App::new("empty", ()).projected_query::<Empty, (), u64>(
+            "rendered",
+            "Empty sources",
+            &[],
+            |_, _, ()| 0,
+        );
+    })
+    .is_err());
     for source in ["missing", "sync", "command", "projected"] {
         assert!(
             std::panic::catch_unwind(|| {

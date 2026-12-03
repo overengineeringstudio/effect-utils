@@ -4,7 +4,7 @@
 # Projection source: rust/app-control/inbox/BUCK.genie.ts
 # Projection schema version: 1
 # Projection generator: effect-utils/rust/cargo-buck2-package-projection
-# Semantic fingerprint: sha256:d979029b417ad44be2aac68d3965ffdfa82cabd6dc5d5a1b92cc4300d227f609
+# Semantic fingerprint: sha256:fe071a8b852712ecbfa60853ad08d252a23d5b15da8d2cd52e64256d2359bbe3
 # Semantic inputs: genie/buck2/mod.ts, packages/@overeng/otel-scrape/Cargo.toml, packages/@overeng/otelite/Cargo.toml, packages/@overeng/pingping/Cargo.toml, packages/@overeng/pingping/crates/netinfo-macos/Cargo.toml, rust/Cargo.lock, rust/Cargo.toml, rust/ai-gateway/Cargo.toml, rust/app-control-macros/Cargo.toml, rust/app-control/Cargo.toml, rust/app-control/inbox/BUCK.genie.ts, rust/app-control/inbox/Cargo.toml, rust/app-control/inbox/fixtures/details.json, rust/app-control/inbox/fixtures/remote.json, rust/app-control/inbox/fixtures/seed.json, rust/app-control/inbox/fixtures/sync-seed.json, rust/app-control/inbox/src/**/*.rs, rust/app-control/inbox/tests/**/*.rs, rust/app-control/tauri-demo/Cargo.toml, rust/buck2-tools/archive-tool/Cargo.toml, rust/buck2-tools/core/Cargo.toml, rust/buck2-tools/core/cargo-buck2-package-projection.ts, rust/buck2-tools/events/Cargo.toml, rust/buck2-tools/fingerprint/Cargo.toml, rust/buck2-tools/product/Cargo.toml, rust/ci-storage/Cargo.toml, rust/content-address-contract/Cargo.toml, rust/content-address-core/Cargo.toml, rust/content-address-interop/Cargo.toml, rust/effect-rust-fixtures/hash-core/Cargo.toml, rust/effect-rust-fixtures/hash-interop/Cargo.toml, rust/effect-rust-fixtures/math-core/Cargo.toml, rust/effect-rust-fixtures/math-interop/Cargo.toml, rust/effect-rust-fixtures/napi-adapter/Cargo.toml, rust/effect-rust-fixtures/wasm-adapter/Cargo.toml, rust/effect-rust-macros/Cargo.toml, rust/effect-rust/Cargo.toml, rust/reindeer.toml, rust/third-party/BUCK, rust/work-storage/Cargo.toml, rust/worktree-lease/Cargo.toml
 # Test projection: disabled (opt in with testPackagePaths).
 # Doctests: unsupported (unit and integration harnesses only).
@@ -30,6 +30,9 @@ static_source_set(
         "fixtures/sync-seed.json",
         "src/lib.rs",
         "src/main.rs",
+        "src/probes.rs",
+        "tests/cohorts.rs",
+        "tests/probes.rs",
     ] + glob(["rust-toolchain.toml"]),
     visibility = ["PUBLIC"],
 )
@@ -76,6 +79,12 @@ native.export_file(
     visibility = ["PUBLIC"],
 )
 
+native.export_file(
+    name = "cargo-source/src/probes.rs",
+    src = "src/probes.rs",
+    visibility = ["PUBLIC"],
+)
+
 cargo_resource_inventory(
     name = "cargo-resource-inventory",
     resources = {
@@ -106,6 +115,7 @@ native.rust_library(
         "Cargo.toml": "rust/app-control/inbox/Cargo.toml",
         "src/lib.rs": "rust/app-control/inbox/src/lib.rs",
         "src/main.rs": "rust/app-control/inbox/src/main.rs",
+        "src/probes.rs": "rust/app-control/inbox/src/probes.rs",
         "//rust/app-control/inbox:cargo-resource-inventory[file-0]": "rust/app-control/inbox/fixtures/details.json",
         "//rust/app-control/inbox:cargo-resource-inventory[file-1]": "rust/app-control/inbox/fixtures/remote.json",
         "//rust/app-control/inbox:cargo-resource-inventory[file-2]": "rust/app-control/inbox/fixtures/seed.json",
@@ -153,6 +163,7 @@ native.rust_binary(
         "Cargo.toml": "rust/app-control/inbox/Cargo.toml",
         "src/lib.rs": "rust/app-control/inbox/src/lib.rs",
         "src/main.rs": "rust/app-control/inbox/src/main.rs",
+        "src/probes.rs": "rust/app-control/inbox/src/probes.rs",
         "//rust/app-control/inbox:cargo-resource-inventory[file-0]": "rust/app-control/inbox/fixtures/details.json",
         "//rust/app-control/inbox:cargo-resource-inventory[file-1]": "rust/app-control/inbox/fixtures/remote.json",
         "//rust/app-control/inbox:cargo-resource-inventory[file-2]": "rust/app-control/inbox/fixtures/seed.json",

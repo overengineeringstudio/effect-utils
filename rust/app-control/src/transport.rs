@@ -2,18 +2,18 @@ use super::*;
 use futures_util::{SinkExt, StreamExt};
 
 impl<S: Send + 'static> Control<S> {
+    /// Starts developer control as a transport-only session; dropping it never stops
+    /// application tasks or polls.
     pub fn enable(&self) -> DevSession {
         let control = self.clone();
         DevSession {
             task: tokio::spawn(async move { control.serve().await }),
-            polls: vec![],
         }
     }
     pub fn enable_with(&self, config: DevConfig) -> DevSession {
         let control = self.clone();
         DevSession {
             task: tokio::spawn(async move { control.serve_config(config).await }),
-            polls: vec![],
         }
     }
     async fn serve(&self) -> Result<()> {
