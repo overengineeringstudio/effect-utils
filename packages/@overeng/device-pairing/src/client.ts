@@ -47,6 +47,7 @@ export const makePairingClient = (
   readonly redeem: (args: {
     input: string
     expectedApp: string
+    scheme: string
     deviceId: string
     name: string
   }) => Promise<Redeemed>
@@ -75,8 +76,8 @@ export const makePairingClient = (
   }
   return {
     resume,
-    redeem: async ({ input, expectedApp, deviceId, name }) => {
-      const invitation = parseInvitation({ input, expectedApp, now: ports.now() })
+    redeem: async ({ input, expectedApp, scheme, deviceId, name }) => {
+      const invitation = parseInvitation({ input, expectedApp, now: ports.now(), scheme })
       const candidate = Schema.decodeSync(
         Redeem,
         strict,
