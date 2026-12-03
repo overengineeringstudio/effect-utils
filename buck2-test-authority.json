@@ -341,6 +341,20 @@
       "unboundedFiles": []
     },
     {
+      "collectionTarget": "effect_utils//packages/@overeng/device-pairing:test_collect",
+      "excludes": [],
+      "packageName": "device-pairing",
+      "packagePath": "packages/@overeng/device-pairing",
+      "runner": "vitest",
+      "selectedTestFiles": ["src/wire.schema.unit.test.ts"],
+      "sourceOwners": {},
+      "target": "effect_utils//packages/@overeng/device-pairing:test",
+      "taskName": "test:device-pairing",
+      "testFiles": ["src/wire.schema.unit.test.ts"],
+      "unboundedAfter": [],
+      "unboundedFiles": []
+    },
+    {
       "collectionTarget": "effect_utils//packages/@overeng/effect-ai-claude-cli:test_collect",
       "excludes": [],
       "packageName": "effect-ai-claude-cli",

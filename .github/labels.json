@@ -201,6 +201,11 @@
       "description": "@overeng/devbar package · Set: manual"
     },
     {
+      "name": "system:device-pairing",
+      "color": "a371f7",
+      "description": "@overeng/device-pairing package · Set: manual"
+    },
+    {
       "name": "system:effect-ai-claude-cli",
       "color": "a371f7",
       "description": "@overeng/effect-ai-claude-cli package · Set: manual"

@@ -18,6 +18,7 @@ export const internalPackages = [
   'content-address',
   'data-graph',
   'devbar',
+  'device-pairing',
   'effect-ai-claude-cli',
   'effect-ai-gateway',
   'effect-automerge',
