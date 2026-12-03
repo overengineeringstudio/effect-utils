@@ -71,11 +71,12 @@ public enum AsyncValue<Value: ControlSchemaValue>: ControlSchemaValue {
             if let previous { try c.encode(previous, forKey: .value) }
         }
     }
-    public static var controlSchema: JSON {
+    public static var controlSchema: JSON { schema(errors: nil) }
+    public static func schema(errors errorSchema: JSON?) -> JSON {
         func branch(_ tag: String, stale: Bool, value: Bool = false, error: Bool = false) -> JSON {
             var fields: [String: JSON] = ["_tag": Schema.literal(.string(tag)), "stale": Schema.literal(.bool(stale))]
             if value { fields["value"] = Value.controlSchema }
-            if error { fields["error"] = ControlError.controlSchema }
+            if error { fields["error"] = ControlError.schema(errors: errorSchema) }
             return Schema.object(fields)
         }
         return .object(["anyOf": .array([

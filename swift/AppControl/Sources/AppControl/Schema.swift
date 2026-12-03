@@ -50,6 +50,10 @@ public enum JSON: Codable, Equatable, Sendable {
 
 public protocol ControlSchemaValue: Codable, Sendable {
     static var controlSchema: JSON { get }
+    static func schema(errors: JSON?) -> JSON
+}
+extension ControlSchemaValue {
+    public static func schema(errors: JSON?) -> JSON { controlSchema }
 }
 
 public enum Schema {
@@ -172,23 +176,28 @@ public struct ControlError: Error, ControlSchemaValue, Equatable, CustomStringCo
         self.tag = tag; self.message = message; self.data = data
     }
     public var description: String { "\(tag): \(message)" }
-    public static var controlSchema: JSON {
+    public static var controlSchema: JSON { schema(errors: nil) }
+    public static func schema(errors: JSON?) -> JSON {
         .object(["type": .string("object"),
-                 "properties": .object(["tag": String.controlSchema, "message": String.controlSchema, "data": .object([:])]),
+                 "properties": .object(["tag": String.controlSchema, "message": String.controlSchema, "data": errors ?? .object([:])]),
                  "required": .array([.string("tag"), .string("message")]), "additionalProperties": .bool(false)])
     }
-    static func wrap(_ error: any Error) -> ControlError {
-        if let error = error as? ControlError { return error }
-        if let error = error as? any ControlFailure {
-            do {
+    static func wrap(_ failure: any Error, schema: JSON? = nil) -> ControlError {
+        do {
+            if let error = failure as? ControlError {
+                if let schema, let data = error.data { try Schema.validate(data, against: schema) }
+                return error
+            }
+            if let error = failure as? any ControlFailure {
                 let data = try JSON.encode(error)
                 try Schema.validate(data, against: type(of: error).controlSchema)
+                if let schema { try Schema.validate(data, against: schema) }
                 return ControlError(error.tag, error.message, data: data)
-            } catch {
-                return ControlError("InvalidError", "Domain error does not match its declared schema")
             }
+            return ControlError("CommandFailed", String(describing: failure))
+        } catch {
+            return ControlError("InvalidError", "Domain error does not match the declared error schema")
         }
-        return ControlError("CommandFailed", String(describing: error))
     }
 }
 public struct TaskRef: ControlSchemaValue, Equatable {

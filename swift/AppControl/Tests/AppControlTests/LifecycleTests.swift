@@ -32,7 +32,7 @@ import Testing
         let before = stars[id]
         applies += 1
         stars[id] = starred
-        return task(key: id) {
+        return task(key: id) { _ in
             try await Task.sleep(for: .milliseconds(20))
             throw Rejected(_tag: "Rejected", message: "No star", id: id)
         } rollback: {
@@ -46,7 +46,7 @@ import Testing
     @Test func keyedFlightSkipsApplyAndPublishesRollbackWithStructuredOutcome() async throws {
         let model = LifecycleModel()
         let first = try model.commands.star(id: "one", starred: true)
-        let duplicate = try model.commands.star(id: "one", starred: false)
+        let duplicate = try model.commands.star(id: "one", starred: true)
         #expect(first.result == duplicate.result)
         #expect(first.result.name == "star")
         #expect(model.queries.state.value["one"] == true)

@@ -138,9 +138,9 @@ public struct QueryMacro: PeerMacro {
     }
 }
 
-private func queryOption(_ function: FunctionDeclSyntax, _ label: String) -> String? {
-    for attribute in function.attributes {
-        guard let attribute = attribute.as(AttributeSyntax.self), attribute.attributeName.trimmedDescription == "Query",
+private func queryOption(_ attributes: AttributeListSyntax, _ label: String) -> String? {
+    for attribute in attributes {
+        guard let attribute = attribute.as(AttributeSyntax.self), ["Query", "Command"].contains(attribute.attributeName.trimmedDescription),
               case .argumentList(let arguments) = attribute.arguments,
               let value = arguments.first(where: { $0.label?.text == label })?.expression else { continue }
         if label == "refetch" { return value.as(StringLiteralExprSyntax.self)?.segments.first?.as(StringSegmentSyntax.self)?.content.text }
@@ -183,6 +183,7 @@ private struct Operation {
     var projectedParameter: Parameter? = nil
     var refetch: String? = nil
     var taskKey: ExprSyntax? = nil
+    var error: String? = nil
     var inputType: String { parameters.isEmpty ? "EmptyInput" : "_\(name)Input" }
     var signature: String { parameters.map(\.declaration).joined(separator: ", ") }
     var inputValue: String {
@@ -208,7 +209,8 @@ public struct ControllableMacro: MemberMacro, ExtensionMacro {
                let binding = variable.bindings.first, let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.trimmedDescription,
                let type = binding.typeAnnotation?.type, binding.accessorBlock != nil {
                 operations.append(Operation(name: name, value: type.trimmedDescription, parameters: [],
-                    description: description(of: variable, name: name, context: context), isAsync: false, isCommand: false, isFunction: false, isThrowing: false, isVoid: false))
+                    description: description(of: variable, name: name, context: context), isAsync: false, isCommand: false, isFunction: false, isThrowing: false, isVoid: false,
+                    error: queryOption(variable.attributes, "errors")))
             }
             guard let function = member.decl.as(FunctionDeclSyntax.self) else { continue }
             let command = hasAttribute("Command", function.attributes)
@@ -227,7 +229,7 @@ public struct ControllableMacro: MemberMacro, ExtensionMacro {
                 diagnose(function.signature.effectSpecifiers?.asyncSpecifier != nil ? "Async queries must return a ControlSchemaValue." : "Projected queries must return a ControlSchemaValue.", at: function, in: context)
                 continue
             }
-            let project = queryOption(function, "project")
+            let project = queryOption(function.attributes, "project")
             let taskKey = TaskKey(viewMode: .sourceAccurate)
             if command, let body = function.body { taskKey.walk(body) }
             operations.append(Operation(name: name, value: void ? "ControlUnit" : result,
@@ -235,7 +237,7 @@ public struct ControllableMacro: MemberMacro, ExtensionMacro {
                 description: description(of: function, name: name, context: context), isAsync: function.signature.effectSpecifiers?.asyncSpecifier != nil, isCommand: command, isFunction: true,
                 isThrowing: function.signature.effectSpecifiers?.throwsClause != nil, isVoid: void,
                 project: project, projectedParameter: project == nil ? nil : params.first,
-                refetch: queryOption(function, "refetch"), taskKey: taskKey.expression))
+                refetch: queryOption(function.attributes, "refetch"), taskKey: taskKey.expression, error: queryOption(function.attributes, "errors")))
         }
         let names = operations.map(\.name)
         guard Set(names).count == names.count else {
@@ -262,6 +264,8 @@ public struct ControllableMacro: MemberMacro, ExtensionMacro {
             let name = literal(operation.name.replacingOccurrences(of: "`", with: ""))
             let desc = literal(operation.description)
             let value = operation.value
+            let effectiveError = operation.error ?? operation.project.flatMap { source in operations.first(where: { $0.name == source })?.error }
+            let error = effectiveError.map { ", errors: (\($0)).controlSchema" } ?? ""
             if operation.isCommand {
                 let call = "\(operation.isThrowing ? "try " : "")\(operation.call)"
                 let body = operation.isVoid ? "\(call); return ControlUnit()" : "return \(call)"
@@ -269,14 +273,14 @@ public struct ControllableMacro: MemberMacro, ExtensionMacro {
                     "if let pending = runtime.pendingTask(\(name), key: \(InputReferences(operation.parameters).rewrite($0).trimmedDescription)) { return pending };"
                 } ?? ""
                 let captures = operation.taskKey == nil ? "[unowned self]" : "[unowned self, unowned runtime]"
-                registrations.append("runtime.registerCommand(\(name), description: \(desc), input: \(operation.inputType).self, output: (\(value)).self) { \(captures) input in \(preflight) \(body) }")
+                registrations.append("runtime.registerCommand(\(name), description: \(desc), input: \(operation.inputType).self, output: (\(value)).self\(error)) { \(captures) input in \(preflight) \(body) }")
                 commands.append("""
                 public func \(operation.name)(\(operation.signature)) throws -> Receipt<\(value)> {
                     try model.control.invoke(\(name), input: \(operation.inputValue), output: (\(value)).self)
                 }
                 """)
             } else if operation.isAsync {
-                registrations.append("runtime.registerAsyncQuery(\(name), description: \(desc), input: \(operation.inputType).self, value: (\(value)).self) { [unowned self] input in \(operation.isThrowing ? "try " : "")await \(operation.call) }")
+                registrations.append("runtime.registerAsyncQuery(\(name), description: \(desc), input: \(operation.inputType).self, value: (\(value)).self\(error)) { [unowned self] input in \(operation.isThrowing ? "try " : "")await \(operation.call) }")
                 queries.append("""
                 public func \(operation.name)(\(operation.signature)) -> Snapshot<AsyncValue<\(value)>> {
                     model.control.readAsync(\(name), input: \(operation.inputValue), value: (\(value)).self)
@@ -306,24 +310,25 @@ public struct ControllableMacro: MemberMacro, ExtensionMacro {
                     let projectedArguments = ([parameter.label == "_" ? "value" : "\(parameter.label): value"] + operation.parameters.map(\.call)).joined(separator: ", ")
                     read = "self.queries.\(source)(\(sourceArguments)).value.map { value in self.\(operation.name)(\(projectedArguments)) }"
                 } else { read = operation.call }
-                registrations.append("runtime.registerProjectedQuery(\(name), description: \(desc), input: \(operation.inputType).self, value: (\(projectedValue)).self) { [unowned self] input in \(read) }")
+                registrations.append("runtime.registerProjectedQuery(\(name), description: \(desc), input: \(operation.inputType).self, value: (\(projectedValue)).self\(error)) { [unowned self] input in \(read) }")
                 queries.append("""
                 public func \(operation.name)(\(operation.signature)) -> Snapshot<\(projectedValue)> {
                     model.control.readProjected(\(name), input: \(operation.inputValue), value: (\(projectedValue)).self)
                 }
                 """)
             } else {
-                registrations.append("runtime.registerQuery(\(name), description: \(desc)) { [unowned self] in self.\(operation.name) }")
+                registrations.append("runtime.registerQuery(\(name), description: \(desc)\(error)) { [unowned self] in self.\(operation.name) }")
                 queries.append("public var \(operation.name): Snapshot<\(value)> { model.control.read(\(name), as: (\(value)).self) }")
             }
         }
         members.append("""
         @ObservationIgnored private var _appControl: AppControl? = nil
         """)
+        let defaultError = arguments.first(where: { $0.label?.text == "errors" }).map { ", errors: (\($0.expression.trimmedDescription)).controlSchema" } ?? ""
         members.append("""
         public var control: AppControl {
             if let runtime = _appControl { return runtime }
-            let runtime = AppControl(app: \(app.trimmedDescription))
+            let runtime = AppControl(app: \(app.trimmedDescription)\(defaultError))
             _appControl = runtime
             \(registrations.joined(separator: "\n"))
             return runtime
@@ -347,8 +352,8 @@ public struct ControllableMacro: MemberMacro, ExtensionMacro {
         members.append("public var commands: Commands { Commands(model: self) }")
         members.append("public var queries: Queries { Queries(model: self) }")
         members.append("""
-        private func task(_ name: String? = nil, key: String? = nil, work: @escaping @MainActor () async throws -> Void, rollback: @escaping @MainActor () -> Void = {}) -> TaskRef {
-            control.task(name, key: key, work: work, rollback: rollback)
+        private func task(_ name: String? = nil, key: String? = nil, optimistic: OptimisticPatch? = nil, work: @escaping @MainActor (ControlTaskContext) async throws -> Void, rollback: @escaping @MainActor () -> Void = {}) -> TaskRef {
+            control.task(name, key: key, optimistic: optimistic, work: work, rollback: rollback)
         }
         """)
         return members.map { DeclSyntax(stringLiteral: $0) }

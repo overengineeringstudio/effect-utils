@@ -17,11 +17,13 @@ import Observation
     func json() throws -> JSON { try JSON.encode(value) }
 }
 @MainActor private protocol AnyCommand {
+    var errorSchema: JSON? { get }
     func invokeJSON(_ input: JSON) throws -> JSON
 }
 @MainActor private final class Command<Input: ControlSchemaValue, Output: ControlSchemaValue>: AnyCommand {
     let run: @MainActor (Input) throws -> Output
-    init(run: @escaping @MainActor (Input) throws -> Output) { self.run = run }
+    let errorSchema: JSON?
+    init(error: JSON?, run: @escaping @MainActor (Input) throws -> Output) { errorSchema = error; self.run = run }
     func invokeJSON(_ input: JSON) throws -> JSON { try JSON.encode(run(input.decode(Input.self))) }
 }
 
@@ -41,8 +43,9 @@ import Observation
     struct Entry { var value: AsyncValue<Value>; var pending: TaskRef? }
     let name: String
     let load: @MainActor (Input) async throws -> Value
+    let errorSchema: JSON?
     var entries: [Data: Entry] = [:]
-    init(name: String, load: @escaping @MainActor (Input) async throws -> Value) { self.name = name; self.load = load }
+    init(name: String, error: JSON?, load: @escaping @MainActor (Input) async throws -> Value) { self.name = name; errorSchema = error; self.load = load }
 
     func key(_ input: Input) -> Data {
         do { return try JSON.encode(input).canonicalData() }
@@ -61,12 +64,12 @@ import Observation
         let previousError: ControlError?
         if case .failure(let error, _) = entries[key]?.value { previousError = error }
         else { previousError = nil }
-        let task = runtime.task("\(name).fetch") { [self] in
+        let task = runtime.task("\(name).fetch") { [self] _ in
             do {
                 let value = try await load(input)
                 entries[key] = Entry(value: .success(value), pending: nil)
             } catch {
-                let failure = ControlError.wrap(error)
+                let failure = ControlError.wrap(error, schema: errorSchema)
                 entries[key] = Entry(value: .failure(failure, previous: previous), pending: nil)
                 throw failure
             }
@@ -87,10 +90,13 @@ import Observation
     @ObservationIgnored private var commands: [String: any AnyCommand] = [:]
     @ObservationIgnored private var inCommand = false
     @ObservationIgnored private var currentCommand: String?
+    @ObservationIgnored private var currentInput: (() throws -> Data)?
+    @ObservationIgnored private var currentInputData: Data?
     @ObservationIgnored private var taskRecords: [ControlTask] = []
-    @ObservationIgnored private var flights: [String: [String: TaskRef]] = [:]
+    @ObservationIgnored private var flights: [String: [String: Flight]] = [:]
     @ObservationIgnored private var polls: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var pendingRollbacks: [Int: @MainActor () -> Void] = [:]
+    @ObservationIgnored private var pendingJobs: [Int: Job] = [:]
+    @ObservationIgnored private var externalIdle: @MainActor () -> Bool = { true }
     @ObservationIgnored private var supervisor: Task<Void, Never>?
     @ObservationIgnored private var continuation: AsyncStream<Job>.Continuation?
     @ObservationIgnored private var subscriptions: [String: (String, JSON)] = [:]
@@ -98,6 +104,13 @@ import Observation
     @ObservationIgnored private var logSequence = 0
     @ObservationIgnored private var transport: ControlTransport?
     public let app: String
+    public let defaultErrorSchema: JSON?
+
+    private struct Flight {
+        let reference: TaskRef
+        let input: Data
+        let idempotencyKey: String
+    }
 
     private struct Operation {
         let name: String
@@ -114,34 +127,44 @@ import Observation
     }
     private struct Job: Sendable {
         let id: Int
-        let work: @MainActor @Sendable () async throws -> Void
+        let context: ControlTaskContext
+        let overlayID: UUID?
+        let optimistic: OptimisticPatch?
+        let errorSchema: JSON?
+        let work: @MainActor @Sendable (ControlTaskContext) async throws -> Void
         let rollback: @MainActor @Sendable () -> Void
+        let predecessor: AsyncStream<Void>?
+        let settlement: AsyncStream<Void>?
+        let settle: AsyncStream<Void>.Continuation?
+        @MainActor func removeOverlay() { if let overlayID { optimistic?.remove(overlayID) } }
     }
     public var tasks: Snapshot<[ControlTask]> { Snapshot(value: taskRecords, revision: revision) }
     public func latestTask(command: String, key: String? = nil) -> ControlTask? {
         taskRecords.last { $0.name == command && $0.key == key }
     }
 
-    public init(app: String) {
+    public init(app: String, errors: JSON? = nil) {
         self.app = app
+        defaultErrorSchema = errors
         registerQuery("tasks", description: "Tracked task outcomes by command and key.") { [unowned self] in self.taskRecords }
     }
 
-    public func registerQuery<Value: ControlSchemaValue>(_ name: String, description: String, read: @escaping @MainActor () -> Value) {
-        register(name, kind: "query", description: description, input: EmptyInput.controlSchema, output: Self.envelope(Value.controlSchema, command: false), noInput: true)
+    public func registerQuery<Value: ControlSchemaValue>(_ name: String, description: String, errors: JSON? = nil, read: @escaping @MainActor () -> Value) {
+        register(name, kind: "query", description: description, input: EmptyInput.controlSchema, output: Self.envelope(Value.schema(errors: errors ?? defaultErrorSchema), command: false), noInput: true)
         queries[name] = Query(read: read)
     }
-    public func registerAsyncQuery<Input: ControlSchemaValue, Value: ControlSchemaValue>(_ name: String, description: String, input: Input.Type, value: Value.Type, load: @escaping @MainActor (Input) async throws -> Value) {
-        register(name, kind: "query", description: description, input: Input.controlSchema, output: Self.envelope(AsyncValue<Value>.controlSchema, command: false), noInput: Input.self == EmptyInput.self)
-        parameterizedQueries[name] = AsyncQuery(name: name, load: load)
+    public func registerAsyncQuery<Input: ControlSchemaValue, Value: ControlSchemaValue>(_ name: String, description: String, input: Input.Type, value: Value.Type, errors: JSON? = nil, load: @escaping @MainActor (Input) async throws -> Value) {
+        let errorSchema = errors ?? defaultErrorSchema
+        register(name, kind: "query", description: description, input: Input.controlSchema, output: Self.envelope(AsyncValue<Value>.schema(errors: errorSchema), command: false), noInput: Input.self == EmptyInput.self)
+        parameterizedQueries[name] = AsyncQuery(name: name, error: errorSchema, load: load)
     }
-    public func registerProjectedQuery<Input: ControlSchemaValue, Value: ControlSchemaValue>(_ name: String, description: String, input: Input.Type, value: Value.Type, read: @escaping @MainActor (Input) -> Value) {
-        register(name, kind: "query", description: description, input: Input.controlSchema, output: Self.envelope(Value.controlSchema, command: false), noInput: Input.self == EmptyInput.self)
+    public func registerProjectedQuery<Input: ControlSchemaValue, Value: ControlSchemaValue>(_ name: String, description: String, input: Input.Type, value: Value.Type, errors: JSON? = nil, read: @escaping @MainActor (Input) -> Value) {
+        register(name, kind: "query", description: description, input: Input.controlSchema, output: Self.envelope(Value.schema(errors: errors ?? defaultErrorSchema), command: false), noInput: Input.self == EmptyInput.self)
         parameterizedQueries[name] = ProjectedQuery(read: read)
     }
-    public func registerCommand<Input: ControlSchemaValue, Output: ControlSchemaValue>(_ name: String, description: String, input: Input.Type, output: Output.Type, run: @escaping @MainActor (Input) throws -> Output) {
+    public func registerCommand<Input: ControlSchemaValue, Output: ControlSchemaValue>(_ name: String, description: String, input: Input.Type, output: Output.Type, errors: JSON? = nil, run: @escaping @MainActor (Input) throws -> Output) {
         register(name, kind: "command", description: description, input: Input.controlSchema, output: Self.envelope(Output.controlSchema, command: true), noInput: Input.self == EmptyInput.self)
-        commands[name] = Command(run: run)
+        commands[name] = Command(error: errors ?? defaultErrorSchema, run: run)
     }
     private func register(_ name: String, kind: String, description: String, input: JSON, output: JSON, noInput: Bool) {
         precondition(!operations.contains { $0.name == name }, "Duplicate control operation \(name)")
@@ -180,18 +203,21 @@ import Observation
             preconditionFailure("Generated command type mismatch: \(name)")
         }
         do {
-            let result = try transaction(name: name) { try command.run(input) }
+            let result = try transaction(name: name, input: { try JSON.encode(input).canonicalData() }) { try command.run(input) }
             return Receipt(result: result, revision: revision)
         } catch {
-            present(error)
-            throw ControlError.wrap(error)
+            let failure = ControlError.wrap(error, schema: command.errorSchema)
+            present(failure)
+            throw failure
         }
     }
-    private func transaction<Result>(name: String, _ body: () throws -> Result) throws -> Result {
+    private func transaction<Result>(name: String, input: @escaping () throws -> Data, _ body: () throws -> Result) throws -> Result {
         precondition(!inCommand, "Commands must not dispatch another command inside an open transaction")
         inCommand = true
         currentCommand = name
-        defer { inCommand = false; currentCommand = nil }
+        currentInput = input
+        currentInputData = nil
+        defer { inCommand = false; currentCommand = nil; currentInput = nil; currentInputData = nil }
         let result = try body()
         commit()
         return result
@@ -200,7 +226,8 @@ import Observation
         let op = try operation(name, kind: "command")
         try Schema.validate(input, against: op.input)
         guard let command = commands[name] else { throw ControlError("UnknownOp", name) }
-        return try transaction(name: name) { try command.invokeJSON(input) }
+        do { return try transaction(name: name, input: { try input.canonicalData() }) { try command.invokeJSON(input) } }
+        catch { throw ControlError.wrap(error, schema: command.errorSchema) }
     }
     private func commit() {
         for query in queries.values { query.refresh() }
@@ -213,17 +240,46 @@ import Observation
 
     /// One lifetime-owned supervisor parents all tracked work in a task group.
     /// Closing the control scope cancels children and waits for them to unwind.
-    public func pendingTask(_ command: String, key: String) -> TaskRef? { flights[command]?[key] }
+    private func intentData() -> Data {
+        if let currentInputData { return currentInputData }
+        guard let currentInput else { preconditionFailure("Keyed tasks must start inside a command") }
+        do {
+            let value = try currentInput()
+            currentInputData = value
+            return value
+        } catch { preconditionFailure("Control command input must encode its declared schema: \(error)") }
+    }
+    public func pendingTask(_ command: String, key: String) -> TaskRef? {
+        guard let flight = flights[command]?[key],
+              taskRecords[flight.reference.id - 1].status == "pending",
+              flight.input == intentData() else { return nil }
+        return flight.reference
+    }
 
-    public func task(_ name: String? = nil, key: String? = nil,
-                     work: @escaping @MainActor () async throws -> Void,
+    public func task(_ name: String? = nil, key: String? = nil, optimistic: OptimisticPatch? = nil,
+                     work: @escaping @MainActor (ControlTaskContext) async throws -> Void,
                      rollback: @escaping @MainActor () -> Void = {}) -> TaskRef {
         guard let name = name ?? currentCommand else { preconditionFailure("An unnamed task must start inside a command") }
         if let key, let pending = pendingTask(name, key: key) { return pending }
+        let previous = key.flatMap { flights[name]?[$0] }
+        let input = key == nil ? nil : intentData()
+        let idempotencyKey: String
+        if let previous, previous.input == input, taskRecords[previous.reference.id - 1].status == "failed" {
+            idempotencyKey = previous.idempotencyKey
+        } else { idempotencyKey = UUID().uuidString }
+        let priorJob = previous.flatMap { pendingJobs[$0.reference.id] }
+        priorJob?.removeOverlay()
         let reference = TaskRef(id: taskRecords.count + 1, name: name)
-        taskRecords.append(ControlTask(id: reference.id, name: name, key: key, status: "pending"))
-        if let key { flights[name, default: [:]][key] = reference }
-        pendingRollbacks[reference.id] = rollback
+        taskRecords.append(ControlTask(id: reference.id, name: name, key: key, idempotencyKey: idempotencyKey, status: "pending"))
+        if let key, let input { flights[name, default: [:]][key] = Flight(reference: reference, input: input, idempotencyKey: idempotencyKey) }
+        let settlement = key == nil ? nil : AsyncStream<Void>.makeStream()
+        let job = Job(id: reference.id, context: ControlTaskContext(idempotencyKey: idempotencyKey),
+                      overlayID: optimistic.map { _ in UUID() }, optimistic: optimistic,
+                      errorSchema: currentCommand.flatMap { commands[$0]?.errorSchema } ?? defaultErrorSchema,
+                      work: work, rollback: rollback, predecessor: priorJob?.settlement,
+                      settlement: settlement?.stream, settle: settlement?.continuation)
+        pendingJobs[job.id] = job
+        if let overlayID = job.overlayID { optimistic?.install(overlayID) }
         if supervisor == nil {
             let (stream, continuation) = AsyncStream<Job>.makeStream()
             self.continuation = continuation
@@ -237,24 +293,37 @@ import Observation
                 }
             }
         }
-        continuation?.yield(Job(id: reference.id, work: work, rollback: rollback))
+        continuation?.yield(job)
         return reference
     }
     private func perform(_ job: Job) async {
         do {
+            if let predecessor = job.predecessor { for await _ in predecessor {} }
             try Task.checkCancellation()
-            try await job.work()
+            try await job.work(job.context)
+            job.removeOverlay()
             taskRecords[job.id - 1].status = "done"
         } catch {
-            job.rollback()
-            taskRecords[job.id - 1].status = "failed"
-            taskRecords[job.id - 1].error = ControlError.wrap(error)
+            fail(job, error: error)
         }
-        pendingRollbacks[job.id] = nil
+        pendingJobs[job.id] = nil
         let record = taskRecords[job.id - 1]
-        if let key = record.key { flights[record.name]?[key] = nil }
+        if record.status == "done", let key = record.key, flights[record.name]?[key]?.reference.id == job.id {
+            flights[record.name]?[key] = nil
+        }
         commit()
+        job.settle?.finish()
     }
+    private func fail(_ job: Job, error: any Error) {
+        job.removeOverlay()
+        job.rollback()
+        taskRecords[job.id - 1].status = "failed"
+        taskRecords[job.id - 1].error = ControlError.wrap(error, schema: job.errorSchema)
+    }
+
+    /// Sampled synchronously on MainActor together with the pending task set.
+    public func setExternalIdle(_ predicate: @escaping @MainActor () -> Bool) { externalIdle = predicate }
+
 
     private func operation(_ name: String, kind: String) throws -> Operation {
         guard let operation = operations.first(where: { $0.name == name && $0.kind == kind }) else { throw ControlError("UnknownOp", name) }
@@ -362,9 +431,11 @@ import Observation
             let input = p["input"] ?? .object([:])
             let predicate = p["predicate"] ?? .null
             if method == "app.wait" { _ = try matches(queryValue(name, input: input), predicate: predicate) }
+            // A selected lazy query may start tracked work; warm it before sampling idle.
+            if method == "app.idle" { _ = try snapshots(selected) }
             while true {
                 if method == "app.wait", try matches(queryValue(name, input: input), predicate: predicate) { return try snapshot(name, input: input) }
-                if method == "app.idle", !taskRecords.contains(where: { $0.status == "pending" }) {
+                if method == "app.idle", !taskRecords.contains(where: { $0.status == "pending" }), externalIdle() {
                     return .object(["revision": .number(Double(revision)), "tasks": try taskJSON(), "queries": try snapshots(selected)])
                 }
                 if ContinuousClock.now >= deadline { throw ControlError(method == "app.idle" ? "NotIdle" : "Timeout", "Deadline exceeded") }
@@ -461,15 +532,12 @@ import Observation
         await supervisor?.value
         supervisor = nil
         continuation = nil
-        for rollback in pendingRollbacks.values { rollback() }
-        pendingRollbacks.removeAll()
-        flights.removeAll()
-        var cancelled = false
-        for index in taskRecords.indices where taskRecords[index].status == "pending" {
-            taskRecords[index].status = "failed"
-            taskRecords[index].error = ControlError("Cancelled", "Control scope closed")
-            cancelled = true
+        let cancelled = !pendingJobs.isEmpty
+        for job in pendingJobs.values {
+            fail(job, error: ControlError("Cancelled", "Control scope closed"))
+            job.settle?.finish()
         }
+        pendingJobs.removeAll()
         if cancelled { commit() }
     }
 }

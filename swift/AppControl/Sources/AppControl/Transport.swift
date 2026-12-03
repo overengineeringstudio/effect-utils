@@ -1,5 +1,17 @@
 import Foundation
 
+public enum ControlPlatform {
+    public static var current: String {
+        #if os(iOS)
+        return "ios"
+        #elseif os(macOS)
+        return "macos"
+        #else
+        return "unknown"
+        #endif
+    }
+}
+
 struct OwnerConfiguration: Sendable {
     let url: URL
     let token: String
@@ -45,7 +57,7 @@ struct OwnerConfiguration: Sendable {
             defer { socket.cancel(with: .goingAway, reason: nil) }
             var registration: [String: JSON] = ["token": .string(owner.token), "app": .string(runtime.app),
                 "instanceId": .string(owner.instance), "build": runtime.description()["build"],
-                "platform": .string("macos"), "protocolVersion": .number(3)]
+                "platform": .string(ControlPlatform.current), "protocolVersion": .number(3)]
             registration["uiAttach"] = owner.uiAttach
             try await send(.object(["jsonrpc": .string("2.0"), "id": .string("register"), "method": .string("broker.register"), "params": .object(registration)]))
             let registered = try await receive()

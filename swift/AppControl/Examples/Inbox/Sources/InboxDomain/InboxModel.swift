@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import AppControl
 
-@Controllable(app: "inbox")
+@Controllable(app: "inbox", errors: InboxFailure.self)
 @MainActor @Observable public final class InboxModel {
     private var records: [Item]
     private let delivery: [Item]
@@ -19,7 +19,7 @@ import AppControl
     private var undoQueue: [String] = []
     private var badges = FolderBadges(work: 0, personal: 0)
     private var unreadCount = 0
-    private var starState: [String: Bool]
+    private let starState: ControlState<[String: Bool]>
 
     public init() throws {
         guard let fixtures = Bundle.module.url(forResource: "Fixtures", withExtension: nil) else {
@@ -33,7 +33,7 @@ import AppControl
         let details = try load("details.json", as: [Detail].self)
         let configuration = try load("remote.json", as: RemoteConfiguration.self)
         server = InboxServer(details: details, configuration: configuration)
-        starState = Dictionary(uniqueKeysWithValues: details.map { ($0.id, $0.starred) })
+        starState = ControlState(Dictionary(uniqueKeysWithValues: details.map { ($0.id, $0.starred) }))
         refresh()
     }
 
@@ -54,7 +54,7 @@ import AppControl
                   syncStatus: syncStatus, syncError: nil, syncBatch: syncBatch)
     }
     /// Optimistic local stars, intentionally distinct from cached server detail.
-    @Query private var stars: [String: Bool] { starState }
+    @Query private var stars: [String: Bool] { starState.value }
     /// Fetch server detail; preserve the last successful value during revalidation.
     @Query(refetch: "refetchDetail") private func itemDetail(id: String) async throws(InboxFailure) -> Detail {
         try await server.detail(id: id)
@@ -62,7 +62,7 @@ import AppControl
     /// Render shared server detail with the committed optimistic star overlay.
     @Query(project: itemDetail) private func detailView(_ detail: Detail, id: String) -> Detail {
         var projected = detail
-        projected.starred = starState[id] ?? detail.starred
+        projected.starred = starState.value[id] ?? detail.starred
         return projected
     }
 
@@ -124,7 +124,7 @@ import AppControl
     /// Start a tracked delivery batch without blocking the command receipt.
     @Command private func sync() -> TaskRef {
         syncStatus = .syncing
-        return task {
+        return task { _ in
             try await Task.sleep(for: .milliseconds(1100))
             self.syncBatch += 1
             self.records += self.delivery.map { item in
@@ -137,14 +137,12 @@ import AppControl
             self.refresh(unread: self.filter != .unread)
         }
     }
-    /// Optimistically star an item, rolling back before a rejected task settles.
+    /// Optimistically star an item; discard only this overlay when the task settles.
     @Command private func starRemote(id: String, starred: Bool) throws -> TaskRef {
-        guard let previous = starState[id] else { throw ControlError("ItemNotFound", "No detail for \(id)") }
-        starState[id] = starred
-        return task(key: id) {
-            try await self.server.star(id: id, starred: starred)
-        } rollback: {
-            self.starState[id] = previous
+        guard starState.committed[id] != nil else { throw ControlError("ItemNotFound", "No detail for \(id)") }
+        return task(key: id, optimistic: starState.patch { $0[id] = starred }) { context in
+            try await self.server.star(id: id, starred: starred, idempotencyKey: context.idempotencyKey)
+            self.starState.commit { $0[id] = starred }
         }
     }
 

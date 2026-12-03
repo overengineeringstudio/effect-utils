@@ -67,6 +67,7 @@ struct RemoteConfiguration: Decodable {
 @MainActor final class InboxServer {
     private var details: [String: Detail]
     private let configuration: RemoteConfiguration
+    private var appliedKeys: [String: (id: String, starred: Bool)] = [:]
 
     init(details: [Detail], configuration: RemoteConfiguration) {
         self.details = Dictionary(uniqueKeysWithValues: details.map { ($0.id, $0) })
@@ -78,12 +79,19 @@ struct RemoteConfiguration: Decodable {
         guard let detail = details[id] else { throw InboxFailure(_tag: "ItemNotFound", message: "No detail for \(id)", id: id) }
         return detail
     }
-    func star(id: String, starred: Bool) async throws(InboxFailure) {
+    func star(id: String, starred: Bool, idempotencyKey: String) async throws(InboxFailure) {
+        if let prior = appliedKeys[idempotencyKey] {
+            guard prior.id == id, prior.starred == starred else {
+                throw InboxFailure(_tag: "IdempotencyConflict", message: "Key belongs to another intent", id: id)
+            }
+            return
+        }
         do { try await Task.sleep(for: .milliseconds(configuration.latencyMs)) }
         catch { throw InboxFailure(_tag: "Cancelled", message: "Mutation cancelled", id: id) }
         if id == configuration.starFailureId { throw InboxFailure(_tag: configuration.starFailure.tag, message: configuration.starFailure.message, id: id) }
         guard var detail = details[id] else { throw InboxFailure(_tag: "ItemNotFound", message: "No detail for \(id)", id: id) }
         detail.starred = starred
         details[id] = detail
+        appliedKeys[idempotencyKey] = (id, starred)
     }
 }

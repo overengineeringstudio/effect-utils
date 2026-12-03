@@ -30,7 +30,7 @@ import Testing
     @Command private func bump() { count += 1; count += 1 }
     /// Start a task whose failure remains visible after idle.
     @Command private func fail() -> TaskRef {
-        task("failure") { throw ControlError("Expected", "Rejected") }
+        task("failure") { _ in throw ControlError("Expected", "Rejected") }
     }
     /// Revalidate the typed query using its generated helper.
     @Command private func refetch(id: String) -> TaskRef { refetchDetail(id: id) }

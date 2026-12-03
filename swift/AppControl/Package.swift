@@ -4,7 +4,7 @@ import CompilerPluginSupport
 
 let package = Package(
     name: "AppControl",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v15), .iOS(.v18)],
     products: [.library(name: "AppControl", targets: ["AppControl"])],
     dependencies: [.package(url: "https://github.com/swiftlang/swift-syntax.git", exact: "603.0.2")],
     targets: [
