@@ -4,7 +4,7 @@
 # Projection source: BUCK.genie.ts
 # Projection schema version: 1
 # Projection generator: effect-utils/genie/buck2-root-aggregate-projection
-# Semantic fingerprint: sha256:b746e1aeba9a003d745368b05d587c98b9fadadeef1da4cd35bb81ba78e2e486
+# Semantic fingerprint: sha256:6c0c71e5451794299658612ff42a1908e1a057c24b4e0bd42d67f503a4a37e25
 # Regenerate: devenv tasks run genie:run
 load("//buck2:weaver.bzl", "weaver_checks")
 load("//buck2:check_aggregate.bzl", "check_aggregate")
@@ -190,6 +190,7 @@ check_aggregate(
         "//packages/@overeng/ai-gateway-conformance:typecheck",
         "//packages/@overeng/ai-gateway-edge:typecheck",
         "//packages/@overeng/alchemy-github:typecheck",
+        "//packages/@overeng/app-control:typecheck",
         "//packages/@overeng/buck2-tools:typecheck",
         "//packages/@overeng/changelog:typecheck",
         "//packages/@overeng/ci-tools:typecheck",
@@ -269,6 +270,7 @@ check_aggregate(
         "//packages/@overeng/ai-gateway-conformance:dist",
         "//packages/@overeng/ai-gateway-edge:dist",
         "//packages/@overeng/alchemy-github:dist",
+        "//packages/@overeng/app-control:dist",
         "//packages/@overeng/buck2-tools:dist",
         "//packages/@overeng/changelog:dist",
         "//packages/@overeng/ci-tools:dist",
@@ -332,6 +334,7 @@ check_aggregate(
         "effect_utils//packages/@overeng/agent-session-ingest:test",
         "effect_utils//packages/@overeng/ai-gateway-edge:test",
         "effect_utils//packages/@overeng/alchemy-github:test",
+        "effect_utils//packages/@overeng/app-control:test",
         "effect_utils//packages/@overeng/changelog:test",
         "effect_utils//packages/@overeng/ci-tools:test",
         "effect_utils//packages/@overeng/ci-tools:test_pipeline_report_local_api",

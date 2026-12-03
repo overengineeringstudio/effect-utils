@@ -1,0 +1,141 @@
+{
+  "$genie": {
+    "source": "package.json.genie.ts",
+    "warning": "DO NOT EDIT - changes will be overwritten",
+    "workspaceClosureDirs": [
+      "packages/@overeng/app-control"
+    ]
+  },
+  "name": "@overeng/app-control",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Typed application commands, observable queries, and development remote control",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "node": "./native/index.js",
+      "default": "./src/index.ts"
+    },
+    "./broker": {
+      "types": "./src/broker.ts",
+      "default": "./native/broker.js"
+    },
+    "./cli": {
+      "types": "./src/cli.ts",
+      "default": "./native/cli.js"
+    },
+    "./client": {
+      "types": "./src/client.ts",
+      "default": "./native/client.js"
+    },
+    "./effect-atom": {
+      "types": "./src/effect-atom/index.ts",
+      "node": "./native/effect-atom/index.js",
+      "default": "./src/effect-atom/index.ts"
+    },
+    "./enable": {
+      "types": "./src/enable.ts",
+      "node": "./native/enable.js",
+      "default": "./src/enable.ts"
+    },
+    "./react": {
+      "types": "./src/react/index.ts",
+      "node": "./native/react/index.js",
+      "default": "./src/react/index.ts"
+    },
+    "./transports/broker-client": {
+      "types": "./src/transports/broker-client.ts",
+      "node": "./native/transports/broker-client.js",
+      "default": "./src/transports/broker-client.ts"
+    },
+    "./vite": {
+      "types": "./src/vite.ts",
+      "default": "./native/vite.js"
+    }
+  },
+  "bin": {
+    "appctl": "./bin/appctl"
+  },
+  "files": [
+    "src",
+    "dist",
+    "native/**/*.js",
+    "bin",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "CI=1 vitest run",
+    "typecheck": "tsc --noEmit",
+    "check:node": "node src/check-node.ts"
+  },
+  "dependencies": {
+    "ajv": "8.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.5.0",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.7",
+    "effect": "4.1.0",
+    "happy-dom": "20.14.0",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "typescript": "7.0.2",
+    "vitest": "5.0.3"
+  },
+  "peerDependencies": {
+    "@types/react": "^19.2.18",
+    "effect": "^4.1.0",
+    "react": "^19.2.8"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "@types/react": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      ".": {
+        "types": "./dist/src/index.d.ts",
+        "default": "./dist/src/index.js"
+      },
+      "./effect-atom": {
+        "types": "./dist/src/effect-atom/index.d.ts",
+        "default": "./dist/src/effect-atom/index.js"
+      },
+      "./react": {
+        "types": "./dist/src/react/index.d.ts",
+        "default": "./dist/src/react/index.js"
+      },
+      "./vite": {
+        "types": "./dist/src/vite.d.ts",
+        "default": "./dist/src/vite.js"
+      },
+      "./enable": {
+        "types": "./dist/src/enable.d.ts",
+        "default": "./dist/src/enable.js"
+      },
+      "./broker": {
+        "types": "./dist/src/broker.d.ts",
+        "default": "./dist/src/broker.js"
+      },
+      "./client": {
+        "types": "./dist/src/client.d.ts",
+        "default": "./dist/src/client.js"
+      },
+      "./transports/broker-client": {
+        "types": "./dist/src/transports/broker-client.d.ts",
+        "default": "./dist/src/transports/broker-client.js"
+      },
+      "./cli": {
+        "types": "./dist/src/cli.d.ts",
+        "default": "./dist/src/cli.js"
+      }
+    }
+  },
+  "packageManager": "pnpm@12.24.0"
+}

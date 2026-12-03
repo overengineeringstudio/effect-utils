@@ -7,6 +7,8 @@ export default oxfmtConfig({
     ...baseOxfmtIgnorePatterns,
     // wasm-bindgen owns these committed browser bindings.
     'packages/@overeng/effect-iroh-browser/wasm/**',
+    // Bun owns formatting of these read-only bootstrap modules; Genie checks freshness.
+    'packages/@overeng/app-control/native/**/*.js',
     // otelite golden/mock fixtures are byte-exact OTLP/CLI data asserted against
     // by the Rust conformance tests (tests/goldens.rs, tests/m6_goldens.rs);
     // reformatting them would break those tests, so they must stay as-is.

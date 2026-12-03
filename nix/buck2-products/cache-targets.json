@@ -97,6 +97,32 @@
       ],
       "kind": "package",
       "linuxBuildCapabilities": ["bubblewrap"],
+      "name": "@overeng/app-control",
+      "outputName": "overeng-app-control.tgz",
+      "packagePath": "packages/@overeng/app-control",
+      "packageTreePath": "packages/@overeng/app-control",
+      "sourcePaths": [
+        "package.json",
+        "packages/@overeng/app-control",
+        "packages/@overeng/utils-dev",
+        "patches",
+        "pnpm-workspace.yaml"
+      ],
+      "target": "effect_utils//packages/@overeng/app-control:dist-package",
+      "version": "0.1.0"
+    },
+    {
+      "buildCapabilities": [
+        "action-env",
+        "archive-tool",
+        "buck2-fingerprint",
+        "bun",
+        "effect-tsgo",
+        "product",
+        "rust-shell"
+      ],
+      "kind": "package",
+      "linuxBuildCapabilities": ["bubblewrap"],
       "name": "@overeng/changelog",
       "outputName": "overeng-changelog.tgz",
       "packagePath": "packages/@overeng/changelog",

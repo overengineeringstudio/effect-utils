@@ -6,6 +6,7 @@ import agentSessionIngestTsconfig from '../packages/@overeng/agent-session-inges
 import aiGatewayConformanceTsconfig from '../packages/@overeng/ai-gateway-conformance/tsconfig.json.genie.ts'
 import aiGatewayEdgeTsconfig from '../packages/@overeng/ai-gateway-edge/tsconfig.json.genie.ts'
 import alchemyGitHubTsconfig from '../packages/@overeng/alchemy-github/tsconfig.json.genie.ts'
+import appControlTsconfig from '../packages/@overeng/app-control/tsconfig.json.genie.ts'
 import buck2ToolsTsconfig from '../packages/@overeng/buck2-tools/tsconfig.json.genie.ts'
 import changelogTsconfig from '../packages/@overeng/changelog/tsconfig.json.genie.ts'
 import ciToolsTsconfig from '../packages/@overeng/ci-tools/tsconfig.json.genie.ts'
@@ -16,10 +17,9 @@ import effectAiClaudeCliTsconfig from '../packages/@overeng/effect-ai-claude-cli
 import effectAiGatewayTsconfig from '../packages/@overeng/effect-ai-gateway/tsconfig.json.genie.ts'
 import effectAutomergeTsconfig from '../packages/@overeng/effect-automerge/tsconfig.json.genie.ts'
 import effectDistributedLockTsconfig from '../packages/@overeng/effect-distributed-lock/tsconfig.json.genie.ts'
-import effectIrohTsconfig from '../packages/@overeng/effect-iroh/tsconfig.json.genie.ts'
 import effectIrohAutomergeTsconfig from '../packages/@overeng/effect-iroh-automerge/tsconfig.json.genie.ts'
 import effectIrohBrowserTsconfig from '../packages/@overeng/effect-iroh-browser/tsconfig.json.genie.ts'
-import gameLawsTsconfig from '../packages/@overeng/game-laws/tsconfig.json.genie.ts'
+import effectIrohTsconfig from '../packages/@overeng/effect-iroh/tsconfig.json.genie.ts'
 import effectPathTsconfig from '../packages/@overeng/effect-path/tsconfig.json.genie.ts'
 import effectReactTsconfig from '../packages/@overeng/effect-react/tsconfig.json.genie.ts'
 import effectRpcExplorerReactTsconfig from '../packages/@overeng/effect-rpc-explorer-react/tsconfig.json.genie.ts'
@@ -31,6 +31,7 @@ import effectRustFixtureConsumerTsconfig from '../packages/@overeng/effect-rust-
 import effectRustTsconfig from '../packages/@overeng/effect-rust/tsconfig.json.genie.ts'
 import effectSchemaFormAriaTsconfig from '../packages/@overeng/effect-schema-form-aria/tsconfig.json.genie.ts'
 import effectSchemaFormTsconfig from '../packages/@overeng/effect-schema-form/tsconfig.json.genie.ts'
+import gameLawsTsconfig from '../packages/@overeng/game-laws/tsconfig.json.genie.ts'
 import genieFractalTsconfig from '../packages/@overeng/genie-fractal/tsconfig.json.genie.ts'
 import genieSmalltalkTsconfig from '../packages/@overeng/genie-smalltalk/tsconfig.json.genie.ts'
 import type { GenieOutput, TSConfigArgs } from '../packages/@overeng/genie/src/runtime/mod.ts'
@@ -136,6 +137,7 @@ const rootWorkspaceTsconfigProjects = (() => {
     'packages/@overeng/ai-gateway-conformance': { tsconfig: aiGatewayConformanceTsconfig },
     'packages/@overeng/ai-gateway-edge': { tsconfig: aiGatewayEdgeTsconfig },
     'packages/@overeng/alchemy-github': { tsconfig: alchemyGitHubTsconfig },
+    'packages/@overeng/app-control': { tsconfig: appControlTsconfig },
     'packages/@overeng/buck2-tools': { tsconfig: buck2ToolsTsconfig },
     'packages/@overeng/changelog': { tsconfig: changelogTsconfig },
     'packages/@overeng/ci-tools': { tsconfig: ciToolsTsconfig },
