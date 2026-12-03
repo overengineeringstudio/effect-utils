@@ -149,13 +149,16 @@ public struct WireValidator: Sendable {
             // Only truly new discriminators fall back. Malformed known cases must fail.
             for key in ["_tag", "kind"] {
                 if let tag = value.object?[key]?.string {
-                    let tagged = members.compactMap { member -> (String, JSONValue)? in
+                    var taggedCount = 0
+                    var matching: JSONValue?
+                    for member in members {
                         guard let literal = member.object?["fields"]?.object?[key]?.object?["wire"]?.object,
-                              literal["kind"] == .string("literal"), let name = literal["value"]?.string else { return nil }
-                        return (name, member)
+                              literal["kind"] == .string("literal"), let name = literal["value"]?.string else { continue }
+                        taggedCount += 1
+                        if name.utf16.elementsEqual(tag.utf16) { matching = member }
                     }
-                    if tagged.count == members.count {
-                        if let match = tagged.first(where: { $0.0.utf16.elementsEqual(tag.utf16) }) { try nested(value, match.1); return }
+                    if taggedCount == members.count {
+                        if let matching { try nested(value, matching); return }
                         if allowUnknown { return }
                         throw ContractError.invalid("unknown discriminator")
                     }
