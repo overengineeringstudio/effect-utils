@@ -48,3 +48,8 @@ test('Swift literals are escaped and compared by exact UTF-16 identity', () => {
   assert.ok(source.includes('\\u{e9}'))
   assert.ok(source.includes('\\u{8}'))
 })
+
+test('false and malformed schema shapes never widen to unrestricted JSON', () => {
+  for (const schema of [false, [], { type: 'string', enum: [] }]) assert.throws(() => compile(schema), /Unsupported/)
+  assert.doesNotThrow(() => compile(true))
+})

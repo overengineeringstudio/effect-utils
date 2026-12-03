@@ -82,6 +82,8 @@ export const compileDocuments = ({ documents, names = {}, unknownTags = {}, exce
     return c.length ? `    guard ${c.join(', ')} else { throw WireError.invalid }` : ''
   }
   const emit = (name, schema, definitions, top = false, stack = []) => {
+    if (schema === true) return 'WireJSON'
+    if (schema === null || typeof schema !== 'object' || Array.isArray(schema) || schema.enum?.length === 0) fail(name, schema)
     if (Object.keys(schema).length === 0) return 'WireJSON'
     if (schema.type === 'object' && Object.keys(schema).length === 1) return '[String: WireJSON]'
     const known = named.find(([shape]) => shape === q(schema))

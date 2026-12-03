@@ -10,7 +10,7 @@
     "@overeng/effect-swift/project.mjs"
   ],
   "toolchain": "effect@4.1.0; closed-wire-profile-v2",
-  "sha256": "5c4b55ac2d63a0516e92e603ccca13bde944a37cf370529e519681ea278a3a51",
+  "sha256": "52a6f6195ab537655c6b665fe3e7b6ca0214c422327df048800168354ed3620c",
   "outputs": [
     "*.schema.json",
     "vectors.json",
