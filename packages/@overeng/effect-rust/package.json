@@ -31,6 +31,7 @@
     }
   },
   "dependencies": {
+    "@overeng/schema-codegen": "workspace:^",
     "effect": "4.1.0"
   },
   "devDependencies": {

@@ -2270,7 +2270,34 @@
       "unboundedFiles": []
     },
     {
-
+      "collectionTarget": "effect_utils//packages/@overeng/schema-codegen-swift:test_collect",
+      "excludes": [],
+      "packageName": "schema-codegen-swift",
+      "packagePath": "packages/@overeng/schema-codegen-swift",
+      "runner": "vitest",
+      "selectedTestFiles": ["src/mod.unit.test.ts"],
+      "sourceOwners": {},
+      "target": "effect_utils//packages/@overeng/schema-codegen-swift:test",
+      "taskName": "test:schema-codegen-swift",
+      "testFiles": ["src/mod.unit.test.ts"],
+      "unboundedAfter": [],
+      "unboundedFiles": []
+    },
+    {
+      "collectionTarget": "effect_utils//packages/@overeng/schema-codegen:test_collect",
+      "excludes": [],
+      "packageName": "schema-codegen",
+      "packagePath": "packages/@overeng/schema-codegen",
+      "runner": "vitest",
+      "selectedTestFiles": ["src/lower.unit.test.ts"],
+      "sourceOwners": {},
+      "target": "effect_utils//packages/@overeng/schema-codegen:test",
+      "taskName": "test:schema-codegen",
+      "testFiles": ["src/lower.unit.test.ts"],
+      "unboundedAfter": [],
+      "unboundedFiles": []
+    },
+    {
       "collectionTarget": "effect_utils//packages/@overeng/tui-core:test_collect",
       "excludes": [],
       "packageName": "tui-core",
