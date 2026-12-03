@@ -1,11 +1,20 @@
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { Schema } from 'effect'
 import { describe, expect, it } from 'vitest'
 import { contract, group } from '../conformance/contract.ts'
 import { accepts, acceptsVector, makeVectors, type Vector } from './conformance.ts'
 import { lowerDocument, emit } from './ir.ts'
+import { generate } from './generate.ts'
 
 describe('closed contract compiler', () => {
+  it('enforces exact-byte generated freshness in the normal test lane', () => {
+    generate(contract, {
+      out: fileURLToPath(new URL('../conformance/SwiftFixture', import.meta.url)),
+      runtimePath: '../../../../..', check: true,
+      inputs: { 'contract.ts': readFileSync(new URL('../conformance/contract.ts', import.meta.url), 'utf8') },
+    })
+  })
   it('checks every committed valid and invalid golden vector', () => {
     const vectors: Vector[] = JSON.parse(readFileSync(new URL('../conformance/SwiftFixture/Tests/ConformanceTests/vectors.json', import.meta.url), 'utf8'))
     expect(vectors).toEqual(makeVectors(contract))

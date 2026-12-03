@@ -59,6 +59,10 @@
   ],
   "neutral": [
     {
+      "task": "test:effect-swift",
+      "rationale": "Pure RpcGroup projection, closed wire algebra, deterministic Swift source emission and JSON golden-vector contracts; native SwiftPM conformance is a separate fixture command."
+    },
+    {
       "task": "test:alchemy-github:unbounded",
       "rationale": "Credentialed sandbox provider lifecycle lane plus manual read-only App adoption; no platform-specific behavior. The sandbox CI gate fails closed when enabled without credentials."
     },
