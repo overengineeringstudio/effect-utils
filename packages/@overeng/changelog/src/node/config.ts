@@ -1,4 +1,5 @@
 import type { AnnotationTheme } from '../annotations.ts'
+import type { ChangelogProjection } from '../compiler.ts'
 import type { ChangelogContract, ColorScheme } from '../contract.ts'
 
 /** A viewport the renderer captures every screenshot at. */
@@ -16,6 +17,8 @@ export interface ChangelogConfig<Text, Fields> {
   readonly root: string
   /** Directory of authored entries. Default `.changelog`. */
   readonly changelogDirectory?: string | undefined
+  /** Named publication boundaries selected by CLI/build callers; never product-specific in core. */
+  readonly projections?: Readonly<Record<string, ChangelogProjection<Text, Fields>>> | undefined
   /** Product source globs that need an entry when they change (enforcement). */
   readonly sourcePaths: ReadonlyArray<string>
   readonly screenshots: {

@@ -119,6 +119,24 @@ describe('checkChangelog coverage', () => {
     }),
   )
 
+  it.effect('does not count a renamed entry as coverage for source changes', () =>
+    Effect.gen(function* () {
+      const { git, write, config } = makeRepo()
+      git('mv', 'app/.changelog/2026-11-20-chat.ts', 'app/.changelog/2026-11-23-chat-v2.ts')
+      write('app/src/chat.ts', 'v2\n')
+      const changes = yield* collectGitChanges({ root: config.root, base: 'main' }).pipe(
+        Effect.provide(NodeServices.layer),
+      )
+      expect(changes.changedFiles).toContainEqual({
+        path: '.changelog/2026-11-23-chat-v2.ts',
+        status: 'M',
+      })
+      const error = yield* Effect.flip(check(config))
+      expect(error._tag).toBe('ChangelogCheckError')
+      expect(error.message).toContain('src/chat.ts')
+    }),
+  )
+
   it.effect('passes with a new entry, or with a waiver line', () =>
     Effect.gen(function* () {
       const covered = makeRepo()

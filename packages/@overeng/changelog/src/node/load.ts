@@ -11,6 +11,8 @@ import {
   compileChangelog,
   decodeScreenshotRecord,
   identityFromFilename,
+  includesProjectedEntry,
+  type ChangelogProjection,
   type EntryRegistration,
   type ScreenshotRecord,
 } from '../compiler.ts'
@@ -223,21 +225,43 @@ export const buildChangelog = Effect.fn('changelog.build')(function* <Text, Fiel
   config,
   machineVersion,
   unrendered = 'fail',
+  projection,
 }: {
   readonly config: ChangelogConfig<Text, Fields>
   readonly machineVersion: string
+  readonly projection?: ChangelogProjection<Text, Fields> | 'all' | undefined
   /**
    * `omit` publishes entries whose screenshot is not rendered yet without one. Only for the
    * build the renderer itself drives; the changelog check still fails on unrendered images.
    */
   readonly unrendered?: 'fail' | 'omit' | undefined
 }) {
+  if (projection === undefined && Object.keys(config.projections ?? {}).length > 0) {
+    return yield* new ChangelogCompileError({
+      message:
+        'configured projections require an explicit projection; choose a configured projection or use projection: "all" (--projection all) to publish the full manifest',
+    })
+  }
+  const selectedProjection = projection === 'all' ? undefined : projection
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
   const { screenshots } = yield* changelogPaths(config)
   const assets: ChangelogAsset[] = []
   const registrations: EntryRegistration<Text, Fields>[] = []
   for (const entry of yield* discoverEntries(config)) {
+    const included = yield* Effect.try({
+      try: () =>
+        includesProjectedEntry({
+          source: entry.source,
+          file: entry.file,
+          projection: selectedProjection,
+        }),
+      catch: (error) =>
+        error instanceof ChangelogCompileError
+          ? error
+          : new ChangelogCompileError({ message: String(error) }),
+    })
+    if (included === false) continue
     if (entry.source.screenshot === undefined) {
       registrations.push({ file: entry.file, source: entry.source })
       continue

@@ -72,15 +72,22 @@ export const collectGitChanges = Effect.fn('changelog.collectGitChanges')(functi
   const mergeBase = (yield* git({ cwd: root, args: ['merge-base', base, 'HEAD'] })).trim()
   const diff = yield* git({
     cwd: root,
-    args: ['diff', '--name-status', '--no-renames', '--relative', mergeBase],
+    args: ['diff', '--name-status', '--find-renames', '--relative', mergeBase],
   })
   const untracked = yield* git({ cwd: root, args: ['ls-files', '--others', '--exclude-standard'] })
   const log = yield* git({ cwd: root, args: ['log', '--format=%B%x1e', `${mergeBase}..HEAD`] })
   const changedFiles: ChangedFile[] = []
   for (const line of diff.split('\n')) {
-    const [status, path] = line.split('\t')
+    const [status, path, destination] = line.split('\t')
     if (status === undefined || path === undefined) continue
-    changedFiles.push({ path, status: status === 'A' ? 'A' : status === 'D' ? 'D' : 'M' })
+    if (
+      (status.startsWith('R') === true || status.startsWith('C') === true) &&
+      destination !== undefined
+    ) {
+      changedFiles.push({ path, status: 'M' }, { path: destination, status: 'M' })
+    } else {
+      changedFiles.push({ path, status: status === 'A' ? 'A' : status === 'D' ? 'D' : 'M' })
+    }
   }
   for (const path of untracked.split('\n')) {
     if (path !== '') changedFiles.push({ path, status: 'A' })

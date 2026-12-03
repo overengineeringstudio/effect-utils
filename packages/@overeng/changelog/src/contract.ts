@@ -1,4 +1,4 @@
-import { Schema } from 'effect'
+import { JsonSchema, Schema, SchemaAST } from 'effect'
 
 /**
  * Structured changelog contract shared by every product.
@@ -144,7 +144,7 @@ export type Entry<Text, Fields> = {
   readonly date: string
   readonly title: Text
   readonly summary: Text
-  readonly screenshot?: PublishedScreenshot<Text> | undefined
+  readonly screenshot?: PublishedScreenshot<Text>
 } & Fields
 
 /** Versioned manifest shipped beside each build. */
@@ -223,12 +223,61 @@ export interface ChangelogContract<Text, Fields> {
   readonly encodeManifestJson: (manifest: Manifest<Text, Fields>) => string
 }
 
+/** A product field cannot be represented faithfully in the JSON manifest contract. */
+export class ChangelogContractError extends Schema.TaggedError<ChangelogContractError>()(
+  'ChangelogContractError',
+  { field: Schema.String, message: Schema.String },
+) {}
+
+/** Walks the encoded shape, including lazy cycles, before JSON can turn undefined into null. */
+const admitsUndefined = ({
+  ast,
+  seen = new Set<SchemaAST.AST>(),
+}: {
+  readonly ast: SchemaAST.AST
+  readonly seen?: Set<SchemaAST.AST>
+}): boolean => {
+  if (seen.has(ast) === true) return false
+  seen.add(ast)
+  const visit = (child: SchemaAST.AST): boolean => admitsUndefined({ ast: child, seen })
+  switch (ast._tag) {
+    case 'Undefined':
+    case 'Void':
+    case 'Unknown':
+    case 'Any':
+      return true
+    case 'Union':
+      return ast.types.some(visit)
+    case 'Objects':
+      return (
+        ast.propertySignatures.some((property) => visit(property.type)) ||
+        ast.indexSignatures.some((index) => visit(index.type))
+      )
+    case 'Arrays':
+      return ast.elements.some(visit) || ast.rest.some(visit)
+    case 'Suspend':
+      return visit(ast.thunk())
+    case 'Declaration':
+      return ast.typeParameters.some(visit)
+    default:
+      return false
+  }
+}
+
 /** Builds the authored-entry, published-entry and manifest schemas for one product. */
 export const makeChangelogContract = <Text, const Fields extends Schema.Struct.Fields>({
   product,
   text,
   fields,
 }: ChangelogProduct<Text, Fields>): ChangelogContract<Text, Schema.Struct.Type<Fields>> => {
+  for (const [field, schema] of [['text', text] as const, ...Object.entries(fields)]) {
+    if (admitsUndefined({ ast: SchemaAST.toEncoded(schema.ast) }) === true) {
+      throw new ChangelogContractError({
+        field,
+        message: `product field "${field}" admits undefined; use Schema.optionalKey instead of Schema.optional or UndefinedOr for JSON manifest fields`,
+      })
+    }
+  }
   const EntrySource = Schema.Struct({
     title: text,
     summary: text,
@@ -241,7 +290,7 @@ export const makeChangelogContract = <Text, const Fields extends Schema.Struct.F
     title: text,
     summary: text,
     ...fields,
-    screenshot: Schema.optional(makePublishedScreenshot(text)),
+    screenshot: Schema.optionalKey(makePublishedScreenshot(text)),
   }) as unknown as Schema.Codec<Entry<Text, Schema.Struct.Type<Fields>>, unknown>
   const Manifest = Schema.Struct({
     schemaVersion: Schema.Literal(1),
@@ -267,3 +316,20 @@ export const makeChangelogContract = <Text, const Fields extends Schema.Struct.F
 
 /** Public filename of the versioned manifest beside each build. */
 export const CHANGELOG_MANIFEST_FILENAME = 'changelog.v1.json' as const
+
+/** Public filename of the product-specialized, draft 2020-12 manifest schema. */
+export const CHANGELOG_SCHEMA_FILENAME = 'changelog.v1.schema.json' as const
+
+/** Portable JSON Schema for the exact encoded product manifest, including strict object keys. */
+export const manifestJsonSchema = <Text, Fields>(
+  contract: ChangelogContract<Text, Fields>,
+): JsonSchema.JsonSchema => {
+  const document = Schema.toJsonSchemaDocument(contract.Manifest, {
+    onExcessProperty: 'error',
+  })
+  return {
+    $schema: JsonSchema.META_SCHEMA_URI_DRAFT_2020_12,
+    ...document.schema,
+    $defs: document.definitions,
+  }
+}
