@@ -1,0 +1,10 @@
+{
+  "generated": true,
+  "generator": "effect-swift-ir/1",
+  "effect": "4.1.0",
+  "sha256": "3ce62f995c36a1e7649e89a18a5c4cdaf908fb7c3d951cc760f5da5edc69b6a1",
+  "inputs": [
+    "contract.ts"
+  ],
+  "vectors": 19
+}

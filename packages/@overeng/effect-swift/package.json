@@ -1,0 +1,35 @@
+{
+  "$genie": {
+    "source": "package.json.genie.ts",
+    "warning": "DO NOT EDIT - changes will be overwritten",
+    "workspaceClosureDirs": [
+      "packages/@overeng/effect-swift"
+    ]
+  },
+  "name": "@overeng/effect-swift",
+  "version": "0.1.0",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./src/mod.ts",
+      "default": "./src/mod.ts"
+    }
+  },
+  "scripts": {
+    "generate": "bun conformance/generate.ts",
+    "generate:check": "bun conformance/generate.ts --check",
+    "test": "vitest run",
+    "test:conformance": "bun conformance/check.ts",
+    "test:swift": "swift test --package-path conformance/SwiftFixture"
+  },
+  "devDependencies": {
+    "@types/node": "26.5.0",
+    "effect": "4.1.0",
+    "typescript": "7.0.2",
+    "vitest": "5.0.3"
+  },
+  "peerDependencies": {
+    "effect": "^4.1.0"
+  }
+}

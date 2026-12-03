@@ -37,6 +37,7 @@ export const internalPackages = [
   'effect-rust-fixture-consumer',
   'effect-schema-form',
   'effect-schema-form-aria',
+  'effect-swift',
   'genie',
   'genie-fractal',
   // arn:lmig:smalltalk:2026-10-26-genie-fractal-alias — temporary compatibility package.

@@ -1,0 +1,325 @@
+[
+  {
+    "name": "Example.Run.request.0",
+    "operation": "Example.Run",
+    "channel": "request",
+    "valid": true,
+    "value": {
+      "commandId": "00000000-0000-4000-8000-000000000000",
+      "sequence": 1,
+      "payload": {}
+    }
+  },
+  {
+    "name": "Example.Run.success.0",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": true,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Success",
+        "value": {
+          "state": {
+            "_tag": "queued",
+            "jobId": "00000000-0000-4000-8000-000000000000"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.success.1",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": true,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Success",
+        "value": {
+          "state": {
+            "_tag": "running",
+            "jobId": "00000000-0000-4000-8000-000000000000"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.success.2",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": true,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Success",
+        "value": {
+          "state": {
+            "_tag": "blocked",
+            "blockedBy": "00000000-0000-4000-8000-000000000000",
+            "reason": "00000000-0000-4000-8000-000000000000"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.success.3",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": true,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Success",
+        "value": {
+          "state": {
+            "_tag": "failed",
+            "errorClass": "00000000-0000-4000-8000-000000000000",
+            "retryable": true,
+            "failedAt": "00000000-0000-4000-8000-000000000000"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.success.4",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": true,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Success",
+        "value": {
+          "state": {
+            "_tag": "failed",
+            "errorClass": "00000000-0000-4000-8000-000000000000",
+            "retryable": false,
+            "failedAt": "00000000-0000-4000-8000-000000000000"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.success.5",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": true,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Success",
+        "value": {
+          "state": {
+            "_tag": "done",
+            "revision": 0
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.failure.0",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": true,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Failure",
+        "error": {
+          "_tag": "Unavailable",
+          "correlationId": "attempt-1",
+          "retryable": true,
+          "retryAfter": 0
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.failure.1",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": true,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Failure",
+        "error": {
+          "_tag": "Forbidden",
+          "correlationId": "attempt-1",
+          "retryable": false,
+          "reason": "device"
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.failure.2",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": true,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Failure",
+        "error": {
+          "_tag": "Forbidden",
+          "correlationId": "attempt-1",
+          "retryable": false,
+          "reason": "operation"
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.failure.3",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": true,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Failure",
+        "error": {
+          "_tag": "Forbidden",
+          "correlationId": "attempt-1",
+          "retryable": false,
+          "reason": "edge"
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.wrong-version",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": false,
+    "value": {
+      "version": 1,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Success",
+        "value": {
+          "state": {
+            "_tag": "queued",
+            "jobId": "00000000-0000-4000-8000-000000000000"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.empty-correlation",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": false,
+    "value": {
+      "version": 2,
+      "correlationId": "",
+      "result": {
+        "_tag": "Success",
+        "value": {
+          "state": {
+            "_tag": "queued",
+            "jobId": "00000000-0000-4000-8000-000000000000"
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.missing-result",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": false,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1"
+    }
+  },
+  {
+    "name": "Example.Run.unknown-result",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": false,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Future"
+      }
+    }
+  },
+  {
+    "name": "Example.Run.wrong-success",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": false,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Success",
+        "value": false
+      }
+    }
+  },
+  {
+    "name": "Example.Run.mismatched-correlation",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": false,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Failure",
+        "error": {
+          "_tag": "Unauthorized",
+          "correlationId": "other"
+        }
+      }
+    }
+  },
+  {
+    "name": "Example.Run.invalid-request",
+    "operation": "Example.Run",
+    "channel": "request",
+    "valid": false,
+    "value": null
+  },
+  {
+    "name": "Example.Run.future-error",
+    "operation": "Example.Run",
+    "channel": "response",
+    "valid": true,
+    "value": {
+      "version": 2,
+      "correlationId": "attempt-1",
+      "result": {
+        "_tag": "Failure",
+        "error": {
+          "_tag": "FutureFailure",
+          "correlationId": "attempt-1",
+          "extra": 1
+        }
+      }
+    }
+  }
+]

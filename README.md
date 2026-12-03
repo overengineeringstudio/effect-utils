@@ -115,6 +115,26 @@ this part-1 inventory guard does not replace that consumer proof.
 
 ## Packages
 
+### Effect Schema → Swift contracts
+
+This is an experimental contract-level IR bakeoff, not a second production
+schema-codegen convention. Its convergence target is
+[PR #2019](https://github.com/overengineeringstudio/effect-utils/pull/2019):
+merge operation/state/version metadata and open-response codecs above
+`schema-codegen` / `schema-codegen-swift`, with runtime support in OverengKit.
+
+`@overeng/effect-swift` lowers an Effect 4.1 `RpcGroup` into a closed, versioned
+wire IR, then composes emitters. The initial emitter produces Codable models,
+transport-neutral operation codecs, valid/invalid golden vectors and a SwiftPM
+conformance fixture. Unsupported JSON Schema features fail compilation.
+
+The root SwiftPM product `EffectContract` provides the v2 envelope, correlation
+identity, unknown-tag preservation and a validator over the same wire algebra.
+It does not install an RPC runtime or choose a transport. Run the package's
+`generate`, `generate:check`, `test` and `test:swift` scripts after materializing
+the repository's declared dependency environment.
+
+
 ### SCG Discord signer
 
 `@overeng/scg-discord` is a Bun/Effect adapter for the shared `@overeng/scg-protocol`
