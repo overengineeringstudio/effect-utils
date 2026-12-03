@@ -288,7 +288,7 @@ public struct ControllableMacro: MemberMacro, ExtensionMacro {
                 """)
                 if let refetch = operation.refetch {
                     let refetchName = literal(refetch)
-                    registrations.append("runtime.registerCommand(\(refetchName), description: \(literal("Refetch " + operation.name)), input: \(operation.inputType).self, output: TaskRef.self) { [unowned runtime] input in runtime.refetch(\(name), input: input, value: (\(value)).self) }")
+                    registrations.append("runtime.registerCommand(\(refetchName), description: \(literal("Refetch " + operation.name)), input: \(operation.inputType).self, output: TaskRef.self\(error)) { [unowned runtime] input in runtime.refetch(\(name), input: input, value: (\(value)).self) }")
                     commands.append("""
                     public func \(refetch)(\(operation.signature)) throws -> Receipt<TaskRef> {
                         try model.control.invoke(\(refetchName), input: \(operation.inputValue), output: TaskRef.self)
@@ -353,6 +353,11 @@ public struct ControllableMacro: MemberMacro, ExtensionMacro {
         members.append("public var queries: Queries { Queries(model: self) }")
         members.append("""
         private func task(_ name: String? = nil, key: String? = nil, optimistic: OptimisticPatch? = nil, work: @escaping @MainActor (ControlTaskContext) async throws -> Void, rollback: @escaping @MainActor () -> Void = {}) -> TaskRef {
+            control.task(name, key: key, optimistic: optimistic, work: work, rollback: rollback)
+        }
+        """)
+        members.append("""
+        private func task<Result: Encodable & Sendable>(_ name: String? = nil, key: String? = nil, optimistic: OptimisticPatch? = nil, work: @escaping @MainActor (ControlTaskContext) async throws -> Result, rollback: @escaping @MainActor () -> Void = {}) -> TaskRef {
             control.task(name, key: key, optimistic: optimistic, work: work, rollback: rollback)
         }
         """)

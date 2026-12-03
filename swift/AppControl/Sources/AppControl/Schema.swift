@@ -183,20 +183,21 @@ public struct ControlError: Error, ControlSchemaValue, Equatable, CustomStringCo
                  "required": .array([.string("tag"), .string("message")]), "additionalProperties": .bool(false)])
     }
     static func wrap(_ failure: any Error, schema: JSON? = nil) -> ControlError {
+        let message = (failure as? ControlError)?.message ?? (failure as? any ControlFailure)?.message ?? String(describing: failure)
         do {
             if let error = failure as? ControlError {
                 if let schema, let data = error.data { try Schema.validate(data, against: schema) }
                 return error
             }
-            if let error = failure as? any ControlFailure {
+            if let error = failure as? any ControlFailure, let schema {
                 let data = try JSON.encode(error)
                 try Schema.validate(data, against: type(of: error).controlSchema)
-                if let schema { try Schema.validate(data, against: schema) }
+                try Schema.validate(data, against: schema)
                 return ControlError(error.tag, error.message, data: data)
             }
-            return ControlError("CommandFailed", String(describing: failure))
+            return ControlError("TaskFailed", message)
         } catch {
-            return ControlError("InvalidError", "Domain error does not match the declared error schema")
+            return ControlError("TaskFailed", message)
         }
     }
 }

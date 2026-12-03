@@ -10,7 +10,7 @@ import Testing
     var tag: String { _tag }
 }
 
-@Controllable(app: "lifecycle")
+@Controllable(app: "lifecycle", errors: Rejected.self)
 @MainActor @Observable private final class LifecycleModel {
     private var stars: [String: Bool] = [:]
     private var applies = 0

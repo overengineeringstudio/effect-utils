@@ -23,7 +23,10 @@ import Observation
 
     public func commit(_ update: (inout State) -> Void) {
         update(&committed)
+        // An authoritative write from a task absorbs that task's transform into base state.
+        if let id = ControlTaskScope.overlayID { overlays.removeAll { $0.id == id } }
         rebuild()
+        ControlTaskScope.publishAuthoritative?()
     }
 
     public func patch(_ apply: @escaping @MainActor (inout State) -> Void) -> OptimisticPatch {

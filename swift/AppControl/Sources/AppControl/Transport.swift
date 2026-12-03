@@ -76,10 +76,10 @@ struct OwnerConfiguration: Sendable {
                 while !Task.isCancelled {
                     let request: JSON
                     do { request = try await receive() }
-                    catch is DecodingError { try await send(errorReply(id: .null, error: ControlError("ParseError", "Invalid JSON"))); continue }
+                    catch is DecodingError { try await send(Self.errorReply(id: .null, error: ControlError("ParseError", "Invalid JSON"))); continue }
                     guard request["jsonrpc"] == .string("2.0"), let method = request["method"].text,
                           request["id"].text != nil || request["id"].number != nil else {
-                        try await send(errorReply(id: request["id"], error: ControlError("InvalidRequest", "Invalid JSON-RPC request")))
+                        try await send(Self.errorReply(id: request["id"], error: ControlError("InvalidRequest", "Invalid JSON-RPC request")))
                         continue
                     }
                     if method == "app.wait" || method == "app.idle" {
@@ -113,10 +113,10 @@ struct OwnerConfiguration: Sendable {
         do {
             let result = try await runtime.dispatch(method, params: request.fields?["params"] ?? .object([:]))
             reply = .object(["jsonrpc": .string("2.0"), "id": request["id"], "result": result])
-        } catch { reply = errorReply(id: request["id"], error: ControlError.wrap(error)) }
+        } catch { reply = Self.errorReply(id: request["id"], error: ControlError.wrap(error)) }
         try await send(reply)
     }
-    private func errorReply(id: JSON, error: ControlError) -> JSON {
+    static func errorReply(id: JSON, error: ControlError) -> JSON {
         let code: Int
         switch error.tag {
         case "ParseError": code = -32700
@@ -126,7 +126,7 @@ struct OwnerConfiguration: Sendable {
         case "InternalError": code = -32603
         default: code = -32000
         }
-        var data: [String: JSON] = ["tag": .string(error.tag)]
+        var data: [String: JSON] = ["tag": .string(error.tag), "message": .string(error.message)]
         if let payload = error.data { data["data"] = payload }
         return .object(["jsonrpc": .string("2.0"), "id": id, "error": .object([
             "code": .number(Double(code)), "message": .string(error.message), "data": .object(data)])])

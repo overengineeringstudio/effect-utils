@@ -70,13 +70,13 @@ import Testing
     /// Async queries use the app default schema.
     @Query private func detail() async throws(DefaultFault) -> Int { throw DefaultFault(_tag: "Default", message: "Default query", id: "one") }
     /// Async queries can override the default.
-    @Query(errors: SpecificFault.self) private func specific() async throws(SpecificFault) -> Int { throw SpecificFault(_tag: "Specific", message: "Specific query", code: 7) }
+    @Query(refetch: "refreshSpecific", errors: SpecificFault.self) private func specific() async throws(SpecificFault) -> Int { throw SpecificFault(_tag: "Specific", message: "Specific query", code: 7) }
     /// Projected queries inherit their source's failure schema.
     @Query(project: specific) private func projected(_ value: Int) -> Int { value + 1 }
 }
 
 @Suite @MainActor struct ParityTests {
-    @Test func changedInputReplacesOverlayAndSerializesBehindPriorWork() async throws {
+    @Test func changedInputStacksOverlayAndSerializesBehindPriorWork() async throws {
         let gate = WorkGate()
         let model = ParityModel(gate: gate)
         let first = try model.commands.write(key: "same", value: 1).result
@@ -160,7 +160,7 @@ import Testing
 
     @Test func appDefaultsAndDeclarationOverridesValidateErrorsAndDescribeSchemas() async throws {
         let model = ParityModel(gate: WorkGate())
-        for (command, tag) in [("reject", "Default"), ("rejectSpecific", "Specific"), ("rejectInvalid", "InvalidError")] {
+        for (command, tag) in [("reject", "Default"), ("rejectSpecific", "Specific"), ("rejectInvalid", "TaskFailed")] {
             do {
                 _ = try await model.control.dispatch("app.invoke", params: .object(["name": .string(command)]))
                 Issue.record("Expected failure")
@@ -176,6 +176,14 @@ import Testing
             if case .failure(let error, _) = value { #expect(error.data != nil) }
             else { Issue.record("Expected typed async failure") }
         }
+        let lazy = try #require(model.control.latestTask(command: "specific.fetch"))
+        #expect(lazy.error?.tag == "Specific")
+        #expect(lazy.error?.data?["code"] == .number(7))
+        _ = try model.commands.refreshSpecific()
+        _ = try await model.control.dispatch("app.idle")
+        let refreshed = try #require(model.control.latestTask(command: "specific.fetch"))
+        #expect(refreshed.error?.tag == "Specific")
+        #expect(refreshed.error?.data?["code"] == .number(7))
         await model.control.stop()
     }
 

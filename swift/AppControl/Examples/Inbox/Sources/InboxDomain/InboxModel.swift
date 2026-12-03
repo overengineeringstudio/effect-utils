@@ -20,6 +20,9 @@ import AppControl
     private var badges = FolderBadges(work: 0, personal: 0)
     private var unreadCount = 0
     private let starState: ControlState<[String: Bool]>
+    private let probe = ControlState(ProbeState())
+    private let probes = ProbeServer()
+    private var probeAttempts: [ProbeAttempt] = []
 
     public init() throws {
         guard let fixtures = Bundle.module.url(forResource: "Fixtures", withExtension: nil) else {
@@ -145,6 +148,79 @@ import AppControl
             self.starState.commit { $0[id] = starred }
         }
     }
+
+    /// Conformance probe: task failures that violate the declared RemoteError shape.
+    @Command private func probeTaskFailure(mode: ProbeFailureMode) -> TaskRef {
+        task { _ in throw ProbeFailure(mode: mode) }
+    }
+    /// Conformance probe: cached query failures use the same validated error boundary.
+    @Query private func probeQueryFailure(mode: ProbeFailureMode) async throws -> Detail {
+        throw ProbeFailure(mode: mode)
+    }
+    /// State-transform overlays and started network attempts for portable conformance.
+    @Query private var probeState: ProbeState {
+        var result = probe.value
+        result.attempts = probeAttempts
+        return result
+    }
+    /// Server cache with an explicitly gated fetch.
+    @Query private func probeServer(key: String) async throws -> ProbeRecord {
+        try await probes.fetch(key: key)
+    }
+    /// Render server records plus still-pending local overlays.
+    @Query(project: probeServer) private func probeView(_ record: ProbeRecord, key: String) -> ProbeRecord {
+        var result = record
+        result.values += probe.value.values[key] ?? []
+        return result
+    }
+    /// Resolve a retained task's terminal outcome through a cancellable notification subscription.
+    @Query private func probeTaskOutcome(taskId: ProbePositiveInt) async throws -> ProbeTaskOutcome {
+        let outcome = try await control.taskOutcome(taskId.value)
+        guard let status = ProbeTaskStatus(rawValue: outcome.status) else { preconditionFailure("Task outcome must be terminal") }
+        return ProbeTaskOutcome(status: status)
+    }
+    /// Release one explicitly numbered call, including an outcome queued before call start.
+    @Command private func probeRelease(channel: ProbeChannel, key: String, call: ProbePositiveInt, ok: Bool) {
+        probes.release(channel: channel, key: key, call: call.value, ok: ok)
+    }
+    /// Gated keyed save; server persistence optionally lands through a child refetch.
+    @Command private func probeSave(key: String, value: String, refetch: Bool) -> TaskRef {
+        task(key: key, optimistic: probe.patch { $0.values[key, default: []].append(value) }) { context in
+            context.update {
+                self.probeAttempts.append(ProbeAttempt(key: key, value: value, idempotencyKey: context.idempotencyKey))
+            }
+            try await self.probes.save(key: key, value: value, refetch: refetch)
+            if refetch {
+                context.refetch { self.refetchProbeServer(key: key) }
+            } else {
+                self.probe.commit { $0.values[key, default: []].append(value) }
+            }
+        }
+    }
+
+    /// One accepted intent refreshes two sources under the same optimistic overlay.
+    @Command private func probeSavePair(key: String, otherKey: String, value: String) -> TaskRef {
+        task(key: key, optimistic: probe.patch {
+            $0.values[key, default: []].append(value)
+            $0.values[otherKey, default: []].append(value)
+        }) { context in
+            context.update {
+                self.probeAttempts.append(ProbeAttempt(key: key, value: value, idempotencyKey: context.idempotencyKey))
+            }
+            try await self.probes.savePair(key: key, otherKey: otherKey, value: value)
+            context.refetch { self.refetchProbeServer(key: key) }
+            context.refetch { self.refetchProbeServer(key: otherKey) }
+        }
+    }
+
+    /// Capture every committed frame while synchronously releasing a batch of numbered gates.
+    @Command private func probeReleaseBatch(releases: [ProbeRelease], taskIds: [ProbePositiveInt], keys: [String]) -> TaskRef {
+        task { _ in
+            let capture = ProbeBatchCapture(control: self.control, server: self.probes, taskIds: taskIds.map(\.value), keys: keys)
+            return try await capture.run(releases: releases)
+        }
+    }
+
 
     private func update(_ id: String, _ body: (inout Item) -> Void) throws {
         guard let index = records.firstIndex(where: { $0.id == id }) else {

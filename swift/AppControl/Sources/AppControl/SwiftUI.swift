@@ -31,11 +31,13 @@ import UIKit
     }
 }
 
-@MainActor private final class ConnectionLifetime {
+@MainActor final class ConnectionLifetime {
     private var connection: Task<Void, Never>?
     private var restartRequested = false
+    private var control: AppControl?
 
     func start(_ model: any ControlModel) {
+        control = model.control
         if let connection {
             restartRequested = connection.isCancelled
             return
@@ -44,7 +46,6 @@ import UIKit
             do { try await control.run() }
             catch is CancellationError {}
             catch { NSLog("AppControl: %@", String(describing: error)) }
-            await control.stop()
             guard let self else { return }
             self.connection = nil
             if self.restartRequested {
@@ -55,7 +56,18 @@ import UIKit
     }
 
     func stop() { restartRequested = false; connection?.cancel() }
-    deinit { connection?.cancel() }
+    func close() async {
+        stop()
+        await connection?.value
+        await control?.stop()
+        control = nil
+    }
+
+    deinit {
+        connection?.cancel()
+        let control = control
+        Task { @MainActor in await control?.stop() }
+    }
 }
 
 @MainActor private struct ControlledScene<Content: Scene, Model: ControlModel>: Scene {
@@ -79,7 +91,7 @@ import UIKit
 }
 
 extension Scene {
-    /// Enables development control for this scene. The scene owns cancellation.
+    /// The scene owns the app scope. Backgrounding detaches only the Debug transport.
     @MainActor public func appControl<Model: ControlModel>(_ model: Model) -> some Scene {
         ControlledScene(content: self, model: model)
     }

@@ -90,4 +90,42 @@ import AppControl
         #expect(tasks["value"].elements?.count == 1)
         await model.control.stop()
     }
+    @Test func outcomeProbeFindsOlderRetainedTaskAndRejectsNonPositiveIdentifiers() async throws {
+        let model = try InboxModel()
+        let first = try model.commands.probeTaskFailure(mode: .undeclared).result
+        _ = try model.commands.probeTaskFailure(mode: .invalidData)
+        _ = try await model.control.dispatch("app.idle")
+        let frame = try await model.control.dispatch("app.wait", params: .object([
+            "query": .string("probeTaskOutcome"), "input": .object(["taskId": .number(Double(first.id))]),
+            "predicate": .object(["pointer": .string("/_tag"), "op": .string("equals"), "value": .string("Success")]),
+        ]))
+        #expect(frame["value"]["value"]["status"] == .string("failed"))
+        for (method, params) in [
+            ("app.query", JSON.object(["name": .string("probeTaskOutcome"), "input": .object(["taskId": .number(0)])])),
+            ("app.invoke", JSON.object(["name": .string("probeRelease"), "input": .object([
+                "channel": .string("save"), "key": .string("one"), "call": .number(0), "ok": .bool(true),
+            ])])),
+        ] {
+            do { _ = try await model.control.dispatch(method, params: params); Issue.record("Expected invalid positive integer") }
+            catch { #expect((error as? ControlError)?.tag == "InvalidInput") }
+        }
+        await model.control.stop()
+    }
+
+    @Test func fallbackProbesPreserveMessagesAndOmitInvalidPayloads() async throws {
+        let model = try InboxModel()
+        for mode in [ProbeFailureMode.undeclared, .invalidData] {
+            let message = mode == .undeclared ? "Probe undeclared failure" : "Probe invalid data"
+            _ = try model.commands.probeTaskFailure(mode: mode)
+            _ = model.queries.probeQueryFailure(mode: mode)
+            _ = try await model.control.dispatch("app.idle")
+            let error = try #require(model.control.latestTask(command: "probeTaskFailure")?.error)
+            #expect(error == ControlError("TaskFailed", message))
+            if case .failure(let failure, _) = model.queries.probeQueryFailure(mode: mode).value {
+                #expect(failure == error)
+            } else { Issue.record("Expected probe query failure") }
+            #expect(model.control.latestTask(command: "probeQueryFailure.fetch")?.error == error)
+        }
+        await model.control.stop()
+    }
 }

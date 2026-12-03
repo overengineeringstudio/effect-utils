@@ -56,11 +56,37 @@ struct RemoteConfiguration: Decodable {
     let starFailure: ControlError
 }
 
-@ControlSchema public struct InboxFailure: ControlFailure {
+public struct InboxFailure: ControlFailure {
     public let _tag: String
     public let message: String
     public let id: String
     public var tag: String { _tag }
+    public static var controlSchema: JSON {
+        Schema.object([
+            "_tag": .object(["type": .string("string"), "enum": .array(["ItemNotFound", "RemoteRejected"].map(JSON.string))]),
+            "message": String.controlSchema,
+            "id": String.controlSchema,
+        ])
+    }
+}
+
+@ControlSchema public enum ProbeFailureMode: String, Codable {
+    case undeclared
+    case invalidData = "invalid-data"
+}
+
+/// Deliberately violates the declared InboxFailure contract for conformance probes.
+@ControlSchema struct ProbeFailure: ControlFailure {
+    let _tag: String
+    let message: String
+    let id: Int?
+    var tag: String { _tag }
+
+    init(mode: ProbeFailureMode) {
+        _tag = mode == .undeclared ? "ProbeUndeclared" : "RemoteRejected"
+        message = mode == .undeclared ? "Probe undeclared failure" : "Probe invalid data"
+        id = mode == .undeclared ? nil : 404
+    }
 }
 
 /// The fixture-backed server is independent from the local optimistic view model.
