@@ -181,17 +181,34 @@ describe('changelog CLI', () => {
     Effect.scoped(
       Effect.gen(function* () {
         const { root, file } = yield* fixture()
-        for (const args of [
-          ['build', '--config', file, '--version', 'test', '--out', `${root}/out`],
-          ['build', '--config', `${root}/missing.mjs`, '--version', 'test', '--out', `${root}/out`],
-          ['build', '--config', file, '--out', `${root}/out`],
+        for (const { args, diagnostic } of [
+          {
+            args: ['build', '--config', file, '--version', 'test', '--out', `${root}/out`],
+            diagnostic: 'configured projections require an explicit projection',
+          },
+          {
+            args: [
+              'build',
+              '--config',
+              `${root}/missing.mjs`,
+              '--version',
+              'test',
+              '--out',
+              `${root}/out`,
+            ],
+            diagnostic: 'cannot load config',
+          },
+          {
+            args: ['build', '--config', file, '--out', `${root}/out`],
+            diagnostic: 'Missing required flag: --version',
+          },
         ]) {
           const result = yield* executeCli(args)
           expect(result.code).not.toBe(0)
           const output = result.stdout + result.stderr
           expect(output).not.toMatch(/\n\s+at /)
           expect(output).not.toContain('FiberFailure')
-          expect(output).toMatch(/projection|cannot load config|version/)
+          expect(output).toContain(diagnostic)
         }
       }),
     ).pipe(Effect.provide(NodeServices.layer)),

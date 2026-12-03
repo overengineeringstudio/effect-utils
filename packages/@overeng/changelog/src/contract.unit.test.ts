@@ -49,6 +49,19 @@ describe('identityFromFilename', () => {
 })
 
 describe('makeChangelogContract', () => {
+  it('rejects localized text whose optional locale admits undefined', () => {
+    expect(() =>
+      makeChangelogContract({
+        product: 'localized',
+        text: Schema.Struct({
+          en: NonEmptyTrimmedString,
+          de: Schema.optional(NonEmptyTrimmedString),
+        }),
+        fields: {},
+      }),
+    ).toThrow(/product field "text" admits undefined/)
+  })
+
   it('decodes product fields and rejects unknown ones', () => {
     const source = { title: text('Neu'), summary: text('Mehr'), games: ['wizard'] }
     expect(games.decodeEntrySource(source)).toEqual(source)

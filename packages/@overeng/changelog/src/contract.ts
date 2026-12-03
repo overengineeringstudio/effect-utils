@@ -270,7 +270,7 @@ export const makeChangelogContract = <Text, const Fields extends Schema.Struct.F
   text,
   fields,
 }: ChangelogProduct<Text, Fields>): ChangelogContract<Text, Schema.Struct.Type<Fields>> => {
-  for (const [field, schema] of Object.entries(fields)) {
+  for (const [field, schema] of [['text', text] as const, ...Object.entries(fields)]) {
     if (admitsUndefined({ ast: SchemaAST.toEncoded(schema.ast) }) === true) {
       throw new ChangelogContractError({
         field,

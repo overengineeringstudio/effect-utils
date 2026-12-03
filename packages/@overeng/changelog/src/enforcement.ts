@@ -36,7 +36,7 @@ export const globToRegExp = (glob: string): RegExp => {
 export interface ChangedFile {
   /** Repository-relative path with forward slashes. */
   readonly path: string
-  /** `A` added, `M` modified, `D` deleted, `R`/`C` treated by their new path. */
+  /** `A` added, `M` modified, `D` deleted; `R`/`C` are modified old/new paths, never additions. */
   readonly status: 'A' | 'M' | 'D'
 }
 

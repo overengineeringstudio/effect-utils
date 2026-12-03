@@ -12,9 +12,13 @@ export const buck2TypeScriptAdmission = {
     {
       name: 'test',
       runner: 'vitest',
-      // The coverage check spawns real git in temporary repositories and stays source-owned and
-      // unbounded (decision 0026).
-      excludes: ['src/node/check.integration.test.ts', 'src/node/cli.integration.test.ts'],
+      // Real Git repositories, executable CLI processes and a listening Vite server stay
+      // source-owned and unbounded (decision 0026).
+      excludes: [
+        'src/node/check.integration.test.ts',
+        'src/node/cli.integration.test.ts',
+        'src/node/vite.integration.test.ts',
+      ],
     },
   ],
 } as const satisfies Buck2TypeScriptAdmission

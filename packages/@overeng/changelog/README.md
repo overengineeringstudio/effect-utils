@@ -185,12 +185,12 @@ import { ChangelogView, useChangelogBaseline, useChangelogUnseen } from '@overen
 const baseline = useChangelogBaseline(seen)
 const unread = useChangelogUnseen({ store: seen, entryIds: manifest.entries.map((entry) => entry.id) })
 // Inside a host-owned dialog or page:
-<ChangelogView state={{ _tag: 'Ready', entries: manifest.entries }} baseline={baseline} />
+<ChangelogView state={{ _tag: 'Ready', entries: manifest.entries }} baseline={baseline} onRetry={reloadManifest} />
 ```
 
 The host owns loading, dialog lifecycle and when to acknowledge. `useChangelogSeen` subscribes
 to the cursor; `useChangelogBaseline` freezes the mount-time baseline so an acknowledgement
-doesn't regroup the open list. `ChangelogView` accepts loading/failure/ready states, `onRetry`,
+doesn't regroup the open list. `ChangelogView` requires `onRetry` (the host's manifest reload action) and accepts loading/failure/ready states,
 localized `text`, overridable `labels`, `formatDate`, `renderMeta`, `renderFooter` and
 `renderScreenshot` slots. Deployment mapping, kind labels and private badges stay in products.
 The default screenshot view is lazy, reserves intrinsic dimensions and renders callouts as text.

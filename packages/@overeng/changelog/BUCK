@@ -4,7 +4,7 @@
 # Projection source: packages/@overeng/changelog/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:d4ab87c8a851278e2c3eaf4e38ceeb904024b25fb111c35ab31f786285cee633
+# Semantic fingerprint: sha256:87373a8e800ec9213a01ef5345ddb5536e6d93b79fd2280d576485043e67cd6a
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -39,6 +39,7 @@ export_materialization_inputs([
     "src/node/load.unit.test.ts",
     "src/node/mod.ts",
     "src/node/render.ts",
+    "src/node/vite.integration.test.ts",
     "src/node/vite.ts",
     "src/projection.unit.test.ts",
     "src/react.client.unit.test.tsx",
@@ -106,6 +107,7 @@ package_view(
         "src/node/load.unit.test.ts": "src/node/load.unit.test.ts",
         "src/node/mod.ts": "src/node/mod.ts",
         "src/node/render.ts": "src/node/render.ts",
+        "src/node/vite.integration.test.ts": "src/node/vite.integration.test.ts",
         "src/node/vite.ts": "src/node/vite.ts",
         "src/projection.unit.test.ts": "src/projection.unit.test.ts",
         "src/react.client.unit.test.tsx": "src/react.client.unit.test.tsx",
@@ -151,6 +153,7 @@ package_view(
         "src/node/load.unit.test.ts": "src/node/load.unit.test.ts",
         "src/node/mod.ts": "src/node/mod.ts",
         "src/node/render.ts": "src/node/render.ts",
+        "src/node/vite.integration.test.ts": "src/node/vite.integration.test.ts",
         "src/node/vite.ts": "src/node/vite.ts",
         "src/projection.unit.test.ts": "src/projection.unit.test.ts",
         "src/react.client.unit.test.tsx": "src/react.client.unit.test.tsx",
@@ -196,6 +199,7 @@ package_view(
         "src/node/load.unit.test.ts": "src/node/load.unit.test.ts",
         "src/node/mod.ts": "src/node/mod.ts",
         "src/node/render.ts": "src/node/render.ts",
+        "src/node/vite.integration.test.ts": "src/node/vite.integration.test.ts",
         "src/node/vite.ts": "src/node/vite.ts",
         "src/projection.unit.test.ts": "src/projection.unit.test.ts",
         "src/react.client.unit.test.tsx": "src/react.client.unit.test.tsx",
@@ -258,6 +262,7 @@ vitest_test(
     excludes = [
         "src/node/check.integration.test.ts",
         "src/node/cli.integration.test.ts",
+        "src/node/vite.integration.test.ts",
     ],
     visibility = ["PUBLIC"],
 )
@@ -268,6 +273,7 @@ vitest_collect(
     excludes = [
         "src/node/check.integration.test.ts",
         "src/node/cli.integration.test.ts",
+        "src/node/vite.integration.test.ts",
     ],
     visibility = ["PUBLIC"],
 )

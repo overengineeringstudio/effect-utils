@@ -100,7 +100,11 @@
     },
     {
       "collectionTarget": "effect_utils//packages/@overeng/changelog:test_collect",
-      "excludes": ["src/node/check.integration.test.ts", "src/node/cli.integration.test.ts"],
+      "excludes": [
+        "src/node/check.integration.test.ts",
+        "src/node/cli.integration.test.ts",
+        "src/node/vite.integration.test.ts"
+      ],
       "packageName": "changelog",
       "packagePath": "packages/@overeng/changelog",
       "runner": "vitest",
@@ -111,6 +115,7 @@
         "src/node/check.integration.test.ts",
         "src/node/cli.integration.test.ts",
         "src/node/load.unit.test.ts",
+        "src/node/vite.integration.test.ts",
         "src/projection.unit.test.ts",
         "src/react.client.unit.test.tsx",
         "src/react.unit.test.tsx",
@@ -126,13 +131,18 @@
         "src/node/check.integration.test.ts",
         "src/node/cli.integration.test.ts",
         "src/node/load.unit.test.ts",
+        "src/node/vite.integration.test.ts",
         "src/projection.unit.test.ts",
         "src/react.client.unit.test.tsx",
         "src/react.unit.test.tsx",
         "src/seen.unit.test.ts"
       ],
       "unboundedAfter": [],
-      "unboundedFiles": ["src/node/check.integration.test.ts", "src/node/cli.integration.test.ts"],
+      "unboundedFiles": [
+        "src/node/check.integration.test.ts",
+        "src/node/cli.integration.test.ts",
+        "src/node/vite.integration.test.ts"
+      ],
       "unboundedTaskName": "test:changelog:unbounded"
     },
     {
