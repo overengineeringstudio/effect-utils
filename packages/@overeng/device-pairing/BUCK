@@ -1,7 +1,7 @@
 # Projection source: packages/@overeng/device-pairing/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:4b46428009ec762c6a53b1ff2b1eae55e3a73d69c0f24a457822e4c935dfb70e
+# Semantic fingerprint: sha256:3dcc449fd65c48379a2fb5200d8ffc60f1d6cd784dad2d620621294e9726daa7
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -19,8 +19,10 @@ export_file(
 
 export_materialization_inputs([
     "conformance/vectors.json",
+    "src/client.ts",
     "src/wire.schema.unit.test.ts",
     "src/wire.ts",
+    "src/wire.unit.test.ts",
     "src/wire.vectors.unit.test.ts",
 ])
 
@@ -64,8 +66,10 @@ package_view(
     files = {
         "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
+        "src/client.ts": "src/client.ts",
         "src/wire.schema.unit.test.ts": "src/wire.schema.unit.test.ts",
         "src/wire.ts": "src/wire.ts",
+        "src/wire.unit.test.ts": "src/wire.unit.test.ts",
         "src/wire.vectors.unit.test.ts": "src/wire.vectors.unit.test.ts",
         "tsconfig.json": "tsconfig.json",
     },
@@ -87,8 +91,10 @@ package_view(
     files = {
         "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
+        "src/client.ts": "src/client.ts",
         "src/wire.schema.unit.test.ts": "src/wire.schema.unit.test.ts",
         "src/wire.ts": "src/wire.ts",
+        "src/wire.unit.test.ts": "src/wire.unit.test.ts",
         "src/wire.vectors.unit.test.ts": "src/wire.vectors.unit.test.ts",
         "tsconfig.json": "tsconfig.json",
     },
@@ -110,8 +116,10 @@ package_view(
     files = {
         "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
+        "src/client.ts": "src/client.ts",
         "src/wire.schema.unit.test.ts": "src/wire.schema.unit.test.ts",
         "src/wire.ts": "src/wire.ts",
+        "src/wire.unit.test.ts": "src/wire.unit.test.ts",
         "src/wire.vectors.unit.test.ts": "src/wire.vectors.unit.test.ts",
         "tsconfig.json": "tsconfig.json",
         "vitest.config.ts": "vitest.config.ts",

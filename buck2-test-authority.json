@@ -364,6 +364,7 @@
       "runner": "vitest",
       "selectedTestFiles": [
         "src/wire.schema.unit.test.ts",
+        "src/wire.unit.test.ts",
         "src/wire.vectors.unit.test.ts"
       ],
       "sourceOwners": {},
@@ -371,6 +372,7 @@
       "taskName": "test:device-pairing",
       "testFiles": [
         "src/wire.schema.unit.test.ts",
+        "src/wire.unit.test.ts",
         "src/wire.vectors.unit.test.ts"
       ],
       "unboundedAfter": [],
