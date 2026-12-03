@@ -19,6 +19,10 @@ export default packageJson(
         { types: './dist/src/client.d.ts', default: './src/client.ts' },
         { environment: 'isomorphic-es2024' },
       ),
+      './server': exportEntry(
+        { types: './dist/src/server.d.ts', default: './src/server.ts' },
+        { environment: 'node' },
+      ),
       './sqlite': exportEntry(
         { types: './dist/src/sqlite.d.ts', default: './src/sqlite.ts' },
         { environment: 'node' },

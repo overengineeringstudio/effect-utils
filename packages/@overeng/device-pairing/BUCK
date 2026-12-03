@@ -1,7 +1,7 @@
 # Projection source: packages/@overeng/device-pairing/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:6ebdb0f6d552d925b4050ce38a0144053f0f574108f56d4404a9343dd85495a0
+# Semantic fingerprint: sha256:46d3a71dd18dffc4107e04beb250a1dffbc437679b81e0d5e8525a2bcbc50171
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -20,6 +20,8 @@ export_file(
 export_materialization_inputs([
     "conformance/vectors.json",
     "src/client.ts",
+    "src/server.authority.unit.test.ts",
+    "src/server.ts",
     "src/sqlite.ts",
     "src/sqlite.unit.test.ts",
     "src/wire.schema.unit.test.ts",
@@ -69,6 +71,8 @@ package_view(
         "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
         "src/client.ts": "src/client.ts",
+        "src/server.authority.unit.test.ts": "src/server.authority.unit.test.ts",
+        "src/server.ts": "src/server.ts",
         "src/sqlite.ts": "src/sqlite.ts",
         "src/sqlite.unit.test.ts": "src/sqlite.unit.test.ts",
         "src/wire.schema.unit.test.ts": "src/wire.schema.unit.test.ts",
@@ -96,6 +100,8 @@ package_view(
         "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
         "src/client.ts": "src/client.ts",
+        "src/server.authority.unit.test.ts": "src/server.authority.unit.test.ts",
+        "src/server.ts": "src/server.ts",
         "src/sqlite.ts": "src/sqlite.ts",
         "src/sqlite.unit.test.ts": "src/sqlite.unit.test.ts",
         "src/wire.schema.unit.test.ts": "src/wire.schema.unit.test.ts",
@@ -123,6 +129,8 @@ package_view(
         "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
         "src/client.ts": "src/client.ts",
+        "src/server.authority.unit.test.ts": "src/server.authority.unit.test.ts",
+        "src/server.ts": "src/server.ts",
         "src/sqlite.ts": "src/sqlite.ts",
         "src/sqlite.unit.test.ts": "src/sqlite.unit.test.ts",
         "src/wire.schema.unit.test.ts": "src/wire.schema.unit.test.ts",
