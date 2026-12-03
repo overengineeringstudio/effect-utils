@@ -20,6 +20,10 @@
       "default": "./src/client.ts"
     },
     "./conformance/vectors": "./conformance/vectors.json",
+    "./sqlite": {
+      "types": "./dist/src/sqlite.d.ts",
+      "default": "./src/sqlite.ts"
+    },
     "./wire": {
       "types": "./dist/src/wire.d.ts",
       "default": "./src/wire.ts"
