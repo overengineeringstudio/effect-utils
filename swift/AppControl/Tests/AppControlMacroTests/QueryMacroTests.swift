@@ -142,4 +142,19 @@ final class QueryMacroTests: XCTestCase {
         XCTAssertTrue(generated.contains("control.refetch(\"itemDetail\", input: _itemDetailInput(id: id), value: (Detail).self)"))
         XCTAssertFalse(generated.contains("registerProjectedQuery"))
     }
+
+    func testNamedRefetchRetainsPrivateTaskHelper() throws {
+        let generated = try generatedMembers("""
+        @Controllable(app: "test")
+        final class Model {
+            /// Fetch server detail with a public refresh command.
+            @Query(refetch: "refetchDetail")
+            private func itemDetail(id: String) async throws -> Detail { try await load(id) }
+        }
+        """)
+        XCTAssertTrue(generated.contains("private func refetchItemDetail(id: String) -> TaskRef"))
+        XCTAssertTrue(generated.contains("control.refetch(\"itemDetail\", input: _itemDetailInput(id: id), value: (Detail).self)"))
+        XCTAssertTrue(generated.contains("public func refetchDetail(id: String) throws -> Receipt<TaskRef>"))
+        XCTAssertTrue(generated.contains("runtime.registerCommand(\"refetchDetail\""))
+    }
 }

@@ -294,14 +294,13 @@ public struct ControllableMacro: MemberMacro, ExtensionMacro {
                         try model.control.invoke(\(refetchName), input: \(operation.inputValue), output: TaskRef.self)
                     }
                     """)
-                } else {
-                    let suffix = operation.name.prefix(1).uppercased() + operation.name.dropFirst()
-                    members.append("""
-                    private func refetch\(suffix)(\(operation.signature)) -> TaskRef {
-                        control.refetch(\(name), input: \(operation.inputValue), value: (\(value)).self)
-                    }
-                    """)
                 }
+                let suffix = operation.name.prefix(1).uppercased() + operation.name.dropFirst()
+                members.append("""
+                private func refetch\(suffix)(\(operation.signature)) -> TaskRef {
+                    control.refetch(\(name), input: \(operation.inputValue), value: (\(value)).self)
+                }
+                """)
             } else if operation.isFunction {
                 let projectedValue = operation.project == nil ? value : "AsyncValue<\(value)>"
                 let read: String

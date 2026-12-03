@@ -164,7 +164,7 @@ import AppControl
         return result
     }
     /// Server cache with an explicitly gated fetch.
-    @Query private func probeServer(key: String) async throws -> ProbeRecord {
+    @Query(refetch: "refetchProbeServer") private func probeServer(key: String) async throws -> ProbeRecord {
         try await probes.fetch(key: key)
     }
     /// Render server records plus still-pending local overlays.
