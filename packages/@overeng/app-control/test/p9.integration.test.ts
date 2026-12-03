@@ -6,11 +6,11 @@ import { AtomApp } from '../src/effect-atom/index.ts'
 import { validateDocument } from '../src/protocol.ts'
 import { createInbox } from './reference/inbox.ts'
 
-test('P9 keyed commands return the same TaskRef without repeating optimistic apply', async () => {
+test('P9 identical keyed commands return the same TaskRef without repeating optimistic apply', async () => {
   const app = createInbox()
   try {
     const first = await app.commands.starRemote({ id: 'work-03', starred: true })
-    const second = await app.commands.starRemote({ id: 'work-03', starred: false })
+    const second = await app.commands.starRemote({ id: 'work-03', starred: true })
     expect(second.result).toEqual(first.result)
     expect(app.queries.stars.get().value['work-03']).toBe(true)
     const pending = await app.control.call('app.tasks')
@@ -124,7 +124,7 @@ test('P9 refetch retains stale values and validated error.data in Loading and pr
           if (current === 3) yield* Effect.promise(() => gate.promise)
           return { id, version: current }
         }),
-      { refetch: 'refresh', error: errors },
+      { refetch: 'refresh', errors },
     )
     const projected = AtomApp.projectedQuery({ detail }, (s: { offset: number }, { detail }) => ({
       ...detail,

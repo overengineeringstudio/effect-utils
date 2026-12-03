@@ -48,7 +48,7 @@ test('stale loading carries validated errors while fresh loading cannot carry on
 test('projection infers source inputs and values and keeps retry errors', () => {
   const source = asyncQuery(input, number, async ({ id }) => id.length, {
     refetch: 'refresh',
-    error: rejected,
+    errors: rejected,
     description: 'Read length.',
   })
   const query = projectedQuery(

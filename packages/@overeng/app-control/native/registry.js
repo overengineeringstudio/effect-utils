@@ -2,7 +2,7 @@
 // Source: registry.js.genie.ts
 // Generated from packages/@overeng/app-control/src/registry.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:9d860e858283795360649092c18a4abf4908b42990d2050a00c3d43cbceb793d
+// Bun 1.4.4; input sha256:ec47e4a989bcf4a17e50f39a12a32576d2728190bf1cae57252d15289f37dba2
 // packages/@overeng/app-control/src/registry.ts
 import { Schema } from "effect";
 import { asyncError } from "./async.js";
@@ -60,8 +60,45 @@ var exampleInput = ({
     return true;
   if (schema.type === "null")
     return null;
-  if (schema.type === "number" || schema.type === "integer")
-    return typeof schema.minimum === "number" ? schema.minimum : 0;
+  if (schema.type === "number" || schema.type === "integer") {
+    let minimum = -Infinity, maximum = Infinity;
+    let exclusiveMinimum = -Infinity, exclusiveMaximum = Infinity;
+    const constraints = [schema];
+    while (constraints.length > 0) {
+      const constraint = constraints.pop();
+      if (typeof constraint.minimum === "number")
+        minimum = Math.max(minimum, constraint.minimum);
+      if (typeof constraint.maximum === "number")
+        maximum = Math.min(maximum, constraint.maximum);
+      if (typeof constraint.exclusiveMinimum === "number")
+        exclusiveMinimum = Math.max(exclusiveMinimum, constraint.exclusiveMinimum);
+      if (typeof constraint.exclusiveMaximum === "number")
+        exclusiveMaximum = Math.min(exclusiveMaximum, constraint.exclusiveMaximum);
+      if (Array.isArray(constraint.allOf) === true) {
+        for (const part of constraint.allOf)
+          if (part !== null && typeof part === "object")
+            constraints.push(part);
+      }
+    }
+    const boundLow = Math.max(minimum, exclusiveMinimum);
+    const boundHigh = Math.min(maximum, exclusiveMaximum);
+    if (schema.type === "integer") {
+      const lower = Math.ceil(boundLow) + (boundLow === exclusiveMinimum && Number.isInteger(boundLow) === true ? 1 : 0);
+      const upper = Math.floor(boundHigh) - (boundHigh === exclusiveMaximum && Number.isInteger(boundHigh) === true ? 1 : 0);
+      return Math.min(Math.max(0, lower), upper);
+    }
+    if (Number.isFinite(boundLow) === true && boundLow !== exclusiveMinimum)
+      return boundLow;
+    if (Number.isFinite(boundHigh) === true && boundHigh !== exclusiveMaximum)
+      return boundHigh;
+    if (Number.isFinite(boundLow) === true && Number.isFinite(boundHigh) === true)
+      return boundLow / 2 + boundHigh / 2;
+    if (Number.isFinite(boundLow) === true)
+      return boundLow + Math.max(1, Math.abs(boundLow) * Number.EPSILON);
+    if (Number.isFinite(boundHigh) === true)
+      return boundHigh - Math.max(1, Math.abs(boundHigh) * Number.EPSILON);
+    return 0;
+  }
   if (schema.type === "array")
     return [];
   if (schema.properties !== null && typeof schema.properties === "object")

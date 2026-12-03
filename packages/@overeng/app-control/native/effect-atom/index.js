@@ -2,9 +2,9 @@
 // Source: index.js.genie.ts
 // Generated from packages/@overeng/app-control/src/effect-atom/index.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:14c0588681035eb8cef2fb156e392998afee9f757374b231035698a7b52d65ef
+// Bun 1.4.4; input sha256:9cd3570770636cf8e526bffcc00526a155c526dccfee66525da82214708b6ff7
 // packages/@overeng/app-control/src/effect-atom/index.ts
-import { Cause, Context, Effect, Exit, Fiber, Schema, Scope } from "effect";
+import { Cause, Context, Effect, Exit, Fiber, Option, Schema, Scope } from "effect";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import * as React from "react";
 import {
@@ -66,21 +66,24 @@ var bindAtomApp = (api) => {
       ...options
     }),
     command: (schema, handler, options) => {
-      const error = typeof handler === "function" ? options?.error : handler.error;
-      const rollback = typeof handler === "function" ? undefined : handler.rollback;
+      const errors = typeof handler === "function" ? options?.errors : handler.errors;
       const metadata = {
         input: schemas(schema),
         ...options?.output !== undefined ? { output: options.output } : {},
-        ...error !== undefined ? { errors: schemas(error) } : {}
+        ...errors !== undefined ? { errors: schemas(errors) } : {}
       };
-      return typeof handler === "function" ? {
+      if (typeof handler === "function")
+        return {
+          ...metadata,
+          ...options?.description !== undefined && options.description !== "" ? { description: options.description } : {},
+          run: ({ input, run }) => run(handler(input))
+        };
+      const { optimistic, apply, rollback } = handler;
+      return {
         ...metadata,
-        ...options?.description !== undefined && options.description !== "" ? { description: options.description } : {},
-        run: ({ input, run }) => run(handler(input))
-      } : {
-        ...metadata,
-        apply: ({ input, run }) => run(handler.apply(input)),
-        task: ({ input, run }) => run(handler.task(input)),
+        ...optimistic !== undefined ? { optimistic } : {},
+        ...apply !== undefined ? { apply: ({ input, run }) => run(apply(input)) } : {},
+        task: ({ input, ctx, run }) => run(handler.task(input, ctx)),
         ...rollback !== undefined ? {
           rollback: ({ input, before, error: taskError, run }) => run(rollback(input, before, taskError))
         } : {},
@@ -92,26 +95,37 @@ var bindAtomApp = (api) => {
       ...asyncQuery(schemas(input), schemas(value), (queryInput) => Effect.runPromise(Effect.scoped(loadEffect(queryInput))), {
         ...options?.description !== undefined && options.description !== "" ? { description: options.description } : {},
         ...options?.refetch !== undefined && options.refetch !== "" ? { refetch: options.refetch } : {},
-        ...options?.error !== undefined ? { error: schemas(options.error) } : {}
+        ...options?.errors !== undefined ? { errors: schemas(options.errors) } : {}
       }),
       runLoad: ({ input: queryInput, run }) => run(loadEffect(queryInput))
     }),
     projectedQuery: (sources, select, options) => projectedQuery(sources, select, {
       ...options?.description !== undefined && options.description !== "" ? { description: options.description } : {},
-      ...options?.value !== undefined ? { value: schemas(options.value) } : {}
+      ...options?.value !== undefined ? { value: schemas(options.value) } : {},
+      ...options?.errors !== undefined ? { errors: schemas(options.errors) } : {}
     }),
     make: (name, initial, build) => {
       const registry = AtomRegistry.make();
       const scope = Scope.makeUnsafe();
-      const state = Atom.make(initial).pipe(Atom.keepAlive);
-      registry.get(state);
-      const commit = (f) => Effect.sync(() => registry.update(state, f));
+      const base = Atom.make(initial).pipe(Atom.keepAlive);
+      const visible = Atom.make(initial).pipe(Atom.keepAlive);
+      registry.get(base);
+      registry.get(visible);
+      const update = (f) => Effect.sync(() => registry.update(base, f));
+      const commit = (f) => Effect.flatMap(Effect.serviceOption(AppTask), (service) => Effect.sync(() => {
+        const write = () => registry.update(base, f);
+        if (Option.isSome(service) === true)
+          service.value.commit(write);
+        else
+          write();
+      }));
       const definition = build({
-        state,
-        update: commit,
+        state: visible,
+        update,
         commit,
         read: (atom) => registry.get(atom)
       });
+      const errors = definition.errors !== undefined ? schemas(definition.errors) : undefined;
       const runScoped = async (effect) => {
         const fiber = await Effect.runPromise(Effect.forkIn(Effect.scoped(effect), scope));
         const exit = await Effect.runPromiseExit(Fiber.join(fiber));
@@ -134,6 +148,7 @@ var bindAtomApp = (api) => {
         return bound;
       };
       const serviceFor = (context) => ({
+        commit: (write) => ("commit" in context) ? context.commit(write) : write(),
         start: (taskName, work) => Effect.sync(() => taskName === undefined ? context.task(() => scoped({ effect: work, service: serviceFor(context) })) : context.task(taskName, () => scoped({ effect: work, service: serviceFor(context) }))),
         refetch: (query, input) => Effect.sync(() => context.refetch(bindLoader(query), input)),
         refetchActive: Effect.sync(() => context.refetchActive())
@@ -150,49 +165,48 @@ var bindAtomApp = (api) => {
         }
       ]));
       const commands = Object.fromEntries(Object.entries(definition.commands).map(([commandName, command]) => {
-        const rollback = "rollback" in command ? command.rollback : undefined;
+        const runner = (context) => (effect) => scoped({ effect, service: serviceFor(context) });
+        const metadata = {
+          input: command.input,
+          ...command.description !== undefined && command.description !== "" ? { description: command.description } : {},
+          ...command.output !== undefined ? { output: command.output } : {},
+          ...command.errors !== undefined ? { errors: command.errors } : {}
+        };
+        if ("run" in command)
+          return [
+            commandName,
+            {
+              ...metadata,
+              run: (context, input) => command.run({ input, run: runner(context) })
+            }
+          ];
+        const { optimistic, apply, rollback } = command;
         return [
           commandName,
           {
-            input: command.input,
-            ...command.description !== undefined && command.description !== "" ? { description: command.description } : {},
-            ...command.output !== undefined ? { output: command.output } : {},
-            ...command.errors !== undefined ? { errors: command.errors } : {},
-            ..."run" in command ? {
-              run: (context, input) => command.run({
-                input,
-                run: (effect) => scoped({ effect, service: serviceFor(context) })
-              })
-            } : {
-              apply: (context, input) => command.apply({
-                input,
-                run: (effect) => scoped({ effect, service: serviceFor(context) })
-              }),
-              task: (context, input) => command.task({
-                input,
-                run: (effect) => scoped({ effect, service: serviceFor(context) })
-              }),
-              ...rollback !== undefined ? {
-                rollback: (context, input, before, error) => rollback({
-                  input,
-                  before,
-                  error,
-                  run: (effect) => scoped({ effect, service: serviceFor(context) })
-                })
-              } : {},
-              ...command.key !== undefined ? { key: command.key } : {}
-            }
+            ...metadata,
+            ...optimistic !== undefined ? { optimistic } : {},
+            ...apply !== undefined ? {
+              apply: (context, input) => apply({ input, run: runner(context) })
+            } : {},
+            task: (ctx, input) => command.task({ input, ctx, run: runner(ctx) }),
+            ...rollback !== undefined ? {
+              rollback: (context, input, before, error) => rollback({ input, before, error, run: runner(context) })
+            } : {},
+            ...command.key !== undefined ? { key: command.key } : {}
           }
         ];
       }));
       const app = defineApp({
         identity: { app: name },
         state: {
-          get: () => registry.get(state),
-          subscribeCommits: (listener) => registry.subscribe(state, listener)
+          get: () => registry.get(base),
+          subscribeCommits: (listener) => registry.subscribe(base, listener),
+          project: (state) => registry.set(visible, state)
         },
         queries,
-        commands
+        commands,
+        ...errors !== undefined ? { errors } : {}
       });
       const control = app.control;
       let closed = false;

@@ -270,7 +270,7 @@ it('retains the validated fetch error during a stale retry', async () => {
       if (calls === 2) return Promise.reject({ _tag: 'Rejected', message: 'offline', id: 'a' })
       return retry.promise
     },
-    { refetch: 'refresh', error: errorSchema },
+    { refetch: 'refresh', errors: errorSchema },
   )
   const app = defineApp({
     identity: { app: 'stale' },
@@ -384,7 +384,7 @@ describe('unexpected errors with a declared error schema', () => {
       async () => {
         throw new TypeError('loader broke')
       },
-      { error: errorSchema },
+      { errors: errorSchema },
     )
     const app = defineApp({
       identity: { app: 'unexpected-loader' },

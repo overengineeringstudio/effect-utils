@@ -11,10 +11,12 @@ import type {
   Receipt,
   Snapshot,
   SnapshotEntry,
+  StatePatch,
   Task,
+  TaskContext,
   TasksQuery,
 } from './index.ts'
-import { AppTask, AtomApp } from './index.ts'
+import { AppTask, AtomApp, type AppOf } from './index.ts'
 
 /** Factory declarations must remain expressible through canonical public entrypoints. */
 export const makeTypedErrorApp = () =>
@@ -30,6 +32,20 @@ export const makeTypedErrorApp = () =>
         AppTask.start(Effect.fail(Symbol('ChildRejected'))),
       ),
     },
+  }))
+/** Optimistic patches infer state; state-agnostic commands must not constrain the app state. */
+export const makeOverlayApp = () =>
+  AtomApp.make('overlay', { count: 0 }, ({ commit }) => ({
+    queries: {},
+    commands: {
+      bump: AtomApp.command(Schema.Finite, {
+        optimistic: (by) => (s: { count: number }) => ({ count: s.count + by }),
+        task: (by, ctx) =>
+          commit((s) => ({ count: s.count + by })).pipe(Effect.as(ctx.idempotencyKey)),
+      }),
+      ping: AtomApp.command(Schema.Void, { task: () => Effect.void }),
+    },
+    errors: Schema.TaggedStruct('Failed', { message: Schema.String }),
   }))
 type Equal<TLeft, TRight> =
   (<T>() => T extends TLeft ? 1 : 2) extends <T>() => T extends TRight ? 1 : 2 ? true : false
@@ -94,4 +110,16 @@ export type ReducerContracts = Assert<
       Reducer.TasksQuery,
     ]
   >
+>
+/** Assert overlay contracts are the canonical core types, not binding-local copies. */
+export type OverlayContracts = Assert<
+  Equal<
+    [StatePatch<number>, TaskContext<number>],
+    [Core.StatePatch<number>, Core.TaskContext<number>]
+  >
+>
+
+/** Assert overlay commands keep input inference alongside state-agnostic commands. */
+export type OverlayInput = Assert<
+  Equal<Parameters<AppOf<typeof makeOverlayApp>['commands']['bump']>[0], number>
 >

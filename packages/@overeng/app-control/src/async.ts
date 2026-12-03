@@ -234,7 +234,7 @@ export interface AsyncQuery<TInput = unknown, TValue = unknown> {
 /** Optional error contract, generated refetch name and documentation for an async source. */
 export interface AsyncQueryOptions {
   refetch?: string
-  error?: OpSchema
+  errors?: OpSchema
   description?: string
 }
 /** Declare a cached async source and infer its generated refetch command name. */
@@ -248,10 +248,10 @@ export const asyncQuery = <TInput, TValue, const TRefetch extends string = never
   ({
     kind: 'async',
     input,
-    schema: AsyncValue(value, options.error),
+    schema: AsyncValue(value, options.errors),
     valueSchema: value,
     load,
-    ...(options.error !== undefined ? { errors: options.error } : {}),
+    ...(options.errors !== undefined ? { errors: options.errors } : {}),
     ...(options.refetch !== undefined ? { refetch: options.refetch } : {}),
     ...(options.description !== undefined ? { description: options.description } : {}),
   }) as AsyncQuery<TInput, TValue> & { refetch?: TRefetch }
@@ -288,7 +288,7 @@ export type SourceValue<TSources extends Record<string, AsyncQuery>> =
 export const projectedQuery = <TState, const TSources extends Record<string, AsyncQuery>, TValue>(
   sources: TSources,
   select: (state: TState, values: SourceValues<TSources>, input: SourceInput<TSources>) => TValue,
-  options: { value?: OpSchema<TValue>; description?: string } = {},
+  options: { value?: OpSchema<TValue>; errors?: OpSchema; description?: string } = {},
 ): ProjectedQuery<TState, SourceInput<TSources>, TValue> => {
   const declarations = Object.values(sources)
   const first = declarations[0]
@@ -311,15 +311,7 @@ export const projectedQuery = <TState, const TSources extends Record<string, Asy
   const input = first.input as OpSchema<SourceInput<TSources>>
   // The default is the source's schema, including application-only validation.
   const value = options.value ?? (first.valueSchema as OpSchema<TValue>)
-  const errorSchemas = declarations.map((source) => source.errors)
-  const errors =
-    errorSchemas.every((schema) => schema !== undefined) === true
-      ? documentSchema({
-          anyOf: errorSchemas.map((schema, index) =>
-            nested({ document: schema.jsonSchema(), pointer: `/anyOf/${index}` }),
-          ),
-        })
-      : undefined
+  const errors = options.errors ?? combineErrors(declarations.map((source) => source.errors))
   return {
     kind: 'projected',
     input,
@@ -339,9 +331,15 @@ export const projectedQuery = <TState, const TSources extends Record<string, Asy
       const failure = entries
         .map(([, sourceState]) => sourceState)
         .find((sourceState) => sourceState._tag === 'Failure')
+      const failureError =
+        failure !== undefined
+          ? options.errors !== undefined
+            ? asyncError(failure.error, options.errors)
+            : failure.error
+          : undefined
       if (entries.some(([, sourceState]) => !('value' in sourceState)) === true)
         return failure !== undefined
-          ? { _tag: 'Failure', stale: false, error: failure.error }
+          ? { _tag: 'Failure', stale: false, error: failureError! }
           : { _tag: 'Loading', stale: false }
       // Each source has a value and retains its declaration's output type.
       const values = Object.fromEntries(
@@ -352,7 +350,7 @@ export const projectedQuery = <TState, const TSources extends Record<string, Asy
       ) as SourceValues<TSources>
       const projected = select(appState, values, sourceInput)
       if (failure !== undefined)
-        return { _tag: 'Failure', stale: true, error: failure.error, value: projected }
+        return { _tag: 'Failure', stale: true, error: failureError!, value: projected }
       const loading = entries
         .map(([, sourceState]) => sourceState)
         .filter((sourceState) => sourceState._tag === 'Loading')
@@ -364,10 +362,29 @@ export const projectedQuery = <TState, const TSources extends Record<string, Asy
           _tag: 'Loading',
           stale: true,
           value: projected,
-          ...(error?.stale === true && error.error !== undefined ? { error: error.error } : {}),
+          ...(error?.stale === true && error.error !== undefined
+            ? {
+                error:
+                  options.errors !== undefined
+                    ? asyncError(error.error, options.errors)
+                    : error.error,
+              }
+            : {}),
         }
       }
       return { _tag: 'Success', stale: false, value: projected }
     },
   }
+}
+
+/** Combine inherited source contracts without weakening the single-schema application validator. */
+export const combineErrors = (schemas: readonly (OpSchema | undefined)[]): OpSchema | undefined => {
+  if (schemas.length === 0 || schemas.some((schema) => schema === undefined) === true)
+    return undefined
+  if (schemas.length === 1) return schemas[0]
+  return documentSchema({
+    anyOf: schemas.map((schema, index) =>
+      nested({ document: schema!.jsonSchema(), pointer: `/anyOf/${index}` }),
+    ),
+  })
 }

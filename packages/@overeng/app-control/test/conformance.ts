@@ -4,12 +4,27 @@ import { Description } from '../src/client.ts'
 import type { Connection } from '../src/client.ts'
 import { ControlError, result, validateDocument } from '../src/protocol.ts'
 import { decode } from '../src/protocol.ts'
-/** Identifies the protocol realism and benchmark-parity assertions in this suite. */
-export const SUITE_VERSION = '3.1-realism-2+j4-p9'
+/**
+ * Identifies the protocol realism and benchmark-parity assertions in this suite.
+ *
+ * Changelog:
+ * - realism-3: test-only Inbox probes (`probeState`, `probeServer`, `probeView`,
+ *   `probeQueryFailure`, `probeTaskOutcome`, `probeRelease`, `probeSave`, `probeTaskFailure`) pin
+ *   undeclared and undecodable task/async-query failures to exactly `{ tag: 'TaskFailed', message }`
+ *   with no data; keyed changed-input serialization with queued-task visibility; same-key overlays
+ *   stacked in issue order, each released atomically by its own commit or failure; idempotency-key
+ *   join, failed-retry reuse and fresh keys; refetch-based overlays outliving settled commands
+ *   until their own child fetch lands; and latest-wins explicit refetch where a superseded result
+ *   neither publishes nor releases overlays.
+ */
+export const SUITE_VERSION = '3.1-realism-3+j4-p9'
 
 type Item = { id: string; unread: boolean; archived: boolean }
 type Snapshot = { value: unknown; revision: number }
 type QueryValue = { name: string; input: unknown; value: unknown }
+type WireTask = { id: number; name: string; status: string; error?: unknown }
+type ProbeAttempt = { key: string; value: string; idempotencyKey: string }
+type ProbeState = { values: Record<string, string[]>; attempts: ProbeAttempt[] }
 type Frame = { revision: number; queries: QueryValue[] }
 type Receipt = Frame & { result: unknown }
 const queryValue = (frame: Frame, name: string): unknown => {
@@ -69,6 +84,18 @@ export const runConformance = async (connection: Connection): Promise<void> => {
           validateDocument(op!.input, example.input)
       }
     }
+  const probeOps = {
+    probeState: 'query',
+    probeServer: 'query',
+    probeView: 'query',
+    probeQueryFailure: 'query',
+    probeRelease: 'command',
+    probeSave: 'command',
+    probeTaskFailure: 'command',
+    probeTaskOutcome: 'query',
+  } as const
+  for (const [name, kind] of Object.entries(probeOps))
+    expect(description.ops.find((op) => op.name === name)?.kind).toBe(kind)
   expect(new Set(description.ops.map((op) => op.name)).size).toBe(description.ops.length)
   for (const name of requiredCommands) {
     const schema = description.ops.find((op) => op.name === name)!.output
@@ -327,4 +354,272 @@ export const runConformance = async (connection: Connection): Promise<void> => {
     stale: false,
     error: missingError,
   })
+  // realism-3 probes. Gates are released explicitly; app.wait/app.idle deadlines only bound failure.
+  const output = (name: string) => description.ops.find((op) => op.name === name)!.output
+  const read = async (name: string, input: unknown) => {
+    const response = await rpc('app.query', { name, input })
+    validateDocument(output(name), response)
+    return snapshot(response).value
+  }
+  const fire = async (name: string, input: unknown) => {
+    const value = (await rpc('app.invoke', {
+      name,
+      input,
+      returnQueries: ['probeState'],
+    })) as Receipt
+    validateDocument(output(name), value)
+    snapshot(value)
+    return value
+  }
+  const settle = async () => snapshot(await rpc('app.idle', { timeoutMs: 5000 }))
+  const taskList = async () => snapshot(await rpc('app.tasks')).value as WireTask[]
+  const taskOf = async (receipt: Receipt) => {
+    const { id } = receipt.result as { id: number }
+    const task = (await taskList()).find((entry) => entry.id === id)
+    expect(task).toBeDefined()
+    return task!
+  }
+  /** Release the `call`-th (1-based, start order) gated call on one channel and key. */
+  const release = (channel: 'save' | 'fetch', key: string, call: number, ok: boolean) =>
+    fire('probeRelease', { channel, key, call, ok }).then((receipt) =>
+      expect(receipt.result).toBeNull(),
+    )
+  const save = (key: string, value: string, refetch = false) =>
+    fire('probeSave', { key, value, refetch })
+  const visible = (receipt: Receipt, key: string) =>
+    (queryValue(receipt, 'probeState') as ProbeState).values[key] ?? []
+  const probeState = async () => (await read('probeState', {})) as ProbeState
+  let attempts = 0
+  /** Block until the next save attempt's task body has started and recorded its key. */
+  const attempted = async () => {
+    attempts++
+    const observed = (await rpc('app.wait', {
+      query: 'probeState',
+      input: {},
+      predicate: { pointer: `/attempts/${attempts - 1}`, op: 'exists' },
+      timeoutMs: 5000,
+    })) as Snapshot
+    snapshot(observed)
+    const state = observed.value as ProbeState
+    expect(state.attempts).toHaveLength(attempts)
+    return state
+  }
+  const rejectedSave = (key: string) => ({
+    tag: 'RemoteRejected',
+    message: `Probe save rejected for ${key}`,
+    data: { _tag: 'RemoteRejected', message: `Probe save rejected for ${key}`, id: key },
+  })
+  expect(await probeState()).toEqual({ values: {}, attempts: [] })
+
+  // An undeclared tag, and a declared tag whose raw data does not decode, both normalize to
+  // exactly { tag: 'TaskFailed', message }: no `data` key survives on any wire surface.
+  const taskFailed = (error: unknown, message: string) => {
+    expect(error).toStrictEqual({ tag: 'TaskFailed', message })
+    expect(Object.keys(error as object).sort()).toEqual(['message', 'tag'])
+  }
+  for (const [mode, message] of [
+    ['undeclared', 'Probe undeclared failure'],
+    ['invalid-data', 'Probe invalid data'],
+  ] as const) {
+    const failing = await fire('probeTaskFailure', { mode })
+    expect(failing.result).toMatchObject({ name: 'probeTaskFailure' })
+    await read('probeQueryFailure', { mode })
+    await settle()
+    const failedTask = await taskOf(failing)
+    expect(failedTask).toMatchObject({ name: 'probeTaskFailure', status: 'failed' })
+    taskFailed(failedTask.error, message)
+    const failedQuery = (await read('probeQueryFailure', { mode })) as { error: unknown }
+    expect(failedQuery).toStrictEqual({
+      _tag: 'Failure',
+      stale: false,
+      error: { tag: 'TaskFailed', message },
+    })
+    taskFailed(failedQuery.error, message)
+    const fetches = (await taskList()).filter(
+      (task) =>
+        task.name === 'probeQueryFailure.fetch' &&
+        (task.error as { message?: unknown } | undefined)?.message === message,
+    )
+    expect(fetches.length).toBeGreaterThan(0)
+    for (const fetchTask of fetches) {
+      expect(fetchTask.status).toBe('failed')
+      taskFailed(fetchTask.error, message)
+    }
+  }
+
+  const idOf = (receipt: Receipt) => (receipt.result as { id: number }).id
+  /** Block until a task id is terminal, through the test-only probeTaskOutcome query. */
+  const terminal = async (taskId: number) => {
+    const frame = (await rpc('app.wait', {
+      query: 'probeTaskOutcome',
+      input: { taskId },
+      predicate: { pointer: '/_tag', op: 'equals', value: 'Success' },
+      timeoutMs: 5000,
+    })) as Snapshot
+    snapshot(frame)
+    return (frame.value as { value: { status: 'done' | 'failed' } }).value.status
+  }
+  const pendingFetches = async () =>
+    (await taskList())
+      .filter((task) => task.name === 'probeServer.fetch' && task.status === 'pending')
+      .map((task) => task.id)
+
+  // Same-key overlays stack in issue order; a successful commit releases exactly its own overlay
+  // in the commit's revision, and the successor's network work waits for its predecessor task.
+  const okFirst = await save('stack-ok', 'a')
+  expect(visible(okFirst, 'stack-ok')).toEqual(['a'])
+  const okSecond = await save('stack-ok', 'b')
+  expect(okSecond.result).not.toEqual(okFirst.result)
+  expect(visible(okSecond, 'stack-ok')).toEqual(['a', 'b'])
+  expect((await attempted()).attempts.at(-1)).toMatchObject({ key: 'stack-ok', value: 'a' })
+  expect(await taskOf(okFirst)).toMatchObject({ name: 'probeSave', status: 'pending' })
+  expect(await taskOf(okSecond)).toMatchObject({ name: 'probeSave', status: 'pending' })
+  expect((await probeState()).attempts).toHaveLength(attempts)
+  await release('save', 'stack-ok', 1, true)
+  const afterOk = await attempted()
+  expect(afterOk.attempts.at(-1)).toMatchObject({ key: 'stack-ok', value: 'b' })
+  expect(afterOk.values['stack-ok']).toEqual(['a', 'b'])
+  expect(await terminal(idOf(okFirst))).toBe('done')
+  expect(await taskOf(okSecond)).toMatchObject({ status: 'pending' })
+  await release('save', 'stack-ok', 2, false)
+  await settle()
+  expect((await probeState()).values['stack-ok']).toEqual(['a'])
+  expect((await taskOf(okSecond)).error).toEqual(rejectedSave('stack-ok'))
+
+  // A failure removes only its own overlay; other keys keep theirs independently.
+  const failFirst = await save('stack-fail', 'x')
+  const failSecond = await save('stack-fail', 'y')
+  expect(visible(failSecond, 'stack-fail')).toEqual(['x', 'y'])
+  expect((await attempted()).attempts.at(-1)).toMatchObject({ key: 'stack-fail', value: 'x' })
+  const other = await save('stack-other', 'z')
+  expect(visible(other, 'stack-fail')).toEqual(['x', 'y'])
+  expect(visible(other, 'stack-other')).toEqual(['z'])
+  expect((await attempted()).attempts.at(-1)).toMatchObject({ key: 'stack-other', value: 'z' })
+  await release('save', 'stack-fail', 1, false)
+  const afterFail = await attempted()
+  expect(afterFail.attempts.at(-1)).toMatchObject({ key: 'stack-fail', value: 'y' })
+  expect(afterFail.values['stack-fail']).toEqual(['y'])
+  expect(afterFail.values['stack-other']).toEqual(['z'])
+  expect(await terminal(idOf(failFirst))).toBe('failed')
+  expect(await taskOf(failFirst)).toMatchObject({ error: rejectedSave('stack-fail') })
+  expect(await taskOf(failSecond)).toMatchObject({ status: 'pending' })
+  await release('save', 'stack-fail', 2, true)
+  await release('save', 'stack-other', 1, true)
+  await settle()
+  expect((await probeState()).values['stack-fail']).toEqual(['y'])
+  expect((await probeState()).values['stack-other']).toEqual(['z'])
+  expect(await taskOf(failSecond)).toMatchObject({ status: 'done' })
+  expect(await taskOf(other)).toMatchObject({ status: 'done' })
+
+  // Idempotency keys: identical pending joins, failed identical retries reuse, others are fresh.
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+  const lastKey = async () => (await probeState()).attempts.at(-1)!.idempotencyKey
+  const p1 = await save('uuid', 'p')
+  const failedKey = (await attempted()).attempts.at(-1)!.idempotencyKey
+  expect(failedKey).toMatch(uuid)
+  const joined = await save('uuid', 'p')
+  expect(joined.result).toEqual(p1.result)
+  expect(visible(joined, 'uuid')).toEqual(['p'])
+  await release('save', 'uuid', 1, false)
+  await settle()
+  expect((await probeState()).attempts).toHaveLength(attempts)
+  expect((await probeState()).values['uuid'] ?? []).toEqual([])
+  await release('save', 'uuid', 2, false)
+  const p2 = await save('uuid', 'p')
+  expect(p2.result).not.toEqual(p1.result)
+  await attempted()
+  await settle()
+  expect(await taskOf(p2)).toMatchObject({ status: 'failed', error: rejectedSave('uuid') })
+  expect(await lastKey()).toBe(failedKey)
+  await release('save', 'uuid', 3, true)
+  await save('uuid', 'q')
+  await attempted()
+  await settle()
+  const changedKey = await lastKey()
+  expect(changedKey).toMatch(uuid)
+  expect(changedKey).not.toBe(failedKey)
+  await release('save', 'uuid', 4, true)
+  await save('uuid', 'q')
+  await attempted()
+  await settle()
+  const repeatedKey = await lastKey()
+  expect(repeatedKey).toMatch(uuid)
+  expect([failedKey, changedKey]).not.toContain(repeatedKey)
+  expect((await probeState()).values['uuid']).toEqual(['q', 'q'])
+
+  const view = async (key: string) => read('probeView', { key })
+  const viewOf = (key: string, tag: 'Success' | 'Loading', values: string[]) => ({
+    _tag: tag,
+    stale: tag === 'Loading',
+    value: { key, values },
+  })
+  /** The first Success frame after the gated fetch lands, captured by app.wait. */
+  const landed = async (key: string) => {
+    const frame = (await rpc('app.wait', {
+      query: 'probeView',
+      input: { key },
+      predicate: { pointer: '/_tag', op: 'equals', value: 'Success' },
+      timeoutMs: 5000,
+    })) as Snapshot
+    snapshot(frame)
+    return frame.value
+  }
+  const primeView = async (key: string) => {
+    expect(await view(key)).toEqual({ _tag: 'Loading', stale: false })
+    await release('fetch', key, 1, true)
+    await settle()
+    expect(await view(key)).toEqual(viewOf(key, 'Success', []))
+  }
+
+  // A refetching save's overlay outlives its settled command until its own child fetch lands;
+  // the old cache never shows alone and the landing frame never double-applies the overlay.
+  await primeView('deferred')
+  const deferred = await save('deferred', 'd', true)
+  const successor = await save('deferred', 'e', true)
+  expect(visible(successor, 'deferred')).toEqual(['d', 'e'])
+  expect(await view('deferred')).toEqual(viewOf('deferred', 'Success', ['d', 'e']))
+  await attempted()
+  await release('save', 'deferred', 1, true)
+  expect((await attempted()).attempts.at(-1)).toMatchObject({ key: 'deferred', value: 'e' })
+  expect(await terminal(idOf(deferred))).toBe('done')
+  expect(await pendingFetches()).toHaveLength(1)
+  expect(await view('deferred')).toEqual(viewOf('deferred', 'Loading', ['d', 'e']))
+  await release('fetch', 'deferred', 2, true)
+  expect(await landed('deferred')).toEqual(viewOf('deferred', 'Success', ['d', 'e']))
+  await release('save', 'deferred', 2, true)
+  await release('fetch', 'deferred', 3, true)
+  await settle()
+  expect(await taskOf(successor)).toMatchObject({ status: 'done' })
+  expect(await view('deferred')).toEqual(viewOf('deferred', 'Success', ['d', 'e']))
+  expect((await probeState()).values['deferred'] ?? []).toEqual([])
+
+  // Explicit refetch is latest-wins: the superseded fetch's result neither publishes nor releases
+  // overlays; the latest fresh result releases both same-key overlays in one frame.
+  await primeView('supersede')
+  const superseded = await save('supersede', 'm', true)
+  const latest = await save('supersede', 'n', true)
+  expect(visible(latest, 'supersede')).toEqual(['m', 'n'])
+  await attempted()
+  await release('save', 'supersede', 1, true)
+  expect((await attempted()).attempts.at(-1)).toMatchObject({ key: 'supersede', value: 'n' })
+  expect(await terminal(idOf(superseded))).toBe('done')
+  const [firstFetch] = await pendingFetches()
+  expect(await pendingFetches()).toEqual([firstFetch])
+  expect(await view('supersede')).toEqual(viewOf('supersede', 'Loading', ['m', 'n']))
+  await release('save', 'supersede', 2, true)
+  expect(await terminal(idOf(latest))).toBe('done')
+  const latestFetch = (await pendingFetches()).find((id) => id !== firstFetch)
+  expect(latestFetch).toBeDefined()
+  expect(await view('supersede')).toEqual(viewOf('supersede', 'Loading', ['m', 'n']))
+  // Fetch call 2 started before 'n' was saved, so it returns the stale record ['m'].
+  await release('fetch', 'supersede', 2, true)
+  await terminal(firstFetch!)
+  expect(await view('supersede')).toEqual(viewOf('supersede', 'Loading', ['m', 'n']))
+  expect((await probeState()).values['supersede']).toEqual(['m', 'n'])
+  await release('fetch', 'supersede', 3, true)
+  expect(await landed('supersede')).toEqual(viewOf('supersede', 'Success', ['m', 'n']))
+  await settle()
+  expect(await view('supersede')).toEqual(viewOf('supersede', 'Success', ['m', 'n']))
+  expect((await probeState()).values['supersede'] ?? []).toEqual([])
+  expect((await probeState()).attempts).toHaveLength(attempts)
 }

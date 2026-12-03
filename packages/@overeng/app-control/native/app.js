@@ -2,11 +2,13 @@
 // Source: app.js.genie.ts
 // Generated from packages/@overeng/app-control/src/app.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:584deb8f298bc0f00e4cb7616eb43179609aed515691dbbca168d013c11eb89e
+// Bun 1.4.4; input sha256:0672e82c0b3b933e0863cf0f8061767bb177c7c6913f87b2d607e16c5ca5f3de
 // packages/@overeng/app-control/src/app.ts
 import { Schema } from "effect";
 import {
-  asyncError
+  asyncError,
+  AsyncValue,
+  combineErrors
 } from "./async.js";
 import { ControlError, decode } from "./protocol.js";
 import { Control, canonical } from "./registry.js";
@@ -64,7 +66,7 @@ var defineApp = (definition) => {
     };
   };
   let projections = new Map;
-  let committedState = definition.state.get();
+  let visibleState = definition.state.get();
   const asyncSources = new Map;
   for (const [name, query] of Object.entries(definition.queries))
     if (query.kind === "async" && asyncSources.has(query) === false)
@@ -75,6 +77,17 @@ var defineApp = (definition) => {
         if (asyncSources.has(source) === false)
           asyncSources.set(source, { id: asyncSources.size, name: `${name}.${key}` });
     }
+  const sourceErrors = new Map([...asyncSources.keys()].map((query) => [query, query.errors ?? definition.errors]));
+  const queryMetadata = new Map(Object.values(definition.queries).map((query) => {
+    const errors = query.errors ?? (query.kind === "projected" ? combineErrors(Object.values(query.sources).map((source) => sourceErrors.get(source))) : definition.errors);
+    return [
+      query,
+      {
+        errors,
+        schema: (query.kind === "async" || query.kind === "projected") && errors !== query.errors ? AsyncValue(query.valueSchema, errors) : query.schema
+      }
+    ];
+  }));
   const commands = { ...definition.commands };
   for (const [query, source] of asyncSources)
     if (query.refetch !== undefined && query.refetch !== "") {
@@ -103,6 +116,13 @@ var defineApp = (definition) => {
       tasks.delete(oldest.id);
   };
   const flights = new Map;
+  const overlays = new Map;
+  const overlayGroups = new Map;
+  const taskOverlays = new Map;
+  const refetchParents = new Map;
+  let overlayRevision = 0;
+  let projectedOverlayRevision = -1;
+  let projectedBase = visibleState;
   const asyncCache = new Map;
   const active = new Map;
   const pending = new Set;
@@ -110,10 +130,29 @@ var defineApp = (definition) => {
   let disposed = false, commandActive = false, dirty = false;
   let executingCommand;
   let tail = Promise.resolve();
-  const taskValues = () => Array.from(latest.values(), (task) => Object.assign({}, task));
+  const taskValues = () => {
+    const values = [];
+    for (const task of tasks.values())
+      if (task.status === "pending" || latest.get(taskKey({ name: task.command ?? task.name, key: task.key })) === task)
+        values.push({ ...task });
+    return values;
+  };
+  const projectState = () => {
+    const base = definition.state.get();
+    if (base !== projectedBase || overlayRevision !== projectedOverlayRevision) {
+      let state = base;
+      for (const patch of overlays.values())
+        state = patch(state);
+      visibleState = state;
+      projectedBase = base;
+      projectedOverlayRevision = overlayRevision;
+      definition.state.project?.(state);
+    }
+  };
   const refresh = (advance = false) => {
     const nextRevision = advance === true ? revision + 1 : revision;
-    const state = definition.state.get();
+    projectState();
+    const state = visibleState;
     const frame = new Map;
     for (const [name, query] of Object.entries(definition.queries))
       if (query.kind !== "async" && query.kind !== "projected")
@@ -125,7 +164,6 @@ var defineApp = (definition) => {
       entry.published = entry.value;
     revision = nextRevision;
     projections = frame;
-    committedState = state;
     for (const listener of listeners)
       listener();
   };
@@ -192,7 +230,7 @@ var defineApp = (definition) => {
       const entries = Object.entries(query.sources).map(([sourceName, source]) => [sourceName, sourceEntry({ query: source, input: decoded, activate })]);
       const states = Object.fromEntries(entries.map(([sourceName, entry]) => [sourceName, entry.published]));
       return {
-        value: parseSync(query.schema, query.project(committedState, states, decoded)),
+        value: parseSync(queryMetadata.get(query).schema, query.project(visibleState, states, decoded)),
         revision
       };
     }
@@ -231,10 +269,53 @@ var defineApp = (definition) => {
     latest.set(key, task);
     return task;
   };
+  const dropOverlay = (scope) => {
+    taskOverlays.delete(scope.task.id);
+    if (overlays.delete(scope.task.id) === true)
+      overlayRevision++;
+    if (scope.key !== undefined) {
+      const group = overlayGroups.get(scope.key);
+      group?.delete(scope.task.id);
+      if (group?.size === 0)
+        overlayGroups.delete(scope.key);
+    }
+    if (scope.children !== undefined) {
+      for (const id of scope.children) {
+        const parents = refetchParents.get(id);
+        parents?.delete(scope);
+        if (parents?.size === 0)
+          refetchParents.delete(id);
+      }
+      scope.children = undefined;
+    }
+  };
+  const acknowledgeOverlay = (scope) => {
+    if (taskOverlays.get(scope.task.id) !== scope)
+      return;
+    if (scope.key === undefined)
+      dropOverlay(scope);
+    else {
+      const group = overlayGroups.get(scope.key);
+      for (const predecessor of group.values())
+        if (predecessor.task.id <= scope.task.id)
+          dropOverlay(predecessor);
+    }
+  };
+  const releaseSettledOverlay = (scope) => {
+    if (scope.task.status === "failed")
+      dropOverlay(scope);
+    else if (scope.task.status === "done" && (scope.children?.size ?? 0) === 0) {
+      if (scope.childFailed === true)
+        dropOverlay(scope);
+      else
+        acknowledgeOverlay(scope);
+    }
+  };
   const runTask = ({
     task,
     work,
-    errors
+    errors,
+    onSettled
   }) => {
     let started;
     try {
@@ -253,8 +334,22 @@ var defineApp = (definition) => {
       pending.delete(completion);
       retainSettled(task);
       const key = taskKey({ name: task.command ?? task.name, key: task.key });
-      if (flights.get(key) === task)
+      if (flights.get(key)?.task === task)
         flights.delete(key);
+      const overlay = taskOverlays.get(task.id);
+      if (overlay !== undefined)
+        releaseSettledOverlay(overlay);
+      const parents = refetchParents.get(task.id);
+      if (parents !== undefined) {
+        refetchParents.delete(task.id);
+        for (const parent of parents) {
+          parent.children?.delete(task.id);
+          if (task.status === "failed")
+            parent.childFailed = true;
+          releaseSettledOverlay(parent);
+        }
+      }
+      onSettled?.();
       if (commandActive === true)
         dirty = true;
       else if (disposed === false)
@@ -276,17 +371,21 @@ var defineApp = (definition) => {
       return { id: task.id, name: task.name };
     },
     refetch(query, input) {
-      return startFetch({ query, input: parseSync(query.input, input) });
+      return startFetch({ query, input: parseSync(query.input, input), force: true });
     },
     refetchActive() {
-      return [...active.values()].map(({ query, input }) => startFetch({ query, input }));
+      return [...active.values()].map(({ query, input }) => startFetch({ query, input, force: true }));
     }
   };
-  const startFetch = ({ query, input }) => {
+  const startFetch = ({
+    query,
+    input,
+    force = false
+  }) => {
     const key = sourceKey({ query, input });
     const source = asyncSources.get(query);
     let entry = asyncCache.get(key);
-    if (entry?.pending === true)
+    if (entry?.pending === true && force === false)
       return entry.ref;
     const previous = entry?.value;
     const loading = previous !== undefined && "value" in previous ? {
@@ -297,8 +396,20 @@ var defineApp = (definition) => {
     } : { _tag: "Loading", stale: false };
     const task = reserveTask({ name: `${source.name}.fetch`, details: { input, key: input } });
     const ref = { id: task.id, name: task.name };
-    if (entry === undefined) {
-      entry = { value: loading, published: loading, pending: true, ref };
+    if (entry?.pending === true) {
+      const superseded = entry.ref;
+      const parents = refetchParents.get(superseded.id);
+      if (parents !== undefined) {
+        refetchParents.delete(superseded.id);
+        refetchParents.set(task.id, parents);
+        for (const parent of parents) {
+          parent.children?.delete(superseded.id);
+          parent.children?.add(task.id);
+        }
+      }
+    }
+    if (entry === undefined || entry.pending === true) {
+      entry = { value: loading, published: entry?.published ?? loading, pending: true, ref };
       asyncCache.set(key, entry);
     } else {
       entry.value = loading;
@@ -318,7 +429,7 @@ var defineApp = (definition) => {
           current.value = { _tag: "Success", stale: false, value };
           return value;
         } catch (error) {
-          const structured = asyncError(error, query.errors);
+          const structured = asyncError(error, sourceErrors.get(query));
           current.value = "value" in loading ? { _tag: "Failure", stale: true, value: loading.value, error: structured } : { _tag: "Failure", stale: false, error: structured };
           task.error = structured;
           throw structured;
@@ -326,7 +437,7 @@ var defineApp = (definition) => {
           current.pending = false;
         }
       },
-      errors: query.errors
+      errors: sourceErrors.get(query)
     });
     return ref;
   };
@@ -350,28 +461,61 @@ var defineApp = (definition) => {
       throw new ControlError("UnknownOp", name, -32601);
     const decoded = await parse(command.input ?? Empty, input);
     const slots = "task" in command ? command : undefined;
+    const errors = command.errors ?? definition.errors;
     const key = slots?.key?.(decoded);
     const flightKey = taskKey({ name, key });
-    const existing = slots?.key !== undefined ? flights.get(flightKey) : undefined;
+    const flight = slots?.key !== undefined ? flights.get(flightKey) : undefined;
+    const previous = slots?.key !== undefined ? flight?.task ?? latest.get(flightKey) : undefined;
+    const sameIntent = previous !== undefined && canonical(previous.input) === canonical(decoded);
+    const existing = sameIntent === true && flight?.task.status === "pending" ? flight.task : undefined;
     const task = slots !== undefined && existing === undefined ? reserveTask({
       name,
-      details: { command: name, input: decoded, ...slots.key !== undefined ? { key } : {} }
+      details: {
+        command: name,
+        input: decoded,
+        idempotencyKey: sameIntent === true && previous?.status === "failed" && previous.idempotencyKey !== undefined ? previous.idempotencyKey : crypto.randomUUID(),
+        ...slots.key !== undefined ? { key } : {}
+      }
     }) : existing;
-    if (task !== undefined && slots?.key !== undefined && existing === undefined)
-      flights.set(flightKey, task);
+    const settlement = task !== undefined && existing === undefined && slots?.key !== undefined ? Promise.withResolvers() : undefined;
+    if (task !== undefined && settlement !== undefined)
+      flights.set(flightKey, { task, settled: settlement.promise });
+    const overlay = task !== undefined && existing === undefined && slots?.optimistic !== undefined ? {
+      task,
+      key: slots.key !== undefined ? flightKey : undefined,
+      children: undefined,
+      childFailed: false
+    } : undefined;
+    if (task !== undefined && overlay !== undefined) {
+      taskOverlays.set(task.id, overlay);
+      if (overlay.key !== undefined) {
+        let group = overlayGroups.get(overlay.key);
+        if (group === undefined) {
+          group = new Map;
+          overlayGroups.set(overlay.key, group);
+        }
+        group.set(task.id, overlay);
+      }
+    }
     return enqueue(async () => {
-      if (disposed === true)
-        throw new ControlError("Disposed", "App is disposed");
-      const before = definition.state.get();
+      let before;
       commandActive = true;
       dirty = false;
       executingCommand = name;
       let value;
       try {
+        if (disposed === true)
+          throw new ControlError("Disposed", "App is disposed");
+        before = definition.state.get();
+        if (task !== undefined && overlay !== undefined && slots?.optimistic !== undefined) {
+          overlays.set(task.id, slots.optimistic(decoded));
+          overlayRevision++;
+          projectState();
+        }
         value = slots !== undefined ? existing !== undefined ? undefined : await slots.apply?.(context, decoded) : await ("run" in command ? command.run(context, decoded) : undefined);
         value = task !== undefined ? { id: task.id, name: task.name } : await parse(command.output ?? Null, value === undefined ? null : value);
       } catch (error) {
-        const structured = asyncError(error, command.errors);
+        const structured = asyncError(error, errors);
         try {
           if (task !== undefined && existing === undefined) {
             task.error = structured;
@@ -379,30 +523,78 @@ var defineApp = (definition) => {
           }
           throw error instanceof ControlError ? error : new ControlError("CommandFailed", structured.message, -32000, structured);
         } finally {
-          if (task !== undefined && existing === undefined && flights.get(flightKey) === task)
-            flights.delete(flightKey);
-          if (task !== undefined && existing === undefined)
+          if (task !== undefined && existing === undefined) {
+            if (flights.get(flightKey)?.task === task)
+              flights.delete(flightKey);
+            if (overlay !== undefined)
+              dropOverlay(overlay);
             retainSettled(task);
+            settlement?.resolve();
+          }
           commandActive = false;
           executingCommand = undefined;
-          if (dirty !== false || task !== undefined)
+          if (disposed === false && (dirty !== false || task !== undefined))
             refresh(true);
         }
       }
       if (task !== undefined && existing === undefined && slots !== undefined) {
+        let taskFailed = false;
+        const taskContext = {
+          ...context,
+          idempotencyKey: task.idempotencyKey,
+          commit: (write) => {
+            const activeBefore = commandActive;
+            const overlayBefore = overlayRevision;
+            if (activeBefore === false)
+              dirty = false;
+            commandActive = true;
+            try {
+              write();
+              if (overlay !== undefined && taskFailed === false)
+                acknowledgeOverlay(overlay);
+            } finally {
+              commandActive = activeBefore;
+            }
+            if (activeBefore === false && disposed === false && (dirty === true || overlayRevision !== overlayBefore))
+              refresh(true);
+          }
+        };
+        if (overlay !== undefined) {
+          const ownRefetch = (ref) => {
+            if (taskOverlays.get(task.id) !== overlay || tasks.get(ref.id)?.status !== "pending")
+              return ref;
+            const children = overlay.children ??= new Set;
+            children.add(ref.id);
+            let parents = refetchParents.get(ref.id);
+            if (parents === undefined) {
+              parents = new Set;
+              refetchParents.set(ref.id, parents);
+            }
+            parents.add(overlay);
+            return ref;
+          };
+          taskContext.refetch = (query, queryInput) => ownRefetch(context.refetch(query, queryInput));
+          taskContext.refetchActive = () => context.refetchActive().map(ownRefetch);
+        }
         runTask({
           task,
+          onSettled: settlement?.resolve,
           work: async () => {
+            if (flight !== undefined)
+              await flight.settled;
             try {
-              return await slots.task(context, decoded, before);
+              if (disposed === true)
+                throw new ControlError("Disposed", "App is disposed");
+              return await slots.task(taskContext, decoded, before);
             } catch (error) {
-              const structured = asyncError(error, command.errors);
-              if (slots.rollback !== undefined)
+              taskFailed = true;
+              const structured = asyncError(error, errors);
+              if (slots.rollback !== undefined && disposed === false)
                 await enqueue(async () => {
                   commandActive = true;
                   dirty = false;
                   try {
-                    await slots.rollback(context, decoded, before, structured);
+                    await slots.rollback(taskContext, decoded, before, structured);
                   } finally {
                     commandActive = false;
                     if (disposed === false)
@@ -413,7 +605,7 @@ var defineApp = (definition) => {
               throw structured;
             }
           },
-          errors: command.errors
+          errors
         });
       }
       commandActive = false;
@@ -486,14 +678,16 @@ var defineApp = (definition) => {
     control.feature(feature);
   const observation = control.observe(subscribe);
   for (const [name, query] of Object.entries(definition.queries)) {
+    const metadata = queryMetadata.get(query);
     control.query(name, {
       description: description(name, query.schema, query.description, definition.warn),
-      ...query.kind === "async" || query.kind === "projected" ? { input: query.input, errors: query.errors } : {},
-      output: documentSchema(envelope(query.schema.jsonSchema()))
+      ...query.kind === "async" || query.kind === "projected" ? { input: query.input } : {},
+      ...metadata.errors !== undefined ? { errors: metadata.errors } : {},
+      output: documentSchema(envelope(metadata.schema.jsonSchema()))
     }, (input) => read({ name, input }));
   }
   control.query("tasks", {
-    description: "Latest task per command and key.",
+    description: "Pending tasks and latest outcome per command and key.",
     output: documentSchema(envelope({ type: "array", items: {} }))
   }, () => read({ name: "tasks" }));
   for (const [name, command] of Object.entries(commands)) {
@@ -501,7 +695,7 @@ var defineApp = (definition) => {
       description: description(name, command.input ?? Empty, command.description, definition.warn),
       ...command.input !== undefined ? { input: command.input } : {},
       output: receipt("task" in command ? TaskRef : command.output ?? Null),
-      ...command.errors !== undefined ? { errors: command.errors } : {},
+      ...(command.errors ?? definition.errors) !== undefined ? { errors: command.errors ?? definition.errors } : {},
       ..."task" in command && command.key !== undefined ? { key: true } : {},
       ...command.refetches !== undefined && command.refetches !== "" ? { refetches: command.refetches } : {},
       effect: command.effect ?? "write"
@@ -596,6 +790,10 @@ var defineApp = (definition) => {
       observation.dispose();
       listeners.clear();
       active.clear();
+      overlays.clear();
+      overlayGroups.clear();
+      taskOverlays.clear();
+      refetchParents.clear();
     }
   };
 };

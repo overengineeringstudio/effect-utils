@@ -9,7 +9,9 @@ import {
   type QuerySelection,
   type RefetchCommands,
   type Snapshot,
+  type StatePatch,
   type Task,
+  type TaskContext as CoreTaskContext,
   type TaskOptions,
   type TasksQuery,
 } from '../app.ts'
@@ -53,6 +55,7 @@ export type {
   SourceInput,
   SourceValues,
   StandardSchemaV1,
+  StatePatch,
   StatePort,
   Task,
   TaskOptions,
@@ -97,26 +100,38 @@ type QueryHandles<TQueries> = {
         : never
 } & { tasks: TasksQuery }
 
-/** Reducer task access to the pre-task state, commits, and query refresh operations. */
-export interface TaskContext<TState, TAction> {
+/** Reducer task attempt context: pre-task state, base-state commits, refreshes and a stable key. */
+export interface ReducerTaskContext<TState, TAction> {
   readonly previous: TState
+  /** Committed base state; optimistic overlays are never included. */
   get(): TState
   commit(action: TAction): void
+  /** Side-record write that does not acknowledge this task's optimistic overlay. */
+  update(action: TAction): void
   refetch: Context<TState>['refetch']
   refetchActive: Context<TState>['refetchActive']
+  /** Stable for the attempt and identical retries after failure; fresh after success or changed input. */
+  readonly idempotencyKey: string
 }
 
-/** Async work associated with a reducer action, including optional rollback and single-flight key. */
+/**
+ * Async work for a reducer command. With `optimistic`, the command's action is never committed:
+ * `run` commits the confirmed outcome and releases the overlay in that same revision.
+ * Without it, the command's action is committed before `run` starts.
+ */
 export interface ReducerTask<TState, TAction, TInput> {
-  run(input: TInput, context: TaskContext<TState, TAction>): unknown | Promise<unknown>
+  optimistic?(input: TInput): StatePatch<TState>
+  run(input: TInput, context: ReducerTaskContext<TState, TAction>): unknown | Promise<unknown>
+  /** Optional side-effect escape hatch; a returned action is committed to the base state. */
   rollback?(
     input: TInput,
     before: TState,
     error: AsyncError,
-    context: TaskContext<TState, TAction>,
+    context: ReducerTaskContext<TState, TAction>,
   ): TAction | void | Promise<TAction | void>
   key?(input: TInput): unknown
-  error?: Model
+  /** Overrides the app-level `errors` schema for this task. */
+  errors?: Model
 }
 
 /** Public reducer binding with schema-inferred query, command, and generated refetch handles. */
@@ -145,11 +160,11 @@ export const asyncQuery = <
   input: TInput,
   value: TValue,
   load: (input: TInput['Type']) => Promise<TValue['Type']>,
-  options: { refetch?: TRefetch; error?: Model; description?: string } = {},
+  options: { refetch?: TRefetch; errors?: Model; description?: string } = {},
 ): AsyncQuery<TInput['Type'], TValue['Type']> & { refetch?: TRefetch } =>
   coreAsyncQuery(schemas(input), schemas(value), load, {
     ...(options.refetch !== undefined ? { refetch: options.refetch } : {}),
-    ...(options.error !== undefined ? { error: schemas(options.error) } : {}),
+    ...(options.errors !== undefined ? { errors: schemas(options.errors) } : {}),
     ...(options.description !== undefined ? { description: options.description } : {}),
   }) as AsyncQuery<TInput['Type'], TValue['Type']> & { refetch?: TRefetch }
 
@@ -162,10 +177,11 @@ export const projectedQuery = <
 >(
   sources: TSources,
   select: (state: TState, values: SourceValues<TSources>, input: SourceInput<TSources>) => TValue,
-  options: { value?: S.ConstraintDecoder<TValue>; description?: string } = {},
+  options: { value?: S.ConstraintDecoder<TValue>; errors?: Model; description?: string } = {},
 ): ProjectedQuery<TState, SourceInput<TSources>, TValue> & { sources: TSources } => ({
   ...coreProjectedQuery(sources, select, {
     ...(options.value !== undefined ? { value: schemas(options.value) } : {}),
+    ...(options.errors !== undefined ? { errors: schemas(options.errors) } : {}),
     ...(options.description !== undefined ? { description: options.description } : {}),
   }),
   sources,
@@ -186,6 +202,8 @@ export const reducerApp = <
   tasks?: {
     [TKey in keyof TCommands]?: ReducerTask<TState, TAction, S.Struct<TCommands[TKey]>['Type']>
   }
+  /** Default task error schema, compiled once; a task's own `errors` overrides it. */
+  errors?: Model
   warn?: (message: string) => void
 }): ReducerApp<TQueries, TCommands> => {
   let state = definition.initial
@@ -227,24 +245,29 @@ export const reducerApp = <
         ctx,
         before,
       }: {
-        ctx: Context<TState>
+        ctx: CoreTaskContext<TState>
         before: TState
-      }): TaskContext<TState, TAction> => ({
+      }): ReducerTaskContext<TState, TAction> => ({
         previous: before,
         get: () => state,
-        commit,
+        commit: (action) => ctx.commit(() => commit(action)),
+        update: commit,
         refetch: ctx.refetch,
         refetchActive: ctx.refetchActive,
+        idempotencyKey: ctx.idempotencyKey,
       })
       const slots: TaskOptions<TState, unknown> = {
-        apply,
+        // An optimistic overlay replaces the committed intent action so failure can simply drop it.
+        ...(task.optimistic !== undefined
+          ? { optimistic: (input: unknown) => task.optimistic!(input) }
+          : { apply }),
         // eslint-disable-next-line overeng/named-args -- Implements the core task callback's positional contract.
         task: (ctx, input, before) => task.run(input, context({ ctx, before })),
         ...(task.rollback !== undefined
           ? {
               // eslint-disable-next-line overeng/named-args -- Implements the core rollback callback's positional contract.
               rollback: async (
-                ctx: Context<TState>,
+                ctx: CoreTaskContext<TState>,
                 input: unknown,
                 before: TState,
                 error: AsyncError,
@@ -255,7 +278,7 @@ export const reducerApp = <
             }
           : {}),
         ...(task.key !== undefined ? { key: (input: unknown) => task.key!(input) } : {}),
-        ...(task.error !== undefined ? { errors: schemas(task.error) } : {}),
+        ...(task.errors !== undefined ? { errors: schemas(task.errors) } : {}),
       }
       return [name, { input: schemas(S.Struct(fields)), ...slots }]
     }),
@@ -265,6 +288,7 @@ export const reducerApp = <
     state: port,
     queries,
     commands,
+    ...(definition.errors !== undefined ? { errors: schemas(definition.errors) } : {}),
     ...(definition.warn !== undefined ? { warn: definition.warn } : {}),
   })
   // Restore schema/key relationships after the runtime dictionaries have been assembled.

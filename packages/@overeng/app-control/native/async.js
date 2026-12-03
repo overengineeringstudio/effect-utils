@@ -2,7 +2,7 @@
 // Source: async.js.genie.ts
 // Generated from packages/@overeng/app-control/src/async.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:36eef110ecba8ff1fa90a4f813d72b283fbd9ad0349d1b1d87fbce3d1575be1b
+// Bun 1.4.4; input sha256:e03a2b71587fc663d07a6837124dc4a79fc9107b0cd78072e18ab8075ae837ca
 // packages/@overeng/app-control/src/async.ts
 import { ControlError, jsonEquals } from "./protocol.js";
 import { documentSchema, parseSync, standard } from "./schema.js";
@@ -179,10 +179,10 @@ var AsyncValue = (value, errors) => {
 var asyncQuery = (input, value, load, options = {}) => ({
   kind: "async",
   input,
-  schema: AsyncValue(value, options.error),
+  schema: AsyncValue(value, options.errors),
   valueSchema: value,
   load,
-  ...options.error !== undefined ? { errors: options.error } : {},
+  ...options.errors !== undefined ? { errors: options.errors } : {},
   ...options.refetch !== undefined ? { refetch: options.refetch } : {},
   ...options.description !== undefined ? { description: options.description } : {}
 });
@@ -195,10 +195,7 @@ var projectedQuery = (sources, select, options = {}) => {
     throw new ControlError("InvalidInput", "Projected query sources must share an input schema", -32602);
   const input = first.input;
   const value = options.value ?? first.valueSchema;
-  const errorSchemas = declarations.map((source) => source.errors);
-  const errors = errorSchemas.every((schema) => schema !== undefined) === true ? documentSchema({
-    anyOf: errorSchemas.map((schema, index) => nested({ document: schema.jsonSchema(), pointer: `/anyOf/${index}` }))
-  }) : undefined;
+  const errors = options.errors ?? combineErrors(declarations.map((source) => source.errors));
   return {
     kind: "projected",
     input,
@@ -215,15 +212,16 @@ var projectedQuery = (sources, select, options = {}) => {
         return [name, source];
       });
       const failure = entries.map(([, sourceState]) => sourceState).find((sourceState) => sourceState._tag === "Failure");
+      const failureError = failure !== undefined ? options.errors !== undefined ? asyncError(failure.error, options.errors) : failure.error : undefined;
       if (entries.some(([, sourceState]) => !("value" in sourceState)) === true)
-        return failure !== undefined ? { _tag: "Failure", stale: false, error: failure.error } : { _tag: "Loading", stale: false };
+        return failure !== undefined ? { _tag: "Failure", stale: false, error: failureError } : { _tag: "Loading", stale: false };
       const values = Object.fromEntries(entries.map(([name, sourceState]) => [
         name,
         "value" in sourceState ? sourceState.value : undefined
       ]));
       const projected = select(appState, values, sourceInput);
       if (failure !== undefined)
-        return { _tag: "Failure", stale: true, error: failure.error, value: projected };
+        return { _tag: "Failure", stale: true, error: failureError, value: projected };
       const loading = entries.map(([, sourceState]) => sourceState).filter((sourceState) => sourceState._tag === "Loading");
       if (loading.length > 0) {
         const error = loading.find((sourceState) => sourceState.stale === true && sourceState.error !== undefined);
@@ -231,17 +229,29 @@ var projectedQuery = (sources, select, options = {}) => {
           _tag: "Loading",
           stale: true,
           value: projected,
-          ...error?.stale === true && error.error !== undefined ? { error: error.error } : {}
+          ...error?.stale === true && error.error !== undefined ? {
+            error: options.errors !== undefined ? asyncError(error.error, options.errors) : error.error
+          } : {}
         };
       }
       return { _tag: "Success", stale: false, value: projected };
     }
   };
 };
+var combineErrors = (schemas) => {
+  if (schemas.length === 0 || schemas.some((schema) => schema === undefined) === true)
+    return;
+  if (schemas.length === 1)
+    return schemas[0];
+  return documentSchema({
+    anyOf: schemas.map((schema, index) => nested({ document: schema.jsonSchema(), pointer: `/anyOf/${index}` }))
+  });
+};
 export {
   AsyncValue,
   asyncError,
   asyncErrorSchema,
   asyncQuery,
+  combineErrors,
   projectedQuery
 };

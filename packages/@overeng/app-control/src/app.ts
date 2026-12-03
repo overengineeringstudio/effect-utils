@@ -2,8 +2,9 @@ import { Schema } from 'effect'
 
 import {
   asyncError,
+  AsyncValue,
+  combineErrors,
   type AsyncQuery,
-  type AsyncValue,
   type AsyncError,
   type ProjectedQuery,
 } from './async.ts'
@@ -28,6 +29,8 @@ export interface CommitSource {
 /** Readable committed state with projection-visible commit notifications. */
 export interface StatePort<TState> extends CommitSource {
   get(): TState
+  /** Binding adapter: publish the visible projection without committing it to the base state. */
+  project?(state: TState): void
 }
 /** Command execution services for state access, tasks and async refetches. */
 export interface Context<TState> {
@@ -37,6 +40,14 @@ export interface Context<TState> {
   refetch<TInput, TValue>(query: AsyncQuery<TInput, TValue>, input: TInput): TaskRef
   refetchActive(): readonly TaskRef[]
 }
+/** Task execution identity is stable for the entire attempt and explicit retries. */
+export interface TaskContext<TState> extends Context<TState> {
+  readonly idempotencyKey: string
+  /** Publish an authoritative write and acknowledge this task's optimistic overlay atomically. */
+  commit(write: () => void): void
+}
+/** A pure immutable transformation rebased over committed state and earlier overlays. */
+export type StatePatch<TState> = (state: TState) => NoInfer<TState>
 /** Query value paired with the app's committed revision. */
 export interface Envelope<TValue = unknown> {
   value: TValue
@@ -71,6 +82,7 @@ export interface Task extends TaskRef {
   command?: string
   key?: unknown
   input?: unknown
+  idempotencyKey?: string
   status: 'pending' | 'done' | 'failed'
   result?: unknown
   error?: AsyncError
@@ -116,10 +128,11 @@ export type RefetchCommands<TQueries> = [RefetchCommand<TQueries[keyof TQueries]
   : Intersect<RefetchCommand<TQueries[keyof TQueries]>>
 /** Optimistic task lifecycle, rollback and keyed single-flight policy. */
 export interface TaskOptions<TState, TInput> {
+  optimistic?(input: TInput): StatePatch<TState>
   apply?(ctx: Context<TState>, input: TInput): unknown | Promise<unknown>
-  task(ctx: Context<TState>, input: TInput, before: TState): unknown | Promise<unknown>
+  task(ctx: TaskContext<TState>, input: TInput, before: TState): unknown | Promise<unknown>
   rollback?(
-    ctx: Context<TState>,
+    ctx: TaskContext<TState>,
     input: TInput,
     before: TState,
     error: AsyncError,
@@ -128,7 +141,13 @@ export interface TaskOptions<TState, TInput> {
   errors?: OpSchema
 }
 type QuerySpec<TState> =
-  | { kind?: 'sync'; schema: OpSchema; description?: string; select(state: TState): unknown }
+  | {
+      kind?: 'sync'
+      schema: OpSchema
+      errors?: OpSchema
+      description?: string
+      select(state: TState): unknown
+    }
   | AsyncQuery
   | ProjectedQuery<TState>
 type Inputs = Record<string, OpSchema>
@@ -194,6 +213,7 @@ export const defineApp = <
   state: StatePort<TState>
   queries: TQueries
   commands: Commands<TState, TInputs>
+  errors?: OpSchema
   warn?: (message: string) => void
 }) => {
   const listeners = new Set<() => void>()
@@ -204,7 +224,7 @@ export const defineApp = <
     }
   }
   let projections = new Map<string, Envelope>()
-  let committedState = definition.state.get()
+  let visibleState = definition.state.get()
   const asyncSources = new Map<AsyncQuery, { id: number; name: string }>()
   for (const [name, query] of Object.entries(definition.queries))
     if (query.kind === 'async' && asyncSources.has(query) === false)
@@ -215,6 +235,28 @@ export const defineApp = <
         if (asyncSources.has(source) === false)
           asyncSources.set(source, { id: asyncSources.size, name: `${name}.${key}` })
     }
+  const sourceErrors = new Map(
+    [...asyncSources.keys()].map((query) => [query, query.errors ?? definition.errors]),
+  )
+  const queryMetadata = new Map(
+    Object.values(definition.queries).map((query) => {
+      const errors =
+        query.errors ??
+        (query.kind === 'projected'
+          ? combineErrors(Object.values(query.sources).map((source) => sourceErrors.get(source)))
+          : definition.errors)
+      return [
+        query,
+        {
+          errors,
+          schema:
+            (query.kind === 'async' || query.kind === 'projected') && errors !== query.errors
+              ? AsyncValue(query.valueSchema, errors)
+              : query.schema,
+        },
+      ] as const
+    }),
+  )
   const commands: Record<string, CommandSpec<TState, unknown>> = { ...definition.commands }
   for (const [query, source] of asyncSources)
     if (query.refetch !== undefined && query.refetch !== '') {
@@ -242,7 +284,20 @@ export const defineApp = <
     if (latest.get(taskKey({ name: oldest.command ?? oldest.name, key: oldest.key })) !== oldest)
       tasks.delete(oldest.id)
   }
-  const flights = new Map<string, Task>()
+  const flights = new Map<string, { task: Task; settled: Promise<void> }>()
+  const overlays = new Map<number, StatePatch<TState>>()
+  type OverlayScope = {
+    task: Task
+    key: string | undefined
+    children: Set<number> | undefined
+    childFailed: boolean
+  }
+  const overlayGroups = new Map<string, Map<number, OverlayScope>>()
+  const taskOverlays = new Map<number, OverlayScope>()
+  const refetchParents = new Map<number, Set<OverlayScope>>()
+  let overlayRevision = 0
+  let projectedOverlayRevision = -1
+  let projectedBase = visibleState
   const asyncCache = new Map<
     string,
     { value: AsyncValue<unknown>; published: AsyncValue<unknown>; ref?: TaskRef; pending: boolean }
@@ -256,10 +311,31 @@ export const defineApp = <
     dirty = false
   let executingCommand: string | undefined
   let tail = Promise.resolve()
-  const taskValues = () => Array.from(latest.values(), (task) => Object.assign({}, task))
+  const taskValues = () => {
+    const values: Task[] = []
+    for (const task of tasks.values())
+      if (
+        task.status === 'pending' ||
+        latest.get(taskKey({ name: task.command ?? task.name, key: task.key })) === task
+      )
+        values.push({ ...task })
+    return values
+  }
+  const projectState = () => {
+    const base = definition.state.get()
+    if (base !== projectedBase || overlayRevision !== projectedOverlayRevision) {
+      let state = base
+      for (const patch of overlays.values()) state = patch(state)
+      visibleState = state
+      projectedBase = base
+      projectedOverlayRevision = overlayRevision
+      definition.state.project?.(state)
+    }
+  }
   const refresh = (advance = false) => {
     const nextRevision = advance === true ? revision + 1 : revision
-    const state = definition.state.get()
+    projectState()
+    const state = visibleState
     const frame = new Map<string, Envelope>()
     for (const [name, query] of Object.entries(definition.queries))
       if (query.kind !== 'async' && query.kind !== 'projected')
@@ -270,7 +346,6 @@ export const defineApp = <
     for (const entry of asyncCache.values()) entry.published = entry.value
     revision = nextRevision
     projections = frame
-    committedState = state
     for (const listener of listeners) listener()
   }
   refresh()
@@ -348,7 +423,10 @@ export const defineApp = <
         entries.map(([sourceName, entry]) => [sourceName, entry.published]),
       )
       return {
-        value: parseSync(query.schema, query.project(committedState, states, decoded)),
+        value: parseSync(
+          queryMetadata.get(query)!.schema,
+          query.project(visibleState, states, decoded),
+        ),
         revision,
       }
     }
@@ -383,7 +461,7 @@ export const defineApp = <
     details = {},
   }: {
     name: string
-    details?: Pick<Task, 'command' | 'input' | 'key'>
+    details?: Pick<Task, 'command' | 'input' | 'key' | 'idempotencyKey'>
   }) => {
     parseSync(TaskRef, { id: taskId + 1, name })
     const task: Task = { id: ++taskId, name, ...details, status: 'pending' }
@@ -399,14 +477,49 @@ export const defineApp = <
     latest.set(key, task)
     return task
   }
+  const dropOverlay = (scope: OverlayScope) => {
+    taskOverlays.delete(scope.task.id)
+    if (overlays.delete(scope.task.id) === true) overlayRevision++
+    if (scope.key !== undefined) {
+      const group = overlayGroups.get(scope.key)
+      group?.delete(scope.task.id)
+      if (group?.size === 0) overlayGroups.delete(scope.key)
+    }
+    if (scope.children !== undefined) {
+      for (const id of scope.children) {
+        const parents = refetchParents.get(id)
+        parents?.delete(scope)
+        if (parents?.size === 0) refetchParents.delete(id)
+      }
+      scope.children = undefined
+    }
+  }
+  const acknowledgeOverlay = (scope: OverlayScope) => {
+    if (taskOverlays.get(scope.task.id) !== scope) return
+    if (scope.key === undefined) dropOverlay(scope)
+    else {
+      const group = overlayGroups.get(scope.key)!
+      for (const predecessor of group.values())
+        if (predecessor.task.id <= scope.task.id) dropOverlay(predecessor)
+    }
+  }
+  const releaseSettledOverlay = (scope: OverlayScope) => {
+    if (scope.task.status === 'failed') dropOverlay(scope)
+    else if (scope.task.status === 'done' && (scope.children?.size ?? 0) === 0) {
+      if (scope.childFailed === true) dropOverlay(scope)
+      else acknowledgeOverlay(scope)
+    }
+  }
   const runTask = ({
     task,
     work,
     errors,
+    onSettled,
   }: {
     task: Task
     work: () => unknown | Promise<unknown>
     errors?: OpSchema | undefined
+    onSettled?: (() => void) | undefined
   }) => {
     let started: Promise<unknown>
     try {
@@ -429,7 +542,19 @@ export const defineApp = <
         pending.delete(completion)
         retainSettled(task)
         const key = taskKey({ name: task.command ?? task.name, key: task.key })
-        if (flights.get(key) === task) flights.delete(key)
+        if (flights.get(key)?.task === task) flights.delete(key)
+        const overlay = taskOverlays.get(task.id)
+        if (overlay !== undefined) releaseSettledOverlay(overlay)
+        const parents = refetchParents.get(task.id)
+        if (parents !== undefined) {
+          refetchParents.delete(task.id)
+          for (const parent of parents) {
+            parent.children?.delete(task.id)
+            if (task.status === 'failed') parent.childFailed = true
+            releaseSettledOverlay(parent)
+          }
+        }
+        onSettled?.()
         if (commandActive === true) dirty = true
         else if (disposed === false) refresh(true)
       })
@@ -454,17 +579,27 @@ export const defineApp = <
     },
     // eslint-disable-next-line overeng/named-args -- Implements the public positional Context.refetch contract.
     refetch(query, input) {
-      return startFetch({ query, input: parseSync(query.input, input) })
+      return startFetch({ query, input: parseSync(query.input, input), force: true })
     },
     refetchActive() {
-      return [...active.values()].map(({ query, input }) => startFetch({ query, input }))
+      return [...active.values()].map(({ query, input }) =>
+        startFetch({ query, input, force: true }),
+      )
     },
   }
-  const startFetch = ({ query, input }: { query: AsyncQuery; input: unknown }): TaskRef => {
+  const startFetch = ({
+    query,
+    input,
+    force = false,
+  }: {
+    query: AsyncQuery
+    input: unknown
+    force?: boolean
+  }): TaskRef => {
     const key = sourceKey({ query, input })
     const source = asyncSources.get(query)!
     let entry = asyncCache.get(key)
-    if (entry?.pending === true) return entry.ref!
+    if (entry?.pending === true && force === false) return entry.ref!
     const previous = entry?.value
     const loading: AsyncValue<unknown> =
       previous !== undefined && 'value' in previous
@@ -479,8 +614,20 @@ export const defineApp = <
         : { _tag: 'Loading', stale: false }
     const task = reserveTask({ name: `${source.name}.fetch`, details: { input, key: input } })
     const ref = { id: task.id, name: task.name }
-    if (entry === undefined) {
-      entry = { value: loading, published: loading, pending: true, ref }
+    if (entry?.pending === true) {
+      const superseded = entry.ref!
+      const parents = refetchParents.get(superseded.id)
+      if (parents !== undefined) {
+        refetchParents.delete(superseded.id)
+        refetchParents.set(task.id, parents)
+        for (const parent of parents) {
+          parent.children?.delete(superseded.id)
+          parent.children?.add(task.id)
+        }
+      }
+    }
+    if (entry === undefined || entry.pending === true) {
+      entry = { value: loading, published: entry?.published ?? loading, pending: true, ref }
       asyncCache.set(key, entry)
     } else {
       entry.value = loading
@@ -498,7 +645,7 @@ export const defineApp = <
           current.value = { _tag: 'Success', stale: false, value }
           return value
         } catch (error) {
-          const structured = asyncError(error, query.errors)
+          const structured = asyncError(error, sourceErrors.get(query))
           current.value =
             'value' in loading
               ? { _tag: 'Failure', stale: true, value: loading.value, error: structured }
@@ -509,7 +656,7 @@ export const defineApp = <
           current.pending = false
         }
       },
-      errors: query.errors,
+      errors: sourceErrors.get(query),
     })
     return ref
   }
@@ -535,26 +682,71 @@ export const defineApp = <
     if (command === undefined) throw new ControlError('UnknownOp', name, -32601)
     const decoded = await parse(command.input ?? Empty, input)
     const slots = 'task' in command ? command : undefined
+    const errors = command.errors ?? definition.errors
     const key = slots?.key?.(decoded)
     const flightKey = taskKey({ name, key })
-    const existing = slots?.key !== undefined ? flights.get(flightKey) : undefined
+    const flight = slots?.key !== undefined ? flights.get(flightKey) : undefined
+    const previous = slots?.key !== undefined ? (flight?.task ?? latest.get(flightKey)) : undefined
+    const sameIntent = previous !== undefined && canonical(previous.input) === canonical(decoded)
+    const existing =
+      sameIntent === true && flight?.task.status === 'pending' ? flight.task : undefined
     const task =
       slots !== undefined && existing === undefined
         ? reserveTask({
             name,
-            details: { command: name, input: decoded, ...(slots.key !== undefined ? { key } : {}) },
+            details: {
+              command: name,
+              input: decoded,
+              idempotencyKey:
+                sameIntent === true &&
+                previous?.status === 'failed' &&
+                previous.idempotencyKey !== undefined
+                  ? previous.idempotencyKey
+                  : crypto.randomUUID(),
+              ...(slots.key !== undefined ? { key } : {}),
+            },
           })
         : existing
-    if (task !== undefined && slots?.key !== undefined && existing === undefined)
-      flights.set(flightKey, task)
+    const settlement =
+      task !== undefined && existing === undefined && slots?.key !== undefined
+        ? Promise.withResolvers<void>()
+        : undefined
+    if (task !== undefined && settlement !== undefined)
+      flights.set(flightKey, { task, settled: settlement.promise })
+    const overlay: OverlayScope | undefined =
+      task !== undefined && existing === undefined && slots?.optimistic !== undefined
+        ? {
+            task,
+            key: slots.key !== undefined ? flightKey : undefined,
+            children: undefined,
+            childFailed: false,
+          }
+        : undefined
+    if (task !== undefined && overlay !== undefined) {
+      taskOverlays.set(task.id, overlay)
+      if (overlay.key !== undefined) {
+        let group = overlayGroups.get(overlay.key)
+        if (group === undefined) {
+          group = new Map()
+          overlayGroups.set(overlay.key, group)
+        }
+        group.set(task.id, overlay)
+      }
+    }
     return enqueue(async () => {
-      if (disposed === true) throw new ControlError('Disposed', 'App is disposed')
-      const before = definition.state.get()
+      let before: TState
       commandActive = true
       dirty = false
       executingCommand = name
       let value: unknown
       try {
+        if (disposed === true) throw new ControlError('Disposed', 'App is disposed')
+        before = definition.state.get()
+        if (task !== undefined && overlay !== undefined && slots?.optimistic !== undefined) {
+          overlays.set(task.id, slots.optimistic(decoded))
+          overlayRevision++
+          projectState()
+        }
         value =
           slots !== undefined
             ? existing !== undefined
@@ -566,7 +758,7 @@ export const defineApp = <
             ? { id: task.id, name: task.name }
             : await parse(command.output ?? Null, value === undefined ? null : value)
       } catch (error) {
-        const structured = asyncError(error, command.errors)
+        const structured = asyncError(error, errors)
         try {
           if (task !== undefined && existing === undefined) {
             task.error = structured
@@ -576,28 +768,77 @@ export const defineApp = <
             ? error
             : new ControlError('CommandFailed', structured.message, -32000, structured)
         } finally {
-          if (task !== undefined && existing === undefined && flights.get(flightKey) === task)
-            flights.delete(flightKey)
-          if (task !== undefined && existing === undefined) retainSettled(task)
+          if (task !== undefined && existing === undefined) {
+            if (flights.get(flightKey)?.task === task) flights.delete(flightKey)
+            if (overlay !== undefined) dropOverlay(overlay)
+            retainSettled(task)
+            settlement?.resolve()
+          }
           commandActive = false
           executingCommand = undefined
-          if (dirty !== false || task !== undefined) refresh(true)
+          if (disposed === false && (dirty !== false || task !== undefined)) refresh(true)
         }
       }
       if (task !== undefined && existing === undefined && slots !== undefined) {
+        let taskFailed = false
+        const taskContext: TaskContext<TState> = {
+          ...context,
+          idempotencyKey: task.idempotencyKey!,
+          commit: (write) => {
+            const activeBefore = commandActive
+            const overlayBefore = overlayRevision
+            if (activeBefore === false) dirty = false
+            commandActive = true
+            try {
+              write()
+              if (overlay !== undefined && taskFailed === false) acknowledgeOverlay(overlay)
+            } finally {
+              commandActive = activeBefore
+            }
+            if (
+              activeBefore === false &&
+              disposed === false &&
+              (dirty === true || overlayRevision !== overlayBefore)
+            )
+              refresh(true)
+          },
+        }
+        if (overlay !== undefined) {
+          const ownRefetch = (ref: TaskRef) => {
+            if (taskOverlays.get(task.id) !== overlay || tasks.get(ref.id)?.status !== 'pending')
+              return ref
+            const children = (overlay.children ??= new Set())
+            children.add(ref.id)
+            let parents = refetchParents.get(ref.id)
+            if (parents === undefined) {
+              parents = new Set()
+              refetchParents.set(ref.id, parents)
+            }
+            parents.add(overlay)
+            return ref
+          }
+          // eslint-disable-next-line overeng/named-args -- Implements the public positional Context.refetch contract.
+          taskContext.refetch = (query, queryInput) =>
+            ownRefetch(context.refetch(query, queryInput))
+          taskContext.refetchActive = () => context.refetchActive().map(ownRefetch)
+        }
         runTask({
           task,
+          onSettled: settlement?.resolve,
           work: async () => {
+            if (flight !== undefined) await flight.settled
             try {
-              return await slots.task(context, decoded, before)
+              if (disposed === true) throw new ControlError('Disposed', 'App is disposed')
+              return await slots.task(taskContext, decoded, before)
             } catch (error) {
-              const structured = asyncError(error, command.errors)
-              if (slots.rollback !== undefined)
+              taskFailed = true
+              const structured = asyncError(error, errors)
+              if (slots.rollback !== undefined && disposed === false)
                 await enqueue(async () => {
                   commandActive = true
                   dirty = false
                   try {
-                    await slots.rollback!(context, decoded, before, structured)
+                    await slots.rollback!(taskContext, decoded, before, structured)
                   } finally {
                     commandActive = false
                     if (disposed === false) refresh(true)
@@ -607,7 +848,7 @@ export const defineApp = <
               throw structured
             }
           },
-          errors: command.errors,
+          errors,
         })
       }
       commandActive = false
@@ -689,14 +930,14 @@ export const defineApp = <
     control.feature(feature)
   const observation = control.observe(subscribe)
   for (const [name, query] of Object.entries(definition.queries)) {
+    const metadata = queryMetadata.get(query)!
     control.query(
       name,
       {
         description: description(name, query.schema, query.description, definition.warn),
-        ...(query.kind === 'async' || query.kind === 'projected'
-          ? { input: query.input, errors: query.errors }
-          : {}),
-        output: documentSchema(envelope(query.schema.jsonSchema())),
+        ...(query.kind === 'async' || query.kind === 'projected' ? { input: query.input } : {}),
+        ...(metadata.errors !== undefined ? { errors: metadata.errors } : {}),
+        output: documentSchema(envelope(metadata.schema.jsonSchema())),
       },
       (input) => read({ name, input }),
     )
@@ -704,7 +945,7 @@ export const defineApp = <
   control.query(
     'tasks',
     {
-      description: 'Latest task per command and key.',
+      description: 'Pending tasks and latest outcome per command and key.',
       output: documentSchema(envelope({ type: 'array', items: {} })),
     },
     () => read({ name: 'tasks' }),
@@ -721,7 +962,9 @@ export const defineApp = <
         ),
         ...(command.input !== undefined ? { input: command.input } : {}),
         output: receipt('task' in command ? TaskRef : (command.output ?? Null)),
-        ...(command.errors !== undefined ? { errors: command.errors } : {}),
+        ...((command.errors ?? definition.errors) !== undefined
+          ? { errors: command.errors ?? definition.errors }
+          : {}),
         ...('task' in command && command.key !== undefined ? { key: true } : {}),
         ...(command.refetches !== undefined && command.refetches !== ''
           ? { refetches: command.refetches }
@@ -851,6 +1094,10 @@ export const defineApp = <
       observation.dispose()
       listeners.clear()
       active.clear()
+      overlays.clear()
+      overlayGroups.clear()
+      taskOverlays.clear()
+      refetchParents.clear()
     },
   }
 }

@@ -1,4 +1,4 @@
-import { Cause, Context, Effect, Exit, Fiber, Schema, Scope } from 'effect'
+import { Cause, Context, Effect, Exit, Fiber, Option, Schema, Scope } from 'effect'
 import { Atom, AtomRegistry } from 'effect/reactivity'
 import * as React from 'react'
 
@@ -10,7 +10,9 @@ import {
   type Query,
   type QuerySelection,
   type Snapshot,
+  type StatePatch,
   type Task,
+  type TaskContext,
   type TaskOptions,
   type TasksQuery,
 } from '../app.ts'
@@ -46,8 +48,10 @@ export type {
   RefetchCommands,
   Snapshot,
   SnapshotEntry,
+  StatePatch,
   StatePort,
   Task,
+  TaskContext,
   TaskOptions,
   TaskSelection,
   TasksQuery,
@@ -62,6 +66,7 @@ interface TaskService {
     name: string | undefined,
     work: Work<TValue, TError>,
   ): Effect.Effect<{ id: number; name: string }>
+  commit(write: () => void): void
   refetch<TInput, TValue>(
     query: AsyncQuery<TInput, TValue>,
     input: TInput,
@@ -110,14 +115,17 @@ const isEffectQuery = (query: AsyncQuery): query is EffectQuery<unknown, unknown
 interface CommandOptions {
   output?: OpSchema
   description?: string
-  error?: Codec<unknown>
+  errors?: Codec<unknown>
 }
 interface TaskCommand<TInput, TState, TError, TApplyError, TRollbackError> {
-  apply(input: TInput): Work<unknown, TApplyError>
-  task(input: TInput): Work<unknown, TError>
+  /** Pure visible intent, layered over committed state until this task settles. */
+  optimistic?(input: TInput): StatePatch<TState>
+  apply?(input: TInput): Work<unknown, TApplyError>
+  task(input: TInput, ctx: TaskContext<TState>): Work<unknown, TError>
+  /** Explicit side-effect escape hatch; the optimistic overlay is dropped regardless. */
   rollback?(input: TInput, before: TState, error: AsyncError): Work<unknown, TRollbackError>
   key?(input: TInput): unknown
-  error?: Codec<unknown>
+  errors?: Codec<unknown>
   description?: string
 }
 type CommandSpec<TInput, TState = never, TParsed = TInput> = {
@@ -128,17 +136,24 @@ type CommandSpec<TInput, TState = never, TParsed = TInput> = {
 } & (
   | { run(execution: CommandExecution<TInput>): Promise<unknown> }
   | {
-      apply(execution: CommandExecution<TInput>): Promise<unknown>
-      task(execution: CommandExecution<TInput>): Promise<unknown>
+      optimistic?: (input: TInput) => StatePatch<TState>
+      apply?(execution: CommandExecution<TInput>): Promise<unknown>
+      task(execution: CommandExecution<TInput> & { ctx: TaskContext<TState> }): Promise<unknown>
       rollback?(
         execution: CommandExecution<TInput> & { before: TState; error: AsyncError },
       ): Promise<unknown>
       key?(input: TInput): unknown
     }
 )
-type Specs<TState = never> = Record<string, CommandSpec<never, TState, unknown>>
+// Commands that never mention state infer `unknown` and must not constrain the app's state type.
+type Specs<TState> = Record<
+  string,
+  CommandSpec<never, TState, unknown> | CommandSpec<never, unknown, unknown>
+>
 type QuerySpecs = Record<string, AtomQuery<unknown> | AsyncQuery | ProjectedQuery<never>>
-type Inputs<TSpecs extends Specs> = { [TKey in keyof TSpecs]: TSpecs[TKey]['input'] }
+type Inputs<TSpecs extends Record<string, { input: OpSchema }>> = {
+  [TKey in keyof TSpecs]: TSpecs[TKey]['input']
+}
 type CoreQueries<TQueries extends QuerySpecs> = {
   [TKey in keyof TQueries]: TQueries[TKey] extends AsyncQuery | ProjectedQuery<never>
     ? TQueries[TKey]
@@ -228,43 +243,44 @@ const bindAtomApp = (
         | TaskCommand<TInput, TState, TError, TApplyError, TRollbackError>,
       options?: CommandOptions,
     ): CommandSpec<TInput, TState> => {
-      const error = typeof handler === 'function' ? options?.error : handler.error
-      const rollback = typeof handler === 'function' ? undefined : handler.rollback
+      const errors = typeof handler === 'function' ? options?.errors : handler.errors
       const metadata = {
         input: schemas(schema),
         ...(options?.output !== undefined ? { output: options.output } : {}),
-        ...(error !== undefined ? { errors: schemas(error) } : {}),
+        ...(errors !== undefined ? { errors: schemas(errors) } : {}),
       }
-      return typeof handler === 'function'
-        ? {
-            ...metadata,
-            ...(options?.description !== undefined && options.description !== ''
-              ? { description: options.description }
-              : {}),
-            run: ({ input, run }) => run(handler(input)),
-          }
-        : {
-            ...metadata,
-            apply: ({ input, run }) => run(handler.apply(input)),
-            task: ({ input, run }) => run(handler.task(input)),
-            ...(rollback !== undefined
-              ? {
-                  rollback: ({ input, before, error: taskError, run }) =>
-                    run(rollback(input, before, taskError)),
-                }
-              : {}),
-            ...(handler.key !== undefined ? { key: handler.key } : {}),
-            ...(handler.description !== undefined && handler.description !== ''
-              ? { description: handler.description }
-              : {}),
-          }
+      if (typeof handler === 'function')
+        return {
+          ...metadata,
+          ...(options?.description !== undefined && options.description !== ''
+            ? { description: options.description }
+            : {}),
+          run: ({ input, run }) => run(handler(input)),
+        }
+      const { optimistic, apply, rollback } = handler
+      return {
+        ...metadata,
+        ...(optimistic !== undefined ? { optimistic } : {}),
+        ...(apply !== undefined ? { apply: ({ input, run }) => run(apply(input)) } : {}),
+        task: ({ input, ctx, run }) => run(handler.task(input, ctx)),
+        ...(rollback !== undefined
+          ? {
+              rollback: ({ input, before, error: taskError, run }) =>
+                run(rollback(input, before, taskError)),
+            }
+          : {}),
+        ...(handler.key !== undefined ? { key: handler.key } : {}),
+        ...(handler.description !== undefined && handler.description !== ''
+          ? { description: handler.description }
+          : {}),
+      }
     },
     // eslint-disable-next-line overeng/named-args -- Preserve the canonical positional asyncQuery API.
     asyncQuery: <TInput, TValue, const TRefetch extends string = never, TError = unknown>(
       input: Codec<TInput>,
       value: Codec<TValue>,
       loadEffect: (input: TInput) => Effect.Effect<TValue, TError, Scope.Scope>,
-      options?: { description?: string; refetch?: TRefetch; error?: Codec<unknown> },
+      options?: { description?: string; refetch?: TRefetch; errors?: Codec<unknown> },
     ): EffectQuery<TInput, TValue> & { refetch?: TRefetch } =>
       ({
         ...asyncQuery(
@@ -278,7 +294,7 @@ const bindAtomApp = (
             ...(options?.refetch !== undefined && options.refetch !== ''
               ? { refetch: options.refetch }
               : {}),
-            ...(options?.error !== undefined ? { error: schemas(options.error) } : {}),
+            ...(options?.errors !== undefined ? { errors: schemas(options.errors) } : {}),
           },
         ),
         runLoad: ({ input: queryInput, run }: { input: TInput; run: RunQuery }) =>
@@ -292,38 +308,52 @@ const bindAtomApp = (
         values: SourceValues<TSources>,
         input: SourceInput<TSources>,
       ) => TValue,
-      options?: { value?: Codec<TValue>; description?: string },
+      options?: { value?: Codec<TValue>; description?: string; errors?: Codec<unknown> },
     ) =>
       projectedQuery(sources, select, {
         ...(options?.description !== undefined && options.description !== ''
           ? { description: options.description }
           : {}),
         ...(options?.value !== undefined ? { value: schemas(options.value) } : {}),
+        ...(options?.errors !== undefined ? { errors: schemas(options.errors) } : {}),
       }),
     // eslint-disable-next-line overeng/named-args -- Preserve the public name/initial/build factory API.
     make: <TState, const TQueries extends QuerySpecs, const TCommands extends Specs<TState>>(
       name: string,
       initial: TState,
       build: (context: {
-        state: Atom.Writable<TState>
-        update: (f: (state: TState) => TState) => Effect.Effect<void>
-        commit: (f: (state: TState) => TState) => Effect.Effect<void>
+        /** Visible state: committed base with pending optimistic overlays rebased on top. */
+        state: Atom.Atom<TState>
+        update: (f: StatePatch<TState>) => Effect.Effect<void>
+        commit: (f: StatePatch<TState>) => Effect.Effect<void>
         read: <TValue>(atom: Atom.Atom<TValue>) => TValue
-      }) => { queries: TQueries; commands: TCommands },
+      }) => { queries: TQueries; commands: TCommands; errors?: Codec<unknown> },
     ) => {
       const registry = AtomRegistry.make()
       const scope = Scope.makeUnsafe()
-      const state = Atom.make(initial).pipe(Atom.keepAlive)
-      registry.get(state)
-      // Apply/rollback use update; task writes use commit. Both share the same state owner.
-      const commit = (f: (state: TState) => TState): Effect.Effect<void> =>
-        Effect.sync(() => registry.update(state, f))
+      // Writers and core reads see only committed base state; overlays never commit.
+      const base = Atom.make(initial).pipe(Atom.keepAlive)
+      // Core projects base plus overlays here before selecting, so atom selectors see visible intent.
+      const visible = Atom.make(initial).pipe(Atom.keepAlive)
+      registry.get(base)
+      registry.get(visible)
+      const update = (f: StatePatch<TState>): Effect.Effect<void> =>
+        Effect.sync(() => registry.update(base, f))
+      const commit = (f: StatePatch<TState>): Effect.Effect<void> =>
+        Effect.flatMap(Effect.serviceOption(AppTask), (service) =>
+          Effect.sync(() => {
+            const write = () => registry.update(base, f)
+            if (Option.isSome(service) === true) service.value.commit(write)
+            else write()
+          }),
+        )
       const definition = build({
-        state,
-        update: commit,
+        state: visible,
+        update,
         commit,
         read: (atom) => registry.get(atom),
       })
+      const errors = definition.errors !== undefined ? schemas(definition.errors) : undefined
       const runScoped = async <TValue, TError>(
         effect: Effect.Effect<TValue, TError, Scope.Scope>,
       ) => {
@@ -352,7 +382,8 @@ const bindAtomApp = (
         loaders.set(query, bound)
         return bound
       }
-      const serviceFor = (context: CommandContext<TState>): TaskService => ({
+      const serviceFor = (context: CommandContext<TState> | TaskContext<TState>): TaskService => ({
+        commit: (write) => ('commit' in context ? context.commit(write) : write()),
         // eslint-disable-next-line overeng/named-args -- Implements AppTask's existing positional service contract.
         start: (taskName, work) =>
           Effect.sync(() =>
@@ -388,57 +419,57 @@ const bindAtomApp = (
       ) as CoreQueries<TQueries>
       const commands = Object.fromEntries(
         Object.entries(definition.commands).map(([commandName, command]) => {
-          const rollback = 'rollback' in command ? command.rollback : undefined
+          const runner =
+            (context: CommandContext<TState>): RunWork =>
+            (effect) =>
+              scoped({ effect, service: serviceFor(context) })
+          const metadata = {
+            input: command.input,
+            ...(command.description !== undefined && command.description !== ''
+              ? { description: command.description }
+              : {}),
+            ...(command.output !== undefined ? { output: command.output } : {}),
+            ...(command.errors !== undefined ? { errors: command.errors } : {}),
+          }
+          if ('run' in command)
+            return [
+              commandName,
+              {
+                ...metadata,
+                // eslint-disable-next-line overeng/named-args -- Implements the core command callback's positional contract.
+                run: (context: CommandContext<TState>, input: never) =>
+                  command.run({ input, run: runner(context) }),
+              },
+            ]
+          const { optimistic, apply, rollback } = command
           return [
             commandName,
             {
-              input: command.input,
-              ...(command.description !== undefined && command.description !== ''
-                ? { description: command.description }
-                : {}),
-              ...(command.output !== undefined ? { output: command.output } : {}),
-              ...(command.errors !== undefined ? { errors: command.errors } : {}),
-              ...('run' in command
+              ...metadata,
+              ...(optimistic !== undefined ? { optimistic } : {}),
+              ...(apply !== undefined
                 ? {
-                    // eslint-disable-next-line overeng/named-args -- Implements the core command callback's positional contract.
-                    run: (context: CommandContext<TState>, input: never) =>
-                      command.run({
-                        input,
-                        run: (effect) => scoped({ effect, service: serviceFor(context) }),
-                      }),
-                  }
-                : {
                     // eslint-disable-next-line overeng/named-args -- Implements the core apply callback's positional contract.
                     apply: (context: CommandContext<TState>, input: never) =>
-                      command.apply({
-                        input,
-                        run: (effect) => scoped({ effect, service: serviceFor(context) }),
-                      }),
-                    // eslint-disable-next-line overeng/named-args -- Implements the core task callback's positional contract.
-                    task: (context: CommandContext<TState>, input: never) =>
-                      command.task({
-                        input,
-                        run: (effect) => scoped({ effect, service: serviceFor(context) }),
-                      }),
-                    ...(rollback !== undefined
-                      ? {
-                          // eslint-disable-next-line overeng/named-args -- Implements the core rollback callback's positional contract.
-                          rollback: (
-                            context: CommandContext<TState>,
-                            input: never,
-                            before: TState,
-                            error: AsyncError,
-                          ) =>
-                            rollback({
-                              input,
-                              before,
-                              error,
-                              run: (effect) => scoped({ effect, service: serviceFor(context) }),
-                            }),
-                        }
-                      : {}),
-                    ...(command.key !== undefined ? { key: command.key } : {}),
-                  }),
+                      apply({ input, run: runner(context) }),
+                  }
+                : {}),
+              // The core task context is passed through untouched so its idempotency key stays authoritative.
+              // eslint-disable-next-line overeng/named-args -- Implements the core task callback's positional contract.
+              task: (ctx: TaskContext<TState>, input: never) =>
+                command.task({ input, ctx, run: runner(ctx) }),
+              ...(rollback !== undefined
+                ? {
+                    // eslint-disable-next-line overeng/named-args -- Implements the core rollback callback's positional contract.
+                    rollback: (
+                      context: CommandContext<TState>,
+                      input: never,
+                      before: TState,
+                      error: AsyncError,
+                    ) => rollback({ input, before, error, run: runner(context) }),
+                  }
+                : {}),
+              ...(command.key !== undefined ? { key: command.key } : {}),
             },
           ]
         }),
@@ -446,11 +477,13 @@ const bindAtomApp = (
       const app = defineApp<TState, CoreQueries<TQueries>, Inputs<TCommands>>({
         identity: { app: name },
         state: {
-          get: () => registry.get(state),
-          subscribeCommits: (listener) => registry.subscribe(state, listener),
+          get: () => registry.get(base),
+          subscribeCommits: (listener) => registry.subscribe(base, listener),
+          project: (state) => registry.set(visible, state),
         },
         queries,
         commands,
+        ...(errors !== undefined ? { errors } : {}),
       })
       const control: Control = app.control
       let closed = false

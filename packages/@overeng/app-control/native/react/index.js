@@ -2,7 +2,7 @@
 // Source: index.js.genie.ts
 // Generated from packages/@overeng/app-control/src/react/index.ts; do not edit.
 // Regenerate: devenv tasks run genie:run
-// Bun 1.4.4; input sha256:a4785cf0f13ab02ecf9c34d0d0ac2ea788174f3b1915bf29db5db14e184dba7a
+// Bun 1.4.4; input sha256:0d48f7b5146abacff4ca696c9484e9ea1bc50fa193f87ab1da4b039e17f746ea
 // packages/@overeng/app-control/src/react/index.ts
 import { Schema as S } from "effect";
 import {
@@ -19,12 +19,13 @@ import { useQuery, useSnapshot, useTask } from "../effect-atom/index.js";
 var schemas = effectSchemas(S);
 var asyncQuery = (input, value, load, options = {}) => coreAsyncQuery(schemas(input), schemas(value), load, {
   ...options.refetch !== undefined ? { refetch: options.refetch } : {},
-  ...options.error !== undefined ? { error: schemas(options.error) } : {},
+  ...options.errors !== undefined ? { errors: schemas(options.errors) } : {},
   ...options.description !== undefined ? { description: options.description } : {}
 });
 var projectedQuery = (sources, select, options = {}) => ({
   ...coreProjectedQuery(sources, select, {
     ...options.value !== undefined ? { value: schemas(options.value) } : {},
+    ...options.errors !== undefined ? { errors: schemas(options.errors) } : {},
     ...options.description !== undefined ? { description: options.description } : {}
   }),
   sources
@@ -66,12 +67,14 @@ var reducerApp = (definition) => {
     }) => ({
       previous: before,
       get: () => state,
-      commit,
+      commit: (action) => ctx.commit(() => commit(action)),
+      update: commit,
       refetch: ctx.refetch,
-      refetchActive: ctx.refetchActive
+      refetchActive: ctx.refetchActive,
+      idempotencyKey: ctx.idempotencyKey
     });
     const slots = {
-      apply,
+      ...task.optimistic !== undefined ? { optimistic: (input) => task.optimistic(input) } : { apply },
       task: (ctx, input, before) => task.run(input, context({ ctx, before })),
       ...task.rollback !== undefined ? {
         rollback: async (ctx, input, before, error) => {
@@ -81,7 +84,7 @@ var reducerApp = (definition) => {
         }
       } : {},
       ...task.key !== undefined ? { key: (input) => task.key(input) } : {},
-      ...task.error !== undefined ? { errors: schemas(task.error) } : {}
+      ...task.errors !== undefined ? { errors: schemas(task.errors) } : {}
     };
     return [name, { input: schemas(S.Struct(fields)), ...slots }];
   }));
@@ -90,6 +93,7 @@ var reducerApp = (definition) => {
     state: port,
     queries,
     commands,
+    ...definition.errors !== undefined ? { errors: schemas(definition.errors) } : {},
     ...definition.warn !== undefined ? { warn: definition.warn } : {}
   });
   return {

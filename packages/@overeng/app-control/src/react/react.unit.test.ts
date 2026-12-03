@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { asyncQuery, projectedQuery, reducerApp, S } from './index.ts'
 
@@ -170,7 +170,7 @@ test('canonical source options generate refetch commands and preserve selected s
   }
 })
 
-test('task-internal synchronous commits batch with optimistic apply; completion commits separately', async () => {
+test('non-overlay tasks commit their action; task-internal synchronous commits batch with it; completion commits separately', async () => {
   const gate = Promise.withResolvers<void>()
   const app = reducerApp({
     ...options,
@@ -213,7 +213,7 @@ test('task-internal synchronous commits batch with optimistic apply; completion 
   }
 })
 
-test('single-flight rejects duplicate optimistic applies and rolls back before publishing structured failure', async () => {
+test('single-flight joins identical pending input and rolls back committed actions before publishing structured failure', async () => {
   const gate = Promise.withResolvers<void>()
   const Rejected = S.TaggedStruct('Rejected', { message: S.String, id: S.String })
   const rejected = { _tag: 'Rejected' as const, message: 'Rejected by server', id: 'one' }
@@ -238,7 +238,7 @@ test('single-flight rejects duplicate optimistic applies and rolls back before p
           return { type: 'save', id: input.id, value: before }
         },
         key: (input) => ({ id: input.id }),
-        error: Rejected,
+        errors: Rejected,
       },
     },
     warn: () => {},
@@ -252,7 +252,7 @@ test('single-flight rejects duplicate optimistic applies and rolls back before p
   )
   try {
     const first = await app.commands.save({ id: 'one', value: 10 })
-    const duplicate = await app.commands.save({ id: 'one', value: 20 })
+    const duplicate = await app.commands.save({ id: 'one', value: 10 })
     expect(duplicate.result).toEqual(first.result)
     expect(runs).toBe(1)
     expect(app.queries.value.get().value).toBe(10)
@@ -287,6 +287,215 @@ test('single-flight rejects duplicate optimistic applies and rolls back before p
   } finally {
     stop()
     gate.resolve()
+    await app.idle()
+    app.dispose()
+  }
+})
+
+type Draft = { readonly count: number; readonly label: string }
+type DraftAction = { type: 'add'; amount: number } | { type: 'rename'; label: string }
+const drafts = {
+  name: 'drafts',
+  initial: { count: 0, label: 'initial' } as Draft,
+  reduce: (state: Draft, action: DraftAction): Draft =>
+    action.type === 'add'
+      ? { ...state, count: state.count + action.amount }
+      : { ...state, label: action.label },
+  queries: {
+    count: [S.Finite, (state: Draft) => state.count],
+    label: [S.String, (state: Draft) => state.label],
+  },
+  commands: { add: { amount: S.Finite }, rename: { label: S.String } },
+  warn: () => {},
+} as const
+const relabel =
+  (input: { readonly label: string }) =>
+  (state: Draft): Draft => ({ ...state, label: input.label })
+
+test('optimistic overlays stay out of committed state, rebase over commits and drop on success', async () => {
+  const gate = Promise.withResolvers<void>()
+  const seen: Draft[] = []
+  const app = reducerApp({
+    ...drafts,
+    tasks: {
+      rename: {
+        optimistic: relabel,
+        run: async (input, ctx) => {
+          seen.push(ctx.get())
+          await gate.promise
+          seen.push(ctx.get())
+          ctx.commit({ type: 'rename', label: `${input.label}!` })
+          return 'saved'
+        },
+      },
+    },
+  })
+  try {
+    await app.commands.rename({ label: 'draft' })
+    expect(app.queries.label.get().value).toBe('draft')
+    expect(app.commands.rename.task().value).toMatchObject({ status: 'pending' })
+    await app.commands.add({ amount: 2 })
+    // The pending overlay is rebased over the newly committed base state.
+    expect(app.queries.count.get().value).toBe(2)
+    expect(app.queries.label.get().value).toBe('draft')
+    gate.resolve()
+    await app.idle()
+    // Only the confirmed commit remains; the intent action was never committed.
+    expect(seen).toEqual([
+      { count: 0, label: 'initial' },
+      { count: 2, label: 'initial' },
+    ])
+    expect(app.queries.label.get().value).toBe('draft!')
+    expect(app.queries.count.get().value).toBe(2)
+    expect(app.commands.rename.task().value).toMatchObject({ status: 'done', result: 'saved' })
+  } finally {
+    gate.resolve()
+    await app.idle()
+    app.dispose()
+  }
+})
+
+test('failed overlays drop without rollback; app errors are the default and task errors override', async () => {
+  const gate = Promise.withResolvers<void>()
+  const Rejected = S.TaggedStruct('Rejected', { message: S.String })
+  const Conflict = S.TaggedStruct('Conflict', { message: S.String, current: S.Finite })
+  const rejected = { _tag: 'Rejected' as const, message: 'Rejected by server' }
+  const conflict = { _tag: 'Conflict' as const, message: 'Stale count', current: 3 }
+  const app = reducerApp({
+    ...drafts,
+    errors: Rejected,
+    tasks: {
+      rename: {
+        optimistic: relabel,
+        run: async () => {
+          await gate.promise
+          throw rejected
+        },
+      },
+      add: {
+        run: async () => {
+          throw conflict
+        },
+        errors: Conflict,
+      },
+    },
+  })
+  try {
+    await app.commands.rename({ label: 'draft' })
+    await app.commands.add({ amount: 3 })
+    expect(app.queries.label.get().value).toBe('draft')
+    expect(app.queries.count.get().value).toBe(3)
+    gate.resolve()
+    await app.idle()
+    expect(app.queries.label.get().value).toBe('initial')
+    // Non-overlay mode keeps its committed action; failure has no implicit rollback.
+    expect(app.queries.count.get().value).toBe(3)
+    expect(app.commands.rename.task().value).toMatchObject({
+      status: 'failed',
+      error: { tag: 'Rejected', message: rejected.message, data: rejected },
+    })
+    expect(app.commands.add.task().value).toMatchObject({
+      status: 'failed',
+      error: { tag: 'Conflict', message: conflict.message, data: conflict },
+    })
+  } finally {
+    gate.resolve()
+    await app.idle()
+    app.dispose()
+  }
+})
+
+test('changed keyed intent stacks its overlay and queues the later work', async () => {
+  const gates: Record<string, PromiseWithResolvers<void>> = {
+    a: Promise.withResolvers<void>(),
+    b: Promise.withResolvers<void>(),
+  }
+  const runs: string[] = []
+  const app = reducerApp({
+    ...drafts,
+    tasks: {
+      rename: {
+        optimistic: relabel,
+        key: () => 'draft',
+        run: async (input, ctx) => {
+          runs.push(input.label)
+          await gates[input.label]!.promise
+          if (input.label === 'b') throw new Error('offline')
+          ctx.commit({ type: 'rename', label: input.label })
+        },
+      },
+    },
+  })
+  const pending = () =>
+    app.queries.tasks
+      .get()
+      .value.filter((task) => task.command === 'rename' && task.status === 'pending')
+  try {
+    const first = await app.commands.rename({ label: 'a' })
+    const joined = await app.commands.rename({ label: 'a' })
+    expect(joined.result).toEqual(first.result)
+    const queued = await app.commands.rename({ label: 'b' })
+    expect(queued.result).not.toEqual(first.result)
+    // The later intent is visible while queued behind the in-flight task.
+    expect(app.queries.label.get().value).toBe('b')
+    expect(pending()).toHaveLength(2)
+    await vi.waitFor(() => expect(runs).toEqual(['a']))
+    gates.a!.resolve()
+    await vi.waitFor(() => expect(runs).toEqual(['a', 'b']))
+    expect(pending()).toHaveLength(1)
+    expect(app.queries.label.get().value).toBe('b')
+    gates.b!.resolve()
+    await app.idle()
+    expect(app.queries.label.get().value).toBe('a')
+    expect(pending()).toHaveLength(0)
+  } finally {
+    for (const gate of Object.values(gates)) gate.resolve()
+    await app.idle()
+    app.dispose()
+  }
+})
+
+test('task context forwards the idempotency key across identical failed retries only', async () => {
+  const keys: string[] = []
+  let fail = true
+  const app = reducerApp({
+    ...drafts,
+    tasks: {
+      rename: {
+        optimistic: relabel,
+        key: () => 'draft',
+        run: async (_input, ctx) => {
+          keys.push(ctx.idempotencyKey)
+          if (fail === true) throw new Error('offline')
+        },
+      },
+    },
+  })
+  const attempt = async (label: string) => {
+    await app.commands.rename({ label })
+    await app.idle()
+    return app.commands.rename.task('draft').value
+  }
+  try {
+    const failed = await attempt('draft')
+    expect(typeof keys[0]).toBe('string')
+    expect(keys[0]).not.toBe('')
+    expect(failed).toMatchObject({ status: 'failed', idempotencyKey: keys[0] })
+    await attempt('draft')
+    fail = false
+    const saved = await attempt('draft')
+    expect(saved).toMatchObject({ status: 'done', idempotencyKey: keys[0] })
+    await attempt('draft')
+    fail = true
+    await attempt('changed')
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).toBe(keys[0])
+    expect(keys[3]).not.toBe(keys[0])
+    expect(keys[4]).not.toBe(keys[0])
+    expect(keys[4]).not.toBe(keys[3])
+    // Settled overlays never reach the committed base state.
+    expect(app.queries.label.get().value).toBe('initial')
+  } finally {
     await app.idle()
     app.dispose()
   }

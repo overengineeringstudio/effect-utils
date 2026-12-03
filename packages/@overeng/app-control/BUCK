@@ -4,7 +4,7 @@
 # Projection source: packages/@overeng/app-control/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:58b73229d6c3a7279a73f9b7c63e7bea1234b996a0f40a1f4ae1ffe9c54dec63
+# Semantic fingerprint: sha256:9485bfa92000f45c684ad0d8202dced202845f9d572e072d6818ac0d0630e9a4
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -33,6 +33,7 @@ export_materialization_inputs([
     "src/config.integration.test.ts",
     "src/config.ts",
     "src/effect-atom/binding.unit.test.ts",
+    "src/effect-atom/child-refetch.unit.test.ts",
     "src/effect-atom/index.ts",
     "src/effect-atom/typing.type-test.ts",
     "src/enable.ts",
@@ -40,6 +41,7 @@ export_materialization_inputs([
     "src/native.ts",
     "src/node-websocket.integration.test.ts",
     "src/node.integration.test.ts",
+    "src/overlay.unit.test.ts",
     "src/poll.ts",
     "src/poll.unit.test.ts",
     "src/projection.unit.test.ts",
@@ -65,6 +67,7 @@ export_materialization_inputs([
     "test/reference.integration.test.ts",
     "test/reference/domain.ts",
     "test/reference/inbox.ts",
+    "test/reference/probe.ts",
 ])
 
 static_source_set(
@@ -137,6 +140,7 @@ package_view(
         "src/config.integration.test.ts": "src/config.integration.test.ts",
         "src/config.ts": "src/config.ts",
         "src/effect-atom/binding.unit.test.ts": "src/effect-atom/binding.unit.test.ts",
+        "src/effect-atom/child-refetch.unit.test.ts": "src/effect-atom/child-refetch.unit.test.ts",
         "src/effect-atom/index.ts": "src/effect-atom/index.ts",
         "src/effect-atom/typing.type-test.ts": "src/effect-atom/typing.type-test.ts",
         "src/enable.ts": "src/enable.ts",
@@ -144,6 +148,7 @@ package_view(
         "src/native.ts": "src/native.ts",
         "src/node-websocket.integration.test.ts": "src/node-websocket.integration.test.ts",
         "src/node.integration.test.ts": "src/node.integration.test.ts",
+        "src/overlay.unit.test.ts": "src/overlay.unit.test.ts",
         "src/poll.ts": "src/poll.ts",
         "src/poll.unit.test.ts": "src/poll.unit.test.ts",
         "src/projection.unit.test.ts": "src/projection.unit.test.ts",
@@ -169,6 +174,7 @@ package_view(
         "test/reference.integration.test.ts": "test/reference.integration.test.ts",
         "test/reference/domain.ts": "test/reference/domain.ts",
         "test/reference/inbox.ts": "test/reference/inbox.ts",
+        "test/reference/probe.ts": "test/reference/probe.ts",
         "tsconfig.json": "tsconfig.json",
     },
     workspace_dist = {
@@ -219,6 +225,7 @@ package_view(
         "src/config.integration.test.ts": "src/config.integration.test.ts",
         "src/config.ts": "src/config.ts",
         "src/effect-atom/binding.unit.test.ts": "src/effect-atom/binding.unit.test.ts",
+        "src/effect-atom/child-refetch.unit.test.ts": "src/effect-atom/child-refetch.unit.test.ts",
         "src/effect-atom/index.ts": "src/effect-atom/index.ts",
         "src/effect-atom/typing.type-test.ts": "src/effect-atom/typing.type-test.ts",
         "src/enable.ts": "src/enable.ts",
@@ -226,6 +233,7 @@ package_view(
         "src/native.ts": "src/native.ts",
         "src/node-websocket.integration.test.ts": "src/node-websocket.integration.test.ts",
         "src/node.integration.test.ts": "src/node.integration.test.ts",
+        "src/overlay.unit.test.ts": "src/overlay.unit.test.ts",
         "src/poll.ts": "src/poll.ts",
         "src/poll.unit.test.ts": "src/poll.unit.test.ts",
         "src/projection.unit.test.ts": "src/projection.unit.test.ts",
@@ -251,6 +259,7 @@ package_view(
         "test/reference.integration.test.ts": "test/reference.integration.test.ts",
         "test/reference/domain.ts": "test/reference/domain.ts",
         "test/reference/inbox.ts": "test/reference/inbox.ts",
+        "test/reference/probe.ts": "test/reference/probe.ts",
         "tsconfig.json": "tsconfig.json",
     },
     workspace_dist = {
@@ -301,6 +310,7 @@ package_view(
         "src/config.integration.test.ts": "src/config.integration.test.ts",
         "src/config.ts": "src/config.ts",
         "src/effect-atom/binding.unit.test.ts": "src/effect-atom/binding.unit.test.ts",
+        "src/effect-atom/child-refetch.unit.test.ts": "src/effect-atom/child-refetch.unit.test.ts",
         "src/effect-atom/index.ts": "src/effect-atom/index.ts",
         "src/effect-atom/typing.type-test.ts": "src/effect-atom/typing.type-test.ts",
         "src/enable.ts": "src/enable.ts",
@@ -308,6 +318,7 @@ package_view(
         "src/native.ts": "src/native.ts",
         "src/node-websocket.integration.test.ts": "src/node-websocket.integration.test.ts",
         "src/node.integration.test.ts": "src/node.integration.test.ts",
+        "src/overlay.unit.test.ts": "src/overlay.unit.test.ts",
         "src/poll.ts": "src/poll.ts",
         "src/poll.unit.test.ts": "src/poll.unit.test.ts",
         "src/projection.unit.test.ts": "src/projection.unit.test.ts",
@@ -333,6 +344,7 @@ package_view(
         "test/reference.integration.test.ts": "test/reference.integration.test.ts",
         "test/reference/domain.ts": "test/reference/domain.ts",
         "test/reference/inbox.ts": "test/reference/inbox.ts",
+        "test/reference/probe.ts": "test/reference/probe.ts",
         "tsconfig.json": "tsconfig.json",
         "vitest.config.ts": "vitest.config.ts",
     },

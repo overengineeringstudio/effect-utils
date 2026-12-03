@@ -4,6 +4,7 @@ import details from '../fixtures/details.json' with { type: 'json' }
 import remote from '../fixtures/remote.json' with { type: 'json' }
 import seed from '../fixtures/seed.json' with { type: 'json' }
 import syncSeed from '../fixtures/sync-seed.json' with { type: 'json' }
+import { initialProbe, type ProbeState } from './probe.ts'
 
 /** Folder scopes exposed by the reference Inbox. */
 export const Folder = Schema.Literals(['all', 'work', 'personal'])
@@ -72,6 +73,8 @@ export interface State {
   badgeSkew: { work: number; personal: number }
   frozenUnread: number | null
   stars: Record<string, boolean>
+  /** Test-only conformance probe state; no benchmark query reads it. */
+  probe: typeof ProbeState.Type
 }
 /** Create independent seeded state for a conformance run. */
 export const initial = (): State => ({
@@ -92,6 +95,7 @@ export const initial = (): State => ({
   badgeSkew: { work: 0, personal: 0 },
   frozenUnread: null,
   stars: Object.fromEntries(seed.map((item) => [item.id, false])),
+  probe: initialProbe(),
 })
 const folderItems = (s: State) =>
   s.items.filter((i) => s.view.folder === 'all' || i.folder === s.view.folder)

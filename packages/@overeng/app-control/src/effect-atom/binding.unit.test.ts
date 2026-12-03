@@ -3,51 +3,57 @@ import { Atom } from 'effect/reactivity'
 import { expect, expectTypeOf, test } from 'vitest'
 
 import type { Envelope, Task, TasksQuery } from '../app.ts'
-import { AppTask, AtomApp, TaskRef, useQuery } from './index.ts'
+import { AppTask, AtomApp, TaskRef, useQuery, type TaskContext } from './index.ts'
 
 const Empty = Schema.Struct({})
 const Input = Schema.Struct({ id: Schema.String, value: Schema.Finite })
-type State = { value: number }
+type State = { value: number; rejected: readonly string[] }
 
 test('the all-tasks read binding infers an array without a query input', () => {
   const useAllTasks = (query: TasksQuery) => useQuery(query)
   expectTypeOf(useAllTasks).returns.toEqualTypeOf<Envelope<readonly Task[]>>()
 })
 
-test('task commands infer names, single-flight before apply, and roll back before structured failure', async () => {
+test('task commands join identical pending input and keep rollback as an explicit side-effect escape hatch', async () => {
   const gate = Promise.withResolvers<void>()
   const Rejected = Schema.TaggedStruct('Rejected', {
     message: Schema.String,
     id: Schema.String,
   })
   const error = { _tag: 'Rejected' as const, message: 'Rejected by server', id: 'one' }
-  const app = AtomApp.make('binding-task', { value: 0 }, ({ state, update }) => ({
+  const initial: State = { value: 0, rejected: [] }
+  const app = AtomApp.make('binding-task', initial, ({ state, commit }) => ({
     queries: {
       value: Atom.make((get) => get(state).value).pipe(
         AtomApp.query(Schema.Finite, { description: 'Value.' }),
+      ),
+      rejected: Atom.make((get) => get(state).rejected).pipe(
+        AtomApp.query(Schema.Array(Schema.String), { description: 'Rejected ids.' }),
       ),
     },
     commands: {
       save: AtomApp.command(Input, {
         description: 'Save a value.',
-        apply: (input) => update(() => ({ value: input.value })),
+        optimistic:
+          (input) =>
+          (s: State): State => ({ ...s, value: input.value }),
         task: () => Effect.promise(() => gate.promise).pipe(Effect.andThen(Effect.fail(error))),
-        rollback: (_input, before: State) => update(() => before),
+        rollback: (input) => commit((s) => ({ ...s, rejected: [...s.rejected, input.id] })),
         key: (input) => ({ id: input.id }),
-        error: Rejected,
+        errors: Rejected,
       }),
     },
   }))
-  const frames: { value: number; status: string | undefined }[] = []
-  const stop = app.queries.value.subscribe(() =>
+  const frames: { rejected: number; status: string | undefined }[] = []
+  const stop = app.queries.rejected.subscribe(() =>
     frames.push({
-      value: app.queries.value.get().value,
+      rejected: app.queries.rejected.get().value.length,
       status: app.commands.save.task({ id: 'one' }).value?.status,
     }),
   )
   try {
     const first = await app.commands.save({ id: 'one', value: 10 })
-    const second = await app.commands.save({ id: 'one', value: 20 })
+    const second = await app.commands.save({ id: 'one', value: 10 })
     expect(first.result).toEqual({ id: 1, name: 'save' })
     expect(second.result).toEqual(first.result)
     expect(app.queries.value.get().value).toBe(10)
@@ -62,11 +68,131 @@ test('task commands infer names, single-flight before apply, and roll back befor
       status: 'failed',
       error: { tag: 'Rejected', message: error.message, data: error },
     })
+    // The overlay is gone without rollback touching value; rollback only records its side effect.
     expect(app.queries.value.get().value).toBe(0)
-    expect(frames.some((frame) => frame.value === 0 && frame.status === 'pending')).toBe(true)
+    expect(app.queries.rejected.get().value).toEqual(['one'])
+    expect(frames.some((frame) => frame.rejected === 1 && frame.status === 'pending')).toBe(true)
   } finally {
     stop()
     gate.resolve()
+    await app.close()
+  }
+})
+
+test('optimistic overlays reach UI and agent sync queries and rebase over base commits until settled', async () => {
+  type Items = { items: readonly string[]; count: number }
+  const gate = Promise.withResolvers<void>()
+  const contexts: TaskContext<Items>[] = []
+  const add =
+    ({ id }: { id: string }) =>
+    (s: Items): Items => ({ ...s, items: [...s.items, id] })
+  const initial: Items = { items: [], count: 0 }
+  const app = AtomApp.make('binding-overlay', initial, ({ state, commit }) => ({
+    queries: {
+      items: Atom.make((get) => get(state).items).pipe(
+        AtomApp.query(Schema.Array(Schema.String), { description: 'Items.' }),
+      ),
+      count: Atom.make((get) => get(state).count).pipe(
+        AtomApp.query(Schema.Finite, { description: 'Count.' }),
+      ),
+    },
+    commands: {
+      add: AtomApp.command(Schema.Struct({ id: Schema.String }), {
+        description: 'Add an item remotely.',
+        key: (input) => input.id,
+        optimistic: add,
+        task: (input, ctx) =>
+          Effect.sync(() => contexts.push(ctx)).pipe(
+            Effect.andThen(Effect.promise(() => gate.promise)),
+            Effect.andThen(input.id === 'fail' ? Effect.fail('Rejected') : commit(add(input))),
+          ),
+      }),
+      bump: AtomApp.command(Empty, () => commit((s) => ({ ...s, count: s.count + 1 })), {
+        description: 'Commit a local count.',
+      }),
+    },
+  }))
+  const frames: (readonly string[])[] = []
+  const stop = app.queries.items.subscribe(() => frames.push(app.queries.items.get().value))
+  try {
+    await app.commands.add({ id: 'kept' })
+    await app.commands.add({ id: 'fail' })
+    expect(frames).toContainEqual(['kept'])
+    expect(frames.at(-1)).toEqual(['kept', 'fail'])
+    expect(app.snapshot(['items']).queries[0]?.value).toEqual(['kept', 'fail'])
+    await app.commands.bump({})
+    expect(app.snapshot(['items', 'count']).queries.map((entry) => entry.value)).toEqual([
+      ['kept', 'fail'],
+      1,
+    ])
+    gate.resolve()
+    await app.idle()
+    expect(app.commands.add.task('kept').value?.status).toBe('done')
+    expect(app.commands.add.task('fail').value?.status).toBe('failed')
+    expect(app.snapshot(['items', 'count']).queries.map((entry) => entry.value)).toEqual([
+      ['kept'],
+      1,
+    ])
+    // Tasks receive the core task context itself, carrying each task's own idempotency key.
+    expect(contexts.map((ctx) => ctx.idempotencyKey)).toEqual([
+      app.commands.add.task('kept').value?.idempotencyKey,
+      app.commands.add.task('fail').value?.idempotencyKey,
+    ])
+    expect(contexts.every((ctx) => typeof ctx.idempotencyKey === 'string')).toBe(true)
+    expect(new Set(contexts.map((ctx) => ctx.idempotencyKey)).size).toBe(2)
+  } finally {
+    stop()
+    gate.resolve()
+    await app.close()
+  }
+})
+
+test('app-level errors are the default and per-command errors override them', async () => {
+  const AppError = Schema.TaggedStruct('AppError', { message: Schema.String })
+  const Override = Schema.TaggedStruct('Override', { message: Schema.String })
+  const appError = { _tag: 'AppError' as const, message: 'app' }
+  const override = { _tag: 'Override' as const, message: 'own' }
+  const app = AtomApp.make('binding-errors', {}, () => ({
+    queries: {},
+    commands: {
+      fallback: AtomApp.command(Empty, () => Effect.fail(appError), { description: 'Fallback.' }),
+      fallbackTask: AtomApp.command(Empty, {
+        description: 'Fallback task.',
+        task: () => Effect.fail(appError),
+      }),
+      override: AtomApp.command(Empty, {
+        description: 'Override task.',
+        task: () => Effect.fail(override),
+        errors: Override,
+      }),
+      mismatch: AtomApp.command(Empty, () => Effect.fail(appError), {
+        description: 'Undeclared under override.',
+        errors: Override,
+      }),
+    },
+    errors: AppError,
+  }))
+  try {
+    await expect(app.commands.fallback({})).rejects.toMatchObject({
+      tag: 'CommandFailed',
+      data: { tag: 'AppError', message: 'app', data: appError },
+    })
+    await expect(app.commands.mismatch({})).rejects.toMatchObject({
+      tag: 'CommandFailed',
+      data: { tag: 'TaskFailed', message: 'app' },
+    })
+    await app.commands.fallbackTask({})
+    await app.commands.override({})
+    await app.idle()
+    expect(app.commands.fallbackTask.task().value).toMatchObject({
+      status: 'failed',
+      error: { tag: 'AppError', message: 'app', data: appError },
+    })
+    expect(app.commands.override.task().value).toMatchObject({
+      status: 'failed',
+      error: { tag: 'Override', message: 'own', data: override },
+    })
+  } finally {
     await app.close()
   }
 })
@@ -82,7 +208,6 @@ test('task writes commit through the app state owner and unnamed explicit tasks 
     commands: {
       save: AtomApp.command(Input, {
         description: 'Save a value.',
-        apply: () => Effect.void,
         task: (input) =>
           Effect.promise(() => gate.promise).pipe(
             Effect.andThen(commit(() => ({ value: input.value }))),

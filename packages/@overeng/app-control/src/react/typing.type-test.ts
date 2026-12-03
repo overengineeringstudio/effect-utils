@@ -8,6 +8,9 @@ import {
   useQuery,
   useSnapshot,
   useTask,
+  type ReducerTask,
+  type ReducerTaskContext,
+  type StatePatch,
 } from './index.ts'
 
 type Equal<TLeft, TRight> =
@@ -36,8 +39,29 @@ const app = reducerApp({
     action.type === 'add' ? state + action.amount : state,
   queries: { value: [S.Finite, (state: number) => state], detail, rendered, label },
   commands: { add: { amount: S.Finite }, noop: {} },
+  errors: S.TaggedStruct('Rejected', { message: S.String }),
+  tasks: {
+    add: {
+      optimistic: (input) => (state) => state + input.amount,
+      // eslint-disable-next-line overeng/named-args -- Implements the public positional reducer task contract.
+      run: async (_input, { idempotencyKey }) => idempotencyKey,
+      errors: S.TaggedStruct('Conflict', { message: S.String, current: S.Finite }),
+    },
+  },
   warn: () => {},
 })
+
+/** Assert reducer task attempts expose a required string idempotency key. */
+export type TaskIdempotencyKey = Assert<
+  Equal<ReducerTaskContext<number, Action>['idempotencyKey'], string>
+>
+/** Assert optimistic reducer intents are canonical state patches, not actions. */
+export type OptimisticPatch = Assert<
+  Equal<
+    ReturnType<NonNullable<ReducerTask<number, Action, { readonly amount: number }>['optimistic']>>,
+    StatePatch<number>
+  >
+>
 
 // Schema fields, not unknown/any, reach callable command and query handles.
 /** Assert callable commands infer their required schema fields. */
