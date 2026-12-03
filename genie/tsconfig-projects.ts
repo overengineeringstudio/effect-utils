@@ -12,6 +12,7 @@ import ciToolsTsconfig from '../packages/@overeng/ci-tools/tsconfig.json.genie.t
 import contentAddressTsconfig from '../packages/@overeng/content-address/tsconfig.json.genie.ts'
 import dataGraphTsconfig from '../packages/@overeng/data-graph/tsconfig.json.genie.ts'
 import devbarTsconfig from '../packages/@overeng/devbar/tsconfig.json.genie.ts'
+import devicePairingTsconfig from '../packages/@overeng/device-pairing/tsconfig.json.genie.ts'
 import effectAiClaudeCliTsconfig from '../packages/@overeng/effect-ai-claude-cli/tsconfig.json.genie.ts'
 import effectAiGatewayTsconfig from '../packages/@overeng/effect-ai-gateway/tsconfig.json.genie.ts'
 import effectAutomergeTsconfig from '../packages/@overeng/effect-automerge/tsconfig.json.genie.ts'
@@ -142,6 +143,7 @@ const rootWorkspaceTsconfigProjects = (() => {
     'packages/@overeng/content-address': { tsconfig: contentAddressTsconfig },
     'packages/@overeng/data-graph': { tsconfig: dataGraphTsconfig },
     'packages/@overeng/devbar': { tsconfig: devbarTsconfig },
+    'packages/@overeng/device-pairing': { tsconfig: devicePairingTsconfig },
     'packages/@overeng/meters': { tsconfig: metersTsconfig },
     'packages/@overeng/effect-ai-claude-cli': { tsconfig: effectAiClaudeCliTsconfig },
     'packages/@overeng/effect-ai-gateway': { tsconfig: effectAiGatewayTsconfig },
