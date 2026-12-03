@@ -894,6 +894,66 @@ ownership freshly under the existing deletion lease, retaining the Git, root, se
 daemon identity and client safety gates. A holder or foreign owner arriving after
 output measurement still vetoes maintenance.
 
+## Source-only pool with nondeleting quarantine
+
+`mr store pool plain service --config <owner-only-json> --socket <private-socket>`
+serves `allocate`, `claim --id`, `release --id --token`, `refresh`, and `status`
+through the same private socket. Install `mr-pool-plain@.service` for a foreground
+user-service custodian. A claim returns the real usable path and its release token.
+Allocation and claim report separate usable latency; status never exposes tokens.
+
+This mode checks fixed HEAD, raw reflog history, actual source bytes (without Git
+filters/index stat shortcuts), exact root/admin identities and allocated source/admin
+disk. It never evaluates project tasks or installs dependencies. Untracked/ignored
+state, mutable hook policy, changed source or capacity exhaustion retain the tree without cleanup.
+Registration uses the same binary's in-process, container-fenced Git writer with a
+persistent lock, lazy fetching disabled and `--no-checkout`, never another `mr` on PATH.
+A bounded raw-blob materializer copies tree bytes without filters, then fills only
+the index. Registration and index-writing Git processes pin the same effective
+immutable Nix-store hooks path, preserving mandatory policy rather than disabling hooks.
+Only one canonical immutable hooks policy from the normal global config is accepted;
+repository, worktree, system, command and included-file overrides are refused.
+Configured smudge/process filters or fsmonitor programs are refused.
+Qualification compares raw filesystem enumeration and stage-0 index
+metadata, not `git status` or working-tree diff/filter programs; unexpected empty
+directories are project state too.
+Reservations precede allocation and failed/interrupted roots stay charged. The
+authoritative `plain-state-v1.json` is separate from the older prepared-pool ledger;
+changing its commit/bare binding is refused rather than silently discarding history.
+The durable `plain-initialized-v1` marker makes a missing ledger a refusal, not an
+empty pool. Existing pool refs or retirement batches also prevent fresh initialization.
+Ready/claimed slots keep an owned persistent Git registration lock, transferred only
+to the shared quarantine primitive under the slot action fence. A refused transfer
+re-protects the unchanged original root; no forced unlock or cleanup is performed.
+
+Returns use the deployment-supplied shared retirement primitive: reversible whole-root
+quarantine, advisory same-UID activity observations, restore on activity, and a genuine
+24-hour interval. Explicit `refresh` and the service's 30-second advisory refresh call
+only its nonremoving sweep, independently of ledger state so interrupted returns still
+receive shared recovery and activity restoration. An unchanged mature tree
+can become ready only after a fresh shared `ready` result and explicit NOREPLACE restore;
+an activity-triggered restore is retained, never silently reissued. A timestamp alone
+does not authorize reuse. There is no complete-census gate, shortened-clock setting,
+remove, wipe, retarget or destructive reset operation. All deletion is disabled.
+
+Configuration fixes `mode: \"plain\"`, canonical `base`, `bare`, `repo` (`owner/repo`),
+full `commit`, private existing `stateDir`, actual `serviceUnit`, `maxSlots`,
+`maxBytes`, per-slot `maxSlotBytes` reservation and `freeFloorBytes`. `quarantine`
+supplies immutable full Nix-store paths `python`, `bridge`, `retirementModule`,
+`treeHelper`, `guardHelper`, plus its dedicated private `stateDir` equal to
+`<pool-stateDir>/retirement`; pool state must be outside the managed store.
+The executable package installs the bridge and unit template in `libexec/`.
+The unit's private environment file must retain the normal `GIT_CONFIG_GLOBAL`
+policy when the interactive shell injects it; user managers do not inherit that shell.
+The shared primitive is supplied by the deployment, not copied into this repository.
+Its pinned guard must include its pinned lease-helper sibling. Recovery exports and
+branchy hook/export preparation remain outside the plain subset.
+
+The colocated Python quarantine integration suite uses the real qualified package
+selected by `POOL_RETIREMENT_PACKAGE`; it exercises the internal constructor test-clock,
+not a production deadline override. The plain-source Vitest suite and raw-materializer
+Python suite use real Git roots and retain normal mandatory policy hooks.
+
 ## Testing
 
 Git fixtures use the shared `test-utils/git-fixture.ts` helpers and the noncanonical

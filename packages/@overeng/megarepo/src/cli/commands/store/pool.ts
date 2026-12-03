@@ -4,6 +4,7 @@ import * as Cli from 'effect/cli'
 import { readPoolProvenance } from '../../../store/store-pool-state.ts'
 import { Store, StoreLayer } from '../../../store/store.ts'
 import * as Observability from '../../observability.ts'
+import { poolPlainCommand } from './pool-plain.ts'
 import {
   poolServiceCommand,
   poolWarmCommand,
@@ -36,6 +37,7 @@ const poolSnapshotCommand = Cli.Command.make('snapshot', {}, () =>
 export const storePoolCommand = Cli.Command.make('pool', {}).pipe(
   Cli.Command.withSubcommands([
     poolSnapshotCommand,
+    poolPlainCommand,
     poolServiceCommand,
     poolWarmCommand,
     poolRunCommand,

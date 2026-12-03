@@ -27,7 +27,7 @@ const decodeRequest = Schema.decodeEffect(Schema.fromJsonString(PoolControllerRe
 
 /** Never repairs a shared directory or removes another service's socket. A stale
  * endpoint is an explicit operator decision, not authority to adopt old roots. */
-const privateSocket = (socket: string) =>
+export const privateSocket = (socket: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
     const parent = dirname(socket)

@@ -1,0 +1,20 @@
+[Unit]
+Description=Source-only mr pool with nondeleting quarantine (%i)
+
+[Service]
+Type=exec
+EnvironmentFile=%h/.config/mr-pool-plain/%i.env
+ExecStart=%h/.local/share/mr-pool-plain/bin/mr store pool plain service --config %h/.config/mr-pool-plain/%i.json --socket %t/mr-pool-plain-%i/controller.sock
+RuntimeDirectory=mr-pool-plain-%i
+RuntimeDirectoryMode=0700
+UMask=0077
+KillMode=mixed
+TimeoutStopSec=45s
+Restart=no
+Nice=19
+IOSchedulingClass=idle
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

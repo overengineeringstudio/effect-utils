@@ -6,7 +6,8 @@
 
 import { randomUUID } from 'node:crypto'
 import type { Stats } from 'node:fs'
-import { link, lstat, open, readFile, rename, unlink } from 'node:fs/promises'
+import { link, lstat, open, readFile, realpath, rename, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import * as NodePath from 'node:path'
 
 import { Duration, Effect, Option, Schedule, Schema, Sink, Stream } from 'effect'
@@ -94,6 +95,12 @@ export class GitCommandError extends Error {
 export class CommonBareWorktreeConfigError extends Schema.TaggedError<CommonBareWorktreeConfigError>()(
   'CommonBareWorktreeConfigError',
   { repoPath: Schema.String, fixCommand: Schema.String, message: Schema.String },
+) {}
+
+/** Refuse an acquisition if its preserved immutable Git policy no longer matches. */
+export class WorktreePolicyMismatchError extends Schema.TaggedError<WorktreePolicyMismatchError>()(
+  'WorktreePolicyMismatchError',
+  { repoPath: Schema.String, message: Schema.String },
 ) {}
 
 /** Error thrown when a git command exceeds the deterministic command deadline. */
@@ -663,12 +670,63 @@ export const createWorktree = (args: {
   startPoint?: string
   /** Keep the registration locked after creation until the caller explicitly unlocks it. */
   lockReason?: string
+  /** Register without asking Git checkout/filter code to populate files. */
+  noCheckout?: boolean
+  /** Preserve, never disable, the effective immutable mandatory hook policy. */
+  expectedHooksPath?: string
   /** Environment overrides inherited by Git and its child processes. */
   env?: Record<string, string>
 }) =>
   Effect.gen(function* () {
     yield* assertNoCommonBareWithWorktreeConfig({ repoPath: args.repoPath })
-    const cmdArgs = ['worktree', 'add']
+    const cmdArgs: string[] = []
+    if (args.expectedHooksPath !== undefined) {
+      const bindings = (yield* runGitCommand({
+        args: [
+          'config',
+          '--includes',
+          '--show-scope',
+          '--show-origin',
+          '--path',
+          '-z',
+          '--get-all',
+          'core.hooksPath',
+        ],
+        cwd: args.repoPath,
+        ...(args.env === undefined ? {} : { env: args.env }),
+      })).split('\0')
+      const actual = bindings[2] ?? ''
+      const origin = `file:${args.env?.GIT_CONFIG_GLOBAL ?? process.env.GIT_CONFIG_GLOBAL ?? NodePath.join(homedir(), '.gitconfig')}`
+      if (
+        bindings.length !== 4 ||
+        bindings[0] !== 'global' ||
+        bindings[1] !== origin ||
+        bindings[3] !== '' ||
+        actual !== args.expectedHooksPath ||
+        NodePath.resolve(actual) !== actual ||
+        !/^\/nix\/store\/[0-9abcdfghijklmnpqrsvwxyz]{32}-[^/]+(?:\/|$)/u.test(actual)
+      )
+        return yield* new WorktreePolicyMismatchError({
+          repoPath: args.repoPath,
+          message: 'Effective immutable Git hook policy changed; acquisition refused',
+        })
+      const canonicalDirectory = yield* Effect.tryPromise({
+        try: async () => (await realpath(actual)) === actual && (await lstat(actual)).isDirectory(),
+        catch: () =>
+          new WorktreePolicyMismatchError({
+            repoPath: args.repoPath,
+            message: 'Managed Git hook policy cannot be inspected; acquisition refused',
+          }),
+      })
+      if (!canonicalDirectory)
+        return yield* new WorktreePolicyMismatchError({
+          repoPath: args.repoPath,
+          message: 'Managed Git hook policy is not a canonical directory; acquisition refused',
+        })
+      cmdArgs.push('-c', `core.hooksPath=${actual}`)
+    }
+    cmdArgs.push('worktree', 'add')
+    if (args.noCheckout === true) cmdArgs.push('--no-checkout')
     if (args.lockReason !== undefined) cmdArgs.push('--lock', '--reason', args.lockReason)
     if (args.createBranch === true) {
       cmdArgs.push('-b', args.branch)

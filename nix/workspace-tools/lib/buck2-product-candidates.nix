@@ -188,7 +188,7 @@ let
       };
     };
   };
-  megarepo = mk "megarepo" {
+  megarepoExecutable = mk "megarepo" {
     binaryName = "mr";
     # Avoid Bun's runtime ancestor enumeration of the shared /nix/store directory.
     compile = true;
@@ -201,6 +201,13 @@ let
     pathPackages = megarepoProviders.pathPackages;
     smokeTestArgs = [ "--help" ];
   };
+  megarepo = megarepoExecutable.overrideAttrs (previous: {
+    buildCommand = previous.buildCommand + ''
+      install -m 0444 ${../../../. + "/packages/@overeng/megarepo/src/store/store-pool-quarantine.py"} "$out/libexec/mr-pool-quarantine.py"
+      install -m 0444 ${../../../. + "/packages/@overeng/megarepo/src/store/store-pool-plain-materialize.py"} "$out/libexec/mr-pool-plain-materialize.py"
+      install -m 0444 ${builtins.path { path = ../../../. + "/packages/@overeng/megarepo/src/cli/commands/store/mr-pool-plain@.service"; name = "mr-pool-plain-unit.service"; }} "$out/libexec/mr-pool-plain@.service"
+    '';
+  });
   tui-stories = mk "tui-stories" {
     binaryName = "tui-stories";
     environment.CLI_BUILD_STAMP = buildStamp;

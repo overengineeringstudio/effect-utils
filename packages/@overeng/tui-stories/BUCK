@@ -7,7 +7,7 @@ load("//buck2/products:defs.bzl", "javascript_product")
 # Projection source: packages/@overeng/tui-stories/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:a9135d342ac3c08757214661a5feb7f8e56eba4ad8fd9d8eae151b2c7eefb71c
+# Semantic fingerprint: sha256:79b5136a239f960505ef263aabb8dbc2bdc1a1f5c668bed95801f7af49be3983
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -174,6 +174,7 @@ package_view(
         "node_modules/@overeng/megarepo/src/cli/commands/store/buck-maintain.ts": "//packages/@overeng/megarepo:src/cli/commands/store/buck-maintain.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/lock.ts": "//packages/@overeng/megarepo:src/cli/commands/store/lock.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/mod.ts": "//packages/@overeng/megarepo:src/cli/commands/store/mod.ts",
+        "node_modules/@overeng/megarepo/src/cli/commands/store/pool-plain.ts": "//packages/@overeng/megarepo:src/cli/commands/store/pool-plain.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/pool-service.ts": "//packages/@overeng/megarepo:src/cli/commands/store/pool-service.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/pool.ts": "//packages/@overeng/megarepo:src/cli/commands/store/pool.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/worktree.ts": "//packages/@overeng/megarepo:src/cli/commands/worktree.ts",
@@ -416,9 +417,14 @@ package_view(
         "node_modules/@overeng/megarepo/src/store/store-pool-install.ts": "//packages/@overeng/megarepo:src/store/store-pool-install.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-lock-order.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-lock-order.integration.test.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-lock-order.ts": "//packages/@overeng/megarepo:src/store/store-pool-lock-order.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain-custody.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain-custody.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain-source.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain-source.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain.integration.test.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-preparation.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-preparation.integration.test.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-preparation.ts": "//packages/@overeng/megarepo:src/store/store-pool-preparation.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-preparation.unit.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-preparation.unit.test.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-quarantine.ts": "//packages/@overeng/megarepo:src/store/store-pool-quarantine.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-retarget.ts": "//packages/@overeng/megarepo:src/store/store-pool-retarget.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-retarget.unit.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-retarget.unit.test.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-roots.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-roots.integration.test.ts",
@@ -608,6 +614,7 @@ package_view(
         "node_modules/@overeng/megarepo/src/cli/commands/store/buck-maintain.ts": "//packages/@overeng/megarepo:src/cli/commands/store/buck-maintain.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/lock.ts": "//packages/@overeng/megarepo:src/cli/commands/store/lock.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/mod.ts": "//packages/@overeng/megarepo:src/cli/commands/store/mod.ts",
+        "node_modules/@overeng/megarepo/src/cli/commands/store/pool-plain.ts": "//packages/@overeng/megarepo:src/cli/commands/store/pool-plain.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/pool-service.ts": "//packages/@overeng/megarepo:src/cli/commands/store/pool-service.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/pool.ts": "//packages/@overeng/megarepo:src/cli/commands/store/pool.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/worktree.ts": "//packages/@overeng/megarepo:src/cli/commands/worktree.ts",
@@ -850,9 +857,14 @@ package_view(
         "node_modules/@overeng/megarepo/src/store/store-pool-install.ts": "//packages/@overeng/megarepo:src/store/store-pool-install.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-lock-order.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-lock-order.integration.test.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-lock-order.ts": "//packages/@overeng/megarepo:src/store/store-pool-lock-order.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain-custody.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain-custody.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain-source.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain-source.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain.integration.test.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-preparation.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-preparation.integration.test.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-preparation.ts": "//packages/@overeng/megarepo:src/store/store-pool-preparation.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-preparation.unit.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-preparation.unit.test.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-quarantine.ts": "//packages/@overeng/megarepo:src/store/store-pool-quarantine.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-retarget.ts": "//packages/@overeng/megarepo:src/store/store-pool-retarget.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-retarget.unit.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-retarget.unit.test.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-roots.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-roots.integration.test.ts",
@@ -1042,6 +1054,7 @@ package_view(
         "node_modules/@overeng/megarepo/src/cli/commands/store/buck-maintain.ts": "//packages/@overeng/megarepo:src/cli/commands/store/buck-maintain.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/lock.ts": "//packages/@overeng/megarepo:src/cli/commands/store/lock.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/mod.ts": "//packages/@overeng/megarepo:src/cli/commands/store/mod.ts",
+        "node_modules/@overeng/megarepo/src/cli/commands/store/pool-plain.ts": "//packages/@overeng/megarepo:src/cli/commands/store/pool-plain.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/pool-service.ts": "//packages/@overeng/megarepo:src/cli/commands/store/pool-service.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/store/pool.ts": "//packages/@overeng/megarepo:src/cli/commands/store/pool.ts",
         "node_modules/@overeng/megarepo/src/cli/commands/worktree.ts": "//packages/@overeng/megarepo:src/cli/commands/worktree.ts",
@@ -1284,9 +1297,14 @@ package_view(
         "node_modules/@overeng/megarepo/src/store/store-pool-install.ts": "//packages/@overeng/megarepo:src/store/store-pool-install.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-lock-order.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-lock-order.integration.test.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-lock-order.ts": "//packages/@overeng/megarepo:src/store/store-pool-lock-order.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain-custody.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain-custody.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain-source.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain-source.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain.integration.test.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-plain.ts": "//packages/@overeng/megarepo:src/store/store-pool-plain.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-preparation.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-preparation.integration.test.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-preparation.ts": "//packages/@overeng/megarepo:src/store/store-pool-preparation.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-preparation.unit.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-preparation.unit.test.ts",
+        "node_modules/@overeng/megarepo/src/store/store-pool-quarantine.ts": "//packages/@overeng/megarepo:src/store/store-pool-quarantine.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-retarget.ts": "//packages/@overeng/megarepo:src/store/store-pool-retarget.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-retarget.unit.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-retarget.unit.test.ts",
         "node_modules/@overeng/megarepo/src/store/store-pool-roots.integration.test.ts": "//packages/@overeng/megarepo:src/store/store-pool-roots.integration.test.ts",

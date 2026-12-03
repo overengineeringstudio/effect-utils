@@ -33,6 +33,9 @@ const identity = {
   email: 'test@example.com',
 } as const
 
+// Preserve the normal policy input for fixtures that must exercise real hooks.
+process.env.MEGAREPO_TEST_INHERITED_GIT_CONFIG_GLOBAL ??= process.env.GIT_CONFIG_GLOBAL ?? ''
+
 const configDir = mkdtempSync(join(tmpdir(), 'megarepo-git-env-'))
 const configPath = join(configDir, 'gitconfig')
 
