@@ -95,3 +95,104 @@ plugins: [createBuildIdentityPlugin(...), changelogVitePlugin({ config: changelo
 
 Screenshots are meant to load lazily. Keep `changelog/` images out of service-worker precaches;
 the manifest itself is small and belongs in the precache.
+
+## Publication boundaries and cross-language builds
+
+This package is for **product changelogs**, not release notes for infrastructure or agents.
+Core content is title, summary and an optional screenshot; audience, kind, links and contributors
+belong in the product's `fields` schema. Fractal and Vista adoption and native Swift/Rust readers
+are separate migrations.
+Optional product fields must use `Schema.optionalKey`, not `Schema.optional` or `UndefinedOr`.
+Contract construction walks the encoded shape, including nested objects, arrays, unions and
+transformations, and rejects `undefined`: published schemas and decoders must agree on `null`.
+
+Products can name publication projections in their configuration:
+
+```ts
+projections: {
+  public: {
+    include: (entry) => entry.audience === 'public',
+    forbid: (entry) => entry.private === true,
+  },
+}
+```
+
+`include` selects entries only when it returns `true`; `forbid` is an independent guard on
+selected entries and permits publication only when it returns `false`. A forbidden selected entry
+**fails compilation**, rather than silently disappearing. Predicates receive strictly decoded
+authored entries and should be pure. Excluded entries publish neither text nor screenshot assets.
+The low-level compiler with no projection emits the complete manifest.
+The pure `compileChangelog({ contract, registrations, machineVersion, projection? })`
+accepts a projection object. Node `buildChangelog` and `changelogVitePlugin` accept either a
+projection object or explicit `'all'`. If `config.projections` has keys, these shared build paths
+reject an omitted selection before loading any entry, including in Vite development mode.
+
+The `changelog` bin uses Effect v4 CLI and the existing Node loader. A trusted executable config
+module exports `changelogConfig` (also accepts `config` or default); its product root is absolute.
+Use Bun or a Node version supporting TypeScript modules for source configurations and entries,
+or point the CLI at compiled JavaScript. Cargo/Buck, Xcode and Vite builds can invoke:
+
+```sh
+changelog build --config ./changelog.config.ts --version "$MACHINE_VERSION" --out ./dist --projection public
+changelog schema --config ./changelog.config.ts --out ./dist/changelog.v1.schema.json
+changelog check --config ./changelog.config.ts --base origin/main
+```
+
+`build` writes `changelog.v1.json` and its selected content-hashed screenshot assets.
+Use a clean output directory for each build: the CLI does not delete assets from earlier builds.
+If configuration declares projections, `build` requires an explicit `--projection`.
+Use `--projection all` intentionally to publish the complete manifest; `all` is reserved.
+Expected CLI failures print concise diagnostics and exit nonzero.
+`schema` publishes the product-specialized JSON Schema (draft 2020-12); the same object is
+available as `manifestJsonSchema(contract)`. Native consumers read the versioned manifest and
+validate against this schema without loading TypeScript or Effect.
+`check` validates entries and screenshot freshness and checks Git changes since the merge-base
+with the supplied base, including local changes. Only an **added** entry satisfies coverage:
+editing, renaming or deleting an old entry does not. Otherwise a commit must include
+`changelog: none — reason`; product source globs determine when coverage is required.
+
+## Seen state and React presentation
+
+`@overeng/changelog/seen` has no framework dependency. It tracks acknowledged entry ids by
+**product + stable channel**, never build version. Membership survives skipped builds and
+rollbacks; first visits are distinct from returning readers.
+
+```ts
+import { makeSeenStore } from '@overeng/changelog/seen'
+
+const seen = makeSeenStore({ product: 'my-product', channel: 'stable', storage: localStorage })
+seen.acknowledge(manifest.entries.map((entry) => entry.id))
+```
+
+`groupEntries({ entries, baseline })` separates first-visit content or fresh/recent entries.
+The pure helpers also use named arguments: `unseenEntries({ entries, seen })`,
+`hasUnseen({ entryIds, seen })`, `acknowledgeEntryIds({ entryIds, seen })`, and
+`mergeSeen({ left, right })`.
+The store merges previously stored acknowledgements before writing, notifies same-tab listeners
+and listens for cross-tab storage events. Web Storage is not an atomic multi-tab transaction.
+Blocked/corrupt storage falls back to unread state, and failed writes retain session memory.
+When adopting existing persistence, pass `legacy: () => decodedCursor` to `makeSeenStore`.
+The host extracts and validates its old cursor (including any persistence envelope); the store
+merges it without knowing product storage keys or formats. Acknowledgements write the merged
+cursor to the new key; the host decides when its legacy reader can be removed.
+
+`@overeng/changelog/react` requires the optional peers `react`, `react-dom` and
+`react-aria-components`; importing core or seen does not load React.
+
+```tsx
+import { ChangelogView, useChangelogBaseline, useChangelogUnseen } from '@overeng/changelog/react'
+
+const baseline = useChangelogBaseline(seen)
+const unread = useChangelogUnseen({ store: seen, entryIds: manifest.entries.map((entry) => entry.id) })
+// Inside a host-owned dialog or page:
+<ChangelogView state={{ _tag: 'Ready', entries: manifest.entries }} baseline={baseline} onRetry={reloadManifest} />
+```
+
+The host owns loading, dialog lifecycle and when to acknowledge. `useChangelogSeen` subscribes
+to the cursor; `useChangelogBaseline` freezes the mount-time baseline so an acknowledgement
+doesn't regroup the open list. `ChangelogView` requires `onRetry` (the host's manifest reload action) and accepts loading/failure/ready states,
+localized `text`, overridable `labels`, `formatDate`, `renderMeta`, `renderFooter` and
+`renderScreenshot` slots. Deployment mapping, kind labels and private badges stay in products.
+The default screenshot view is lazy, reserves intrinsic dimensions and renders callouts as text.
+Use `classNames` or `[data-changelog-part]` for styling; apply `max-inline-size: 100%; block-size:
+auto` to the image part. There are no product tokens or default theme.

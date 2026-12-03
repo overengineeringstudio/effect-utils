@@ -9,11 +9,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/agent-session-ingest:dist-package"
       },
-      "recipeIdentity": "1bef276a43a7ea50c6445d3aa3fc637b6cc317fb3276ad552ff783505021ea3d",
+      "recipeIdentity": "4038a2d3e0bff80e3d8e7950ea3200ca0337fd00969bbe80be6377215be22adf",
       "sha256": "4dcc7ab21b761572c71ff3913a6af6437710cd36c100be430ed026c1e4cb9683",
       "size": 85636,
-      "sourceEvidenceSha256": "dfe6215ec839f22686209e4a9109a2fe80b33c1314d4844fc560b7642d4fdd5a",
-      "sourceEvidenceStorePath": "/nix/store/5jj8k8g4k7ilkmmw3s2ham7gsmrpdwf2-overeng-agent-session-ingest-source-evidence",
+      "sourceEvidenceSha256": "fa136cacc8e91c750e55d66d3eccf08fc90ff757aac2617bbf30d13edb4543cf",
+      "sourceEvidenceStorePath": "/nix/store/b28y0x44jm28w6314n0hxhhfvc9bh89f-overeng-agent-session-ingest-source-evidence",
       "storePath": "/nix/store/cpyx80yx62cg4wyj18rghf16m1ha20hc-overeng-agent-session-ingest-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -26,11 +26,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/ai-gateway-conformance:dist-package"
       },
-      "recipeIdentity": "dbd4b865728f8e1a5f38485880ef3055661509a4c08656eeffe2e156f205d24a",
+      "recipeIdentity": "a2b8a987521669022d0f028b5404801793e075c358bfa5a8182dc7a79811f046",
       "sha256": "21b8015997f7783fb7f63680cfc173e5a02ff2798581df5c0b8bd46ed13556fb",
       "size": 9746,
-      "sourceEvidenceSha256": "837f46e79a421e0b9ea41f5fe4cfa152d8047570def86f584b230119d13d03a0",
-      "sourceEvidenceStorePath": "/nix/store/6zwfmvkvkmgbkz9f1zmkzh9xpzv7hprp-overeng-ai-gateway-conformance-source-evidence",
+      "sourceEvidenceSha256": "eed2ad8306c255123ebaae5fa2a5faeecce0f04d4dc592199b5e32c5e150eb43",
+      "sourceEvidenceStorePath": "/nix/store/h71c27pgs99wg9lb9g099ma7g671k2m6-overeng-ai-gateway-conformance-source-evidence",
       "storePath": "/nix/store/il45kij2kkwsw9yzmcq7xnl2v2qzlnzf-overeng-ai-gateway-conformance-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -43,29 +43,29 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/ai-gateway-edge:dist-package"
       },
-      "recipeIdentity": "3cdc2dc69cd4fd388d8bcb799cfa8c79a72c6edd523fa31c73c9daf283112e68",
+      "recipeIdentity": "14215a7c209caac3b7a1c721dd633d5e395d512c645f02dfbe40d85c840eae4f",
       "sha256": "5312de2308c16e341de71619f72d7b6d88b9c4887d5938475eb6d1532d296045",
       "size": 48250,
-      "sourceEvidenceSha256": "3d486d9f788dda64c9b48044c4cb848b66651fd47a7403f7c848d4a8b0dedfc1",
-      "sourceEvidenceStorePath": "/nix/store/9vmj240w07dkgvrdm1bsd4dj0fdk1wgj-overeng-ai-gateway-edge-source-evidence",
+      "sourceEvidenceSha256": "71afcc4d0af5a609b55605bd3c15a4647a5ef987f13d1a16b979d3619c6b89a2",
+      "sourceEvidenceStorePath": "/nix/store/fizar31jd1qy6ykw5vl375w6ak62lms3-overeng-ai-gateway-edge-source-evidence",
       "storePath": "/nix/store/x60srcvzcmv8287ahpz7x22zvms761ii-overeng-ai-gateway-edge-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
     {
-      "artifactUrl": "https://overeng-effect-utils.cachix.org/serve/392s9c8fzysqb9qpnz7mry9x3aaa1xa8/overeng-changelog.tgz",
+      "artifactUrl": "https://overeng-effect-utils.cachix.org/serve/w75hd0lqa2jfrwvfqd41imk0avxfvf92/overeng-changelog.tgz",
       "name": "@overeng/changelog",
       "provenance": {
-        "producerCommit": "509d74cc40cf06b8c72b7c4fb08d5e64d9d4cf3c",
-        "productDigest": "55add1d4b034a38b4e657052ba049abf4a566355ce2e16c697f0f7c01f34d210",
+        "producerCommit": "360679f59fd957220ecbbe3009ea127c7f10bc5f",
+        "productDigest": "cfadf7dc3e35d833912c9769a601029bc3bd91837a24e10dff2a4892c7d6a480",
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/changelog:dist-package"
       },
-      "recipeIdentity": "2dfb04827983727db0d16e66b8176766b057b6de9a65605d3301225fc06e515e",
-      "sha256": "55add1d4b034a38b4e657052ba049abf4a566355ce2e16c697f0f7c01f34d210",
-      "size": 70142,
-      "sourceEvidenceSha256": "32bf43b12d0f787ac3b9abaab25bee6ed094076e19c5be2e9a6c30ef3ee849a5",
-      "sourceEvidenceStorePath": "/nix/store/byisld44z71mm9hgmkifhg3i6jfay8lr-overeng-changelog-source-evidence",
-      "storePath": "/nix/store/392s9c8fzysqb9qpnz7mry9x3aaa1xa8-overeng-changelog-buck2-from-source-0.1.0",
+      "recipeIdentity": "887c9bb85a8bb36cd348977823182739c825779408edcdf9f208ce24a72ae489",
+      "sha256": "cfadf7dc3e35d833912c9769a601029bc3bd91837a24e10dff2a4892c7d6a480",
+      "size": 128420,
+      "sourceEvidenceSha256": "2461e07f58525869920938102a41c83da0be21786c9df15eef6e7b4865f87a42",
+      "sourceEvidenceStorePath": "/nix/store/pwz5bc50cb2vy9rr6shqld3rspa23b10-overeng-changelog-source-evidence",
+      "storePath": "/nix/store/w75hd0lqa2jfrwvfqd41imk0avxfvf92-overeng-changelog-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
     {
@@ -77,11 +77,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/content-address:dist-package"
       },
-      "recipeIdentity": "167dbfc6de7735bc0790a8fdbba5d2328b270887360deaaf8f92e6e8ffaa6cd1",
+      "recipeIdentity": "61dd7fb2b03a41dff8239246e5744fafa3fbf5d5c60c5e963ff918800411035e",
       "sha256": "93414f994bd6ce1f5eaaf8195bee1c90e019fd8ba9fd835071eec50ef9efddc5",
       "size": 45992,
-      "sourceEvidenceSha256": "e04460691622441c51fc02d129b89da745b699e74e3e97951944ffa5a41afcfb",
-      "sourceEvidenceStorePath": "/nix/store/20kj1qzd4sp4hzr0fdrng05lpa679qfv-overeng-content-address-source-evidence",
+      "sourceEvidenceSha256": "721b104024c4f7827af43a563ac02541f15e3951b5b9ca5a17d425d6bf11360f",
+      "sourceEvidenceStorePath": "/nix/store/vghwqzs5xbgf6g904xyyp565385gzi0b-overeng-content-address-source-evidence",
       "storePath": "/nix/store/653hywmfnj9pif507bq3q2yng5pikhxq-overeng-content-address-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -94,11 +94,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/data-graph:dist-package"
       },
-      "recipeIdentity": "35011a964f584a40f49ee5574f68aabd77549db7cadfccdb122d8e801aef2455",
+      "recipeIdentity": "a5717a1da5385234ca6af5250b8dc7ae9811927606d2587769fcde88bd4f7e85",
       "sha256": "dbf58bb0e64c04f461e475f0712a46649bd8ea1bdf5f76894b18eb986c04aa80",
       "size": 64122,
-      "sourceEvidenceSha256": "6fad0c8a77665474a6565f55db6b2cdc1c54b73b56f32b3990ec530a26544a74",
-      "sourceEvidenceStorePath": "/nix/store/xi6p4yklmlicdnhs9sgz8dy4wkrywk11-overeng-data-graph-source-evidence",
+      "sourceEvidenceSha256": "68614dd8fe500302ffe61d680b1627adf7091df400368734e09828e3ba901ccb",
+      "sourceEvidenceStorePath": "/nix/store/0g7k6dabzx7aqz3p7zg1342vcg6q5wzd-overeng-data-graph-source-evidence",
       "storePath": "/nix/store/pn6s8ayjpryf61y0wqf0l23jmvrd4n3d-overeng-data-graph-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -111,11 +111,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/devbar:dist-package"
       },
-      "recipeIdentity": "7acd40b6b2653f5ca17d620fa82d6506bbba6687996fa5270b7cf345d24a1735",
+      "recipeIdentity": "48400e8ed29d1526b5c9ba89da1da4efb337d176f254ea42eb74cb63024e473f",
       "sha256": "329030d6c3ead3c4eab39b77f41cee6998a1c4c6c96ed2ea9617d2f1aef4f113",
       "size": 203261,
-      "sourceEvidenceSha256": "6cb05a5f7000850ca5c7835f62bbb741b5e9b764a5a2dadfef8e268f7b91cc69",
-      "sourceEvidenceStorePath": "/nix/store/myxa9smglxpi16hhggj22by6r3dd5jxc-overeng-devbar-source-evidence",
+      "sourceEvidenceSha256": "a42a33a34f8ad4d5f2d0fb3106044623eb2a311792f3a07b823d1e19dbd28bd3",
+      "sourceEvidenceStorePath": "/nix/store/j1j2lvg2bvc95mf1w5piv9barainmbsi-overeng-devbar-source-evidence",
       "storePath": "/nix/store/9bbvzh2fs2aiyzpb62v0izwdibdd5irq-overeng-devbar-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -128,11 +128,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/effect-ai-claude-cli:dist-package"
       },
-      "recipeIdentity": "30d8a81544f213d7bc9b86f72637473a11efe3660cde11a4b1874acd3eb3809b",
+      "recipeIdentity": "e757ad84482d8c855b6b212c06f814a3e322c359a23ab67423d901f910818e00",
       "sha256": "aed52c9cf08dc2b4126335becd4869a44a79944edaf8c379c059236753a310c1",
       "size": 17522,
-      "sourceEvidenceSha256": "c9ccf706e4c2f1e182587a6f72da2b4e348bd4a476ee2a20cdc3d4a1fc6d699b",
-      "sourceEvidenceStorePath": "/nix/store/19a2k7akal9dvc98spcv9pvfp6c8gc7m-overeng-effect-ai-claude-cli-source-evidence",
+      "sourceEvidenceSha256": "8a3f6ed980f1001b7e3c852d1f0191c4f593987071a189e4efc4b385421edd7f",
+      "sourceEvidenceStorePath": "/nix/store/6542wcjv0yr52h9kg01niznfkv13ndv0-overeng-effect-ai-claude-cli-source-evidence",
       "storePath": "/nix/store/s697bjg8xxaamkf3h5vb5gihq0amwpfl-overeng-effect-ai-claude-cli-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -145,11 +145,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/effect-ai-gateway:dist-package"
       },
-      "recipeIdentity": "77aa21f2bb7401e15dc87f0392ff553e79cafc5ec6812bc46c470c6019379975",
+      "recipeIdentity": "1da8d726c8badad067b4d8e813c9f1bd8d08898cbdb21d6209facb7245bdf179",
       "sha256": "b5ef077f7d41d966da067275fcba256eed4fc84fecd27355f48df0aea266ac6e",
       "size": 15798,
-      "sourceEvidenceSha256": "99a86e063d84faf8c80daccee4b48ef0e29f50eb91e6436667cbc33d1f8a87dc",
-      "sourceEvidenceStorePath": "/nix/store/qigcjvryrppy0nmdlccn6p9p3iigf1ds-overeng-effect-ai-gateway-source-evidence",
+      "sourceEvidenceSha256": "b118db3ee31246f9a12fbe61fb71040f5847acf6642f8ade2e8792de349270e2",
+      "sourceEvidenceStorePath": "/nix/store/skl89k83jqfxjq0zgyxmndiyk22k1q1y-overeng-effect-ai-gateway-source-evidence",
       "storePath": "/nix/store/qir12h5bwbpjm1kdbppxp896z309yy2x-overeng-effect-ai-gateway-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -162,11 +162,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/effect-distributed-lock:dist-package"
       },
-      "recipeIdentity": "6c8b645e9b0703ff0e9a030db9a108a7562c45127a3205511434a71cb23d5221",
+      "recipeIdentity": "385c957580af72994ec7e2e2b5a801eb63aca21f08f6659810bcca3964266bdf",
       "sha256": "dec9bcb50c5a43c4796cae06192fd3658ca3be54fdf53b95c7b7c58303eef976",
       "size": 10928,
-      "sourceEvidenceSha256": "8e8e94cc2499db09888346c070fd1ede1dbbd3210261e49640c065dc3c2f6357",
-      "sourceEvidenceStorePath": "/nix/store/n0hfrply2dg17pi89k5l5rhdywgq1aq7-overeng-effect-distributed-lock-source-evidence",
+      "sourceEvidenceSha256": "bb58e33096be3c07ed927dea09b0021e2e6160d3733c90f6e718a5d662382896",
+      "sourceEvidenceStorePath": "/nix/store/8qdgbi2riqs7gasj19hvhnafk8x4ndyj-overeng-effect-distributed-lock-source-evidence",
       "storePath": "/nix/store/qp8r2zsnv9pb3x5sb1cfx1djq01hl4n5-overeng-effect-distributed-lock-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -179,11 +179,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/effect-react:dist-package"
       },
-      "recipeIdentity": "e5a6785f31bf088c3b365b1fb30fa57ee3e7a86949c3fc9ed24afd7790441858",
+      "recipeIdentity": "660813282e0ad8ef9034577d7e81fe5a74accf0b6b53d6826f52d9854d3b67c2",
       "sha256": "211a301d2056779439a501b36024fa08b9ce8e59c4b2bcb54f1d745096b631f5",
       "size": 26527,
-      "sourceEvidenceSha256": "19415f0a3b71bdc044c95a0abb36e07f08a172602c97fd0927f2ce764019fac5",
-      "sourceEvidenceStorePath": "/nix/store/pxw50xazx2wkz35hgqgrdacwlsfs1vc8-overeng-effect-react-source-evidence",
+      "sourceEvidenceSha256": "b756b67cdb664c1a314803b31421e91f0ed9f97b0a674d458bd0993fda41cc45",
+      "sourceEvidenceStorePath": "/nix/store/j7n8p6gl9yhn7yknaq6cqyagyr0yqbin-overeng-effect-react-source-evidence",
       "storePath": "/nix/store/da1r39hcgrzp53046kw37i4gwznsx7k6-overeng-effect-react-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -196,11 +196,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/effect-rpc-explorer:dist-package"
       },
-      "recipeIdentity": "27e6cdaa2650e6482b7ce4d37881fdec4ebd54464d175a789bbd9a5a6d8c2aeb",
+      "recipeIdentity": "826dc3b133bd3f3cc17c5f3e3fe0ad7f7d8934fb9f527ac1dceb10e723ac6d53",
       "sha256": "eb7d36038759275c2909a29eee62d52ce9eeba9f1b00f3df7035a1e8fcbae559",
       "size": 155124,
-      "sourceEvidenceSha256": "9a04fdf8e7c79dc5b3692c44c24fb8404901d99f33bdd7cd808f0db52b276a6e",
-      "sourceEvidenceStorePath": "/nix/store/nbkj2l5xps442bkmadkmf6jfnlm07sl7-overeng-effect-rpc-explorer-source-evidence",
+      "sourceEvidenceSha256": "a735267ec2455bcb024f5220da03c22d079015b04165f34467517617310617c7",
+      "sourceEvidenceStorePath": "/nix/store/5v4hgmw3mkrc3j8yj24r7gzx9w5z6nwa-overeng-effect-rpc-explorer-source-evidence",
       "storePath": "/nix/store/kwmcqi8g6jyqprbq2lkjc806b7dbyy63-overeng-effect-rpc-explorer-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -213,11 +213,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/effect-rpc-explorer-react:dist-package"
       },
-      "recipeIdentity": "af6845e45306d7bf1935890b24a0e50eee50a6189490706d707d318d5e49a233",
+      "recipeIdentity": "a6a3b581a95f1d93219ceb893c6f4d6f524a36715922a6b229e32c6bd6d2a677",
       "sha256": "5e5503cc2b091acaea46fe453269c635488107f186ffc79c89375564bb9f8fb3",
       "size": 112367,
-      "sourceEvidenceSha256": "dc8667ad975f35adfed45bd83c532d8b7f06a55b7d64e15808cf5c40a70991c7",
-      "sourceEvidenceStorePath": "/nix/store/5yrnd3imxs8xh4b1gjdywvxy0c92nyj0-overeng-effect-rpc-explorer-react-source-evidence",
+      "sourceEvidenceSha256": "6d37bdf6ad10dc06830e111e97259f96584da7198b79c10049458f4e614a7e29",
+      "sourceEvidenceStorePath": "/nix/store/lpr70hzl3yrk2ryffxl2cxs1ax05r3zn-overeng-effect-rpc-explorer-react-source-evidence",
       "storePath": "/nix/store/22yr9g6aml8d9jc9y6ycv9phwnaigm21-overeng-effect-rpc-explorer-react-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -230,11 +230,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/effect-rpc-observer:dist-package"
       },
-      "recipeIdentity": "2d0b2cc548bef94e5829bd3547433d3346f484ad5553922705bf02ffd69d37ea",
+      "recipeIdentity": "0326b2eb2e05a10b4c2a16e13526f89e208712ef1d0438e98b82fa8069496d7c",
       "sha256": "4e14889d0c3065ea3aba4df53bd28bda0cea6145a3aa8153082d04b9e42513df",
       "size": 24214,
-      "sourceEvidenceSha256": "fb32dcbe06eac797a115719720321a7d6bed1542cf36780a455799c5e6ebff89",
-      "sourceEvidenceStorePath": "/nix/store/5pki1ldwr3hjq6i9d2r0r1lpqg363hdw-overeng-effect-rpc-observer-source-evidence",
+      "sourceEvidenceSha256": "8a7e8e54d7d7bd799d0b837611e6b8dbcb9d633ea2048b480bd03d5b927d42fe",
+      "sourceEvidenceStorePath": "/nix/store/dgfzq77cqrj5p718ybm403arwr3hz9w2-overeng-effect-rpc-observer-source-evidence",
       "storePath": "/nix/store/is1nc2siyfqqh5r2splb8754qqyv6pci-overeng-effect-rpc-observer-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -247,11 +247,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/effect-rust:dist-package"
       },
-      "recipeIdentity": "d0b7ed4e028e8f9ede7932c6e2a80ed3ffb3a9fbaa24d83bcc941ffa051faff4",
+      "recipeIdentity": "61b306bd3a004589afe072bb2cc07f7472da47bec0f42a57482261d906b1d54f",
       "sha256": "55e3426810a14ce06822d0ff45d29e9101420ec5ebabde4006b7d00229e4cce3",
       "size": 258627,
-      "sourceEvidenceSha256": "c1a463898e0fcfd4f2b8e5184f7c066ac52bb646316adea01e845130d0f111d9",
-      "sourceEvidenceStorePath": "/nix/store/g8c6y4pwmlxk9z865p32hv0rx8w03gjw-overeng-effect-rust-source-evidence",
+      "sourceEvidenceSha256": "40954f99e12e58501e69f3e38deadb381edb6f1671dfed631736e4f737c78235",
+      "sourceEvidenceStorePath": "/nix/store/y3lyagppzw8y2v86cv5whrqrbq6djf6c-overeng-effect-rust-source-evidence",
       "storePath": "/nix/store/d87fmppj9j1fncpc6w36kij30623xppl-overeng-effect-rust-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -264,11 +264,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/genie:dist-package"
       },
-      "recipeIdentity": "0987384e7656e30943d7f351351323a3cccf668458f5fb3a1c61e15c61ccadc7",
+      "recipeIdentity": "16ef56188588170237d3795f5f2820bfa863e237a13c07fdecebe3c0b45d8619",
       "sha256": "4d5aab4a140e4e561f4bfa1164db623a15c34d073e4249e825340ac858a6cdea",
       "size": 990151,
-      "sourceEvidenceSha256": "bc74733be05093a8772feacd9580315ea88bf52890e8fbb63f1ddaa90714a75a",
-      "sourceEvidenceStorePath": "/nix/store/pqkychxzh4ajcgb5mrrwp0ysslkqs6ag-overeng-genie-source-evidence",
+      "sourceEvidenceSha256": "0db7a886b11af20786edd0a3c3695270e6b0c50a3c5612d80fb60162f539f41d",
+      "sourceEvidenceStorePath": "/nix/store/i107w5d5rzdw2c6y2q8n97ymqwnf39jn-overeng-genie-source-evidence",
       "storePath": "/nix/store/f87ji78p8i24hfb9r8996yddqcwmvqdr-overeng-genie-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -281,11 +281,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/meters:dist-package"
       },
-      "recipeIdentity": "7be59ba7576d4e7caff5fcec257f1f5f44ceef38a6cf40c4455ac7503ed361d2",
+      "recipeIdentity": "45c03a13671a86f4a3e526a629a07da5a7604c14a5adde6bd0743b319708243c",
       "sha256": "9228946bf78957fe52860ab4eaf44e3260a089809c67d31b9b728029bce4ace3",
       "size": 304878,
-      "sourceEvidenceSha256": "3d47d44c00dd93e87b84d0ad4eeda17759db2328ea9e75b3a33456a5258b2ef2",
-      "sourceEvidenceStorePath": "/nix/store/j862qa9y5g1y3bgf40k7r754vacfwssz-overeng-meters-source-evidence",
+      "sourceEvidenceSha256": "309beea5e8cc5a40d89b31ab964de02c60753e86dec5d20c08958138b12dd866",
+      "sourceEvidenceStorePath": "/nix/store/8w0h2baa27acl2p54kazdhlc41gdcb1g-overeng-meters-source-evidence",
       "storePath": "/nix/store/cbixijwc0ifi5bywghb0h5mjvp5imgfp-overeng-meters-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -298,11 +298,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-core:dist-package"
       },
-      "recipeIdentity": "eccf06c6f8768a1f5c59eeee71c7aa6bf242875d44dc941f9d85b4e3c704cc06",
+      "recipeIdentity": "cf73f51b654ecd7c24e021823d4139b9348a25a432267bf2dd63266e6a08835c",
       "sha256": "3e480289649c67be1416f5c2e586cdbe8d5b73a66374905bb64b65701787a638",
       "size": 29879,
-      "sourceEvidenceSha256": "0be18052dfcf6e7676135e0101575acab4fbcff7bcb6f710574164767690f9ae",
-      "sourceEvidenceStorePath": "/nix/store/a2ww1gmhnsr9k58zzfjdgyqjnkqdqdd8-overeng-notion-core-source-evidence",
+      "sourceEvidenceSha256": "2f63c5bf7ad656ba93b559f75230db70b2180fc58c7619b094426979cf735800",
+      "sourceEvidenceStorePath": "/nix/store/16xy4n466y4wq9d61mw04y8d7az2fmgl-overeng-notion-core-source-evidence",
       "storePath": "/nix/store/cmc7j91mfa2bfvb04v6w969b7nhzic4f-overeng-notion-core-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -315,11 +315,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-effect-client:dist-package"
       },
-      "recipeIdentity": "a2603f799fcbc53d890adac8d5042d2566fdb24900ba10a9fc34fd10ce684e99",
+      "recipeIdentity": "c10e9247dad55f3077d671c533c72db2870ff24584f8f5dc5f54ecaa2ad45f11",
       "sha256": "03048a6c7f848ed3ee9367c5169343ceff0b5e6c4f30887e942950c41a6b4650",
       "size": 340254,
-      "sourceEvidenceSha256": "f2ebc848264f13849084136e04524780ca881db0e0d814a11bc4d815f3da3a76",
-      "sourceEvidenceStorePath": "/nix/store/63zhr3fzynrp1zdzq3n0w0sr7x678k5b-overeng-notion-effect-client-source-evidence",
+      "sourceEvidenceSha256": "595a99d14cf6ff254a085c7167ec7e584232e9c9e4ae68f595739e728d2fd3f0",
+      "sourceEvidenceStorePath": "/nix/store/38rr5lkjr81zdzh24n984jqjhvi40201-overeng-notion-effect-client-source-evidence",
       "storePath": "/nix/store/l2x82hwcn8bf3wk0x1r9gm1cvycxa5zg-overeng-notion-effect-client-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -332,11 +332,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-effect-schema:dist-package"
       },
-      "recipeIdentity": "eea29378086b279f7c57497445912e4bf6c2d55ac796f4cae362f0729c9baf49",
+      "recipeIdentity": "28f6dbf62092b5d8cffdb5dbea2b1a8812454270ee87688ba09aa94cf2f09eda",
       "sha256": "e4c3324f2637648c12ce3b9d72bc63b35fb400c423a67b0a5d5d7494d65363e7",
       "size": 170179,
-      "sourceEvidenceSha256": "45618c4d8ec7fa8d7b215606a9307dd0ec2e3791955607fbcb473081b88bd33d",
-      "sourceEvidenceStorePath": "/nix/store/fhlfszlcy42agvj77hz9ah8v09d2qnh6-overeng-notion-effect-schema-source-evidence",
+      "sourceEvidenceSha256": "443c1bb03c9c30433d80b4ac843fae58c7020d7dca8c780c8e5805fcc868c490",
+      "sourceEvidenceStorePath": "/nix/store/lsl6nbqkc374d03qp5swij3zc5z08w8r-overeng-notion-effect-schema-source-evidence",
       "storePath": "/nix/store/psvpcq6zvnh25855w5v3lb0c8gkjm395-overeng-notion-effect-schema-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -349,11 +349,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-md:dist-package"
       },
-      "recipeIdentity": "56dfa0565af28153600feaeb93a2baef08a1c4f9b1bc9928e82db1a9b1e6eaeb",
+      "recipeIdentity": "e014fe73a64efeab08f40a4ac57fdece319b586f758d086b3395de46015078d2",
       "sha256": "38dbc4c8f127b813154dfff45a5b8c090525be3a158bc6892deae27d05cc5562",
       "size": 568167,
-      "sourceEvidenceSha256": "ad384b84d9ff0defd6dfdac6e9fa145e82d0232aea217bc69422a2bae660dabc",
-      "sourceEvidenceStorePath": "/nix/store/8dfdvkyc5krjrdch6qja16ch7iz0l86q-overeng-notion-md-source-evidence",
+      "sourceEvidenceSha256": "3ed7baf2e8f7a641e57c7714764ec6cdf574f94947695ec072c846112cc56521",
+      "sourceEvidenceStorePath": "/nix/store/4gdsr6nznd4nbavd2880f6csxcmab4hw-overeng-notion-md-source-evidence",
       "storePath": "/nix/store/my2jm6l3xiyy3bn4q2w6gndqsspwwn3w-overeng-notion-md-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -366,11 +366,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-property-write:dist-package"
       },
-      "recipeIdentity": "04e5f7322321d4e4460d8aff8cb664b4c4949f4b78754f31d202340e5004c78b",
+      "recipeIdentity": "8551bd00c3389046dd19f513084921873374ce559d3f8068447dddc4a8b40cae",
       "sha256": "0fe4437bca68577bebc2b505d582d6a795dbaeb7c67e47ca7cb61febcf68e8a0",
       "size": 24805,
-      "sourceEvidenceSha256": "8b45c8286349ed53634840d18b41af4c0d453df76111169469647601ed3c78b4",
-      "sourceEvidenceStorePath": "/nix/store/bc55rvgl266ic1w7v87479wkdr7gcg4c-overeng-notion-property-write-source-evidence",
+      "sourceEvidenceSha256": "fbc865eefd21aec8e7dda7fd94007c5ce0f9cdfcc90ba0daa5ff9dfa4cb71846",
+      "sourceEvidenceStorePath": "/nix/store/jnxg673pqsa0wx39yh8hhcmbrga0nwbf-overeng-notion-property-write-source-evidence",
       "storePath": "/nix/store/zn2yi73xivakb8gkdg5sbm3dchfj3p8j-overeng-notion-property-write-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -383,11 +383,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-react:dist-package"
       },
-      "recipeIdentity": "aa5a84e1aec3235c317437eb9e9297789bdaeefee55935d5049da046fe58051a",
+      "recipeIdentity": "ab53565f1808f30e4b37dbcd1477eec9aabc138ed8ee3be28f3d79626ad3b000",
       "sha256": "03f4f4d4558234f6a2e848a04b05adc0e6113fc94b6e3901c5f2013a3361ae89",
       "size": 652789,
-      "sourceEvidenceSha256": "48f0ab3fcb988150cf43ea3845d3b576849cf094d494d9286c92a93e254415dd",
-      "sourceEvidenceStorePath": "/nix/store/1jdjanfnpn2fxbyidqxm5x8j421v41mc-overeng-notion-react-source-evidence",
+      "sourceEvidenceSha256": "768ffc94a7677ba816da467551a28f64d27c4f7015fa3dbe6507ff52dce02681",
+      "sourceEvidenceStorePath": "/nix/store/8bjg0468w767scb1gd610m4f1a3kfypd-overeng-notion-react-source-evidence",
       "storePath": "/nix/store/z54vsc6zs5m1p5drwwasn04n3wpmfnza-overeng-notion-react-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -400,11 +400,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/otel-contract:dist-package"
       },
-      "recipeIdentity": "281b30c87eb1705a7ef4092663133596e449d3a0b28b9811c6e7b1b53806583d",
+      "recipeIdentity": "7e16996fa3b643526e9eb21bbc880a149670f877735cb9fd45acafd0784ea775",
       "sha256": "5bade769f98d0dde41accfe2b2088155d54a6049df1f02e73636737b4a05f2f7",
       "size": 155934,
-      "sourceEvidenceSha256": "2596d67419ed3879044a33f82786f647845ffcbc24b4589cc057df4709b9ef85",
-      "sourceEvidenceStorePath": "/nix/store/rdh85z1yj58ivkj5nlq3a9wi4rh3b34c-overeng-otel-contract-source-evidence",
+      "sourceEvidenceSha256": "cb2206a9ff032863aa59cdda5810dd8e5724e98af9ed838cbed0e9be9b39522f",
+      "sourceEvidenceStorePath": "/nix/store/nc0m9ngp7xj7bbfy7ggg99vkq2n9inar-overeng-otel-contract-source-evidence",
       "storePath": "/nix/store/2im5k8m9c851nncmrfpiqpigcl43nxz6-overeng-otel-contract-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -417,11 +417,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/outline:dist-package"
       },
-      "recipeIdentity": "a1aec1f40cc39bd9089a45f5ac170c29bea90398e908303dcafe01b7d428480e",
+      "recipeIdentity": "4781c1c3a985f81ae67f7f2e1c7ee6c4fd84b27e3c07f96d62b9233017076a4a",
       "sha256": "062ae09d4a5783186d6ea0254eaa3649f01ea5fb43a6d647ac83ea92bed671f2",
       "size": 12766,
-      "sourceEvidenceSha256": "bbdf1661015d0b07987c569179e51b7fb1d11eaa8053ce26a8b7850b5650ca31",
-      "sourceEvidenceStorePath": "/nix/store/3kh7s6fqpi76b48bzq49xgk66hb76jig-overeng-outline-source-evidence",
+      "sourceEvidenceSha256": "1d85359e42a5508dfa6dbf01ade84fd3224db44d21869350393e8024c44e9966",
+      "sourceEvidenceStorePath": "/nix/store/nbiwljib3gfj4pzdn9ghk3gll1yq9py3-overeng-outline-source-evidence",
       "storePath": "/nix/store/pzb17bp38bs63rpvspdax6srpsfdym8j-overeng-outline-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -434,11 +434,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/restate-effect:dist-package"
       },
-      "recipeIdentity": "6af0b6ce73f57eef6b6d997bb551db462882b2a0a8c1aecfeced70dabef08e7a",
+      "recipeIdentity": "1c25a9c5b5b794def5a242ca7b50fbac9212d0c07955514a1717b7995583c2bd",
       "sha256": "0c2d0038e86278c4f03b0e537f48a2fd6317ad7e9d507ac3c253762145374ab3",
       "size": 539463,
-      "sourceEvidenceSha256": "0e3a97d5e6fd5b5482957516ef14bc860a30d55c0590de49267d501cd92eae09",
-      "sourceEvidenceStorePath": "/nix/store/6wiyypxjvra57b14q2s63g35112xliy9-overeng-restate-effect-source-evidence",
+      "sourceEvidenceSha256": "b40a17b1367f4f5eb338ecc96f9740867ac7505faec2a3ebe1177a0fb35d857a",
+      "sourceEvidenceStorePath": "/nix/store/hfg32pr889cypb956ap9zzz3gjyhwnn7-overeng-restate-effect-source-evidence",
       "storePath": "/nix/store/93idvjbv9ghdgr71hnd0j9agn3aaq7rm-overeng-restate-effect-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -451,11 +451,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/rpc-devtools:dist-package"
       },
-      "recipeIdentity": "93a78f9382c7c2908325079b6689dad67f1a9640de947e62ff33d671ff40085c",
+      "recipeIdentity": "00b2e74bcbcc04c3673578fadbacd906d45727c2f3f7cae61d220e47b2683452",
       "sha256": "567f86f5e88577b83d823c4efc6b221b6eb3f2e38992d6a86d9abe9979e25279",
       "size": 20780,
-      "sourceEvidenceSha256": "3535d73747d49672e6336bdc6f4c8be3b9dc6d14832c8fbaee4db90fdaa45cdc",
-      "sourceEvidenceStorePath": "/nix/store/gmmjqyrljcpagp57swy8d2m7np2xhnay-overeng-rpc-devtools-source-evidence",
+      "sourceEvidenceSha256": "18fed7ad459f99e81bc312cd813d456b387e08b22e56dc4521868e59ef640463",
+      "sourceEvidenceStorePath": "/nix/store/53fbwaah31gsjqcgy6khfy6adks9xa6s-overeng-rpc-devtools-source-evidence",
       "storePath": "/nix/store/y912xdawr85m92bz0dppf16aly6f6pbl-overeng-rpc-devtools-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -468,11 +468,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/stylex-tokens:dist-package"
       },
-      "recipeIdentity": "19232d38cd281144b8f269e4d1e72804c7a965009ec91f50dc51e5a214207345",
+      "recipeIdentity": "de88fc145b74ef3a338e151d21bd5540eab18b4b2d606b8c25d5df9b16ac18b5",
       "sha256": "f561b2ff25aba8b9c6a94a84db8e08de95d7ffe32721813dd8b16c93e8186ae4",
       "size": 17210,
-      "sourceEvidenceSha256": "5153b02e770b196cd13da995739af66fce761752e41cacbe0f2dca8ee2af6ca3",
-      "sourceEvidenceStorePath": "/nix/store/94hn5aly51hvvs5bs504ac1x1w3av2pc-overeng-stylex-tokens-source-evidence",
+      "sourceEvidenceSha256": "d1bc8b27cbf22ea5b344f4f060123b67abe4465b027993fdf9c7059da39423b6",
+      "sourceEvidenceStorePath": "/nix/store/akqyr26vjan6izrjrn31lq62w9clikfp-overeng-stylex-tokens-source-evidence",
       "storePath": "/nix/store/rgypnig74c5bq4x45b3xjazayjd0k6v9-overeng-stylex-tokens-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -485,11 +485,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/tui-core:dist-package"
       },
-      "recipeIdentity": "3fb3fd54a2046d2d6b2c5ce720ea6012c5a09a27be90b14b4c311c5499d9e071",
+      "recipeIdentity": "bf56a3610dffb3dc97ad3e16cbbc2939511073cb23177a30fe9c0a7b2392471f",
       "sha256": "df70a8f1da7852e7a5051a5106ad75fe5ebaea77cbf3b866bd2a84aaf0de737f",
       "size": 27139,
-      "sourceEvidenceSha256": "b271e0281333bc944719c310cde00879eee6a23d481ae715059049d23de27d2d",
-      "sourceEvidenceStorePath": "/nix/store/5bjnhx355p1w45zfzg582fg1mjdfbj0w-overeng-tui-core-source-evidence",
+      "sourceEvidenceSha256": "897d40fb2a224ec8089c51742a1e6d59353221c5081cc2c195cb332e8f550de5",
+      "sourceEvidenceStorePath": "/nix/store/zy7qxaijqs2pvlzzy2jgcmv07a9zmjma-overeng-tui-core-source-evidence",
       "storePath": "/nix/store/qpdqa4g809p32wzs43pw8zscfxk7xjpa-overeng-tui-core-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -502,11 +502,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/tui-react:dist-package"
       },
-      "recipeIdentity": "c30fbec91ea7a5f9f1d3fc48a2fd62df0998f23e25990fb2c99bcc5ca1baae91",
+      "recipeIdentity": "dc563c9b73c235467abe057d183eec33f3fba9c390bc9127c06db4ab0f936dde",
       "sha256": "dea1b4f83be9155e839f70115e8a221ffc98f5daacec1c578d9d73a5079c5cac",
       "size": 457194,
-      "sourceEvidenceSha256": "5374445ee80bce18695f1e8f2575a03e8eed38a421f320ccab0c3e47fc215178",
-      "sourceEvidenceStorePath": "/nix/store/hf4m6f24h0xrr0qd7ajaswch0b08sydy-overeng-tui-react-source-evidence",
+      "sourceEvidenceSha256": "2bc9f07e20c801d34a83104c8a4ae0efe6afa9c99395cb61401b55fcf8153512",
+      "sourceEvidenceStorePath": "/nix/store/jnbqh6br7rydggn3rxcwlbq0q44zfs6j-overeng-tui-react-source-evidence",
       "storePath": "/nix/store/zmsf19mdr9w3kablwngdbwl0s4v0llkv-overeng-tui-react-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -519,11 +519,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/utils:dist-package"
       },
-      "recipeIdentity": "e0161f43448ffa2a0b5788dc3bc7dce58b9a15e8675ea0e12ec12af32ebda746",
+      "recipeIdentity": "7288d1560eb500fa944e6057d5e52f065a6816865f003d1836eb0c46d326f42f",
       "sha256": "830b5c64e348853aa68d977d6d66eb344b0fce2c5770867873cc1483b1cbdd55",
       "size": 511645,
-      "sourceEvidenceSha256": "a0533732168a6667e2263069f1e88f469227e63db78af7c75a97bf0548d23886",
-      "sourceEvidenceStorePath": "/nix/store/6g6axxw4r3dp87m3gznf41rw9qw329zd-overeng-utils-source-evidence",
+      "sourceEvidenceSha256": "232507281214507dd41c3101eef1b3d5e3f0067f3bb3d87b23f770e340f794d1",
+      "sourceEvidenceStorePath": "/nix/store/wywcr39lyy1frda180hcvqmn4dx4ysbi-overeng-utils-source-evidence",
       "storePath": "/nix/store/pydf1sf91glfkwpz8ms9v8vg77xgzapv-overeng-utils-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -536,11 +536,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/utils-dev:dist-package"
       },
-      "recipeIdentity": "dac5afabdf9b99cf61beceeb3537a714b7786f52bb0fd2a4ff9dac8b98fb276c",
+      "recipeIdentity": "adc3372f843a8dc090307869708cf75ea8bc271d93f9d705f33c6f6a4f3b6318",
       "sha256": "87b7aa612ec4a2644712367e762578abc46c9b4189bc59bf05b6e1fd12b85e62",
       "size": 155909,
-      "sourceEvidenceSha256": "17ddf86226a50fd65bcbb74e0be327d802b764ba784c763ddf93548ed42eaba0",
-      "sourceEvidenceStorePath": "/nix/store/bxchdl4q78lnb0wn4aadjl3bsxnc5kp5-overeng-utils-dev-source-evidence",
+      "sourceEvidenceSha256": "e8ceb0b64f49196e5be0517ea620cc9290921e0d758fdc72b946d5ba49505dca",
+      "sourceEvidenceStorePath": "/nix/store/ajmq4pc6vr4kzfdia5mrc6bizy5sf579-overeng-utils-dev-source-evidence",
       "storePath": "/nix/store/whhrpkbgczdl7hv5vm4ph8lrf90czw4f-overeng-utils-dev-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -553,11 +553,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/utils-storybook:dist-package"
       },
-      "recipeIdentity": "7425f6f397ae67ff9485aa2c8b4cf314d8c850c81e6ca79fd95765a07215102f",
+      "recipeIdentity": "ab93c77ff0f5cd5474890466c457cd49a26bf1bf95b24387c6af6b23a78b0dcf",
       "sha256": "b8d18a2f62dbcb6f74436e8d63f7ad762f655f678e1668d985991bc02f3a70c7",
       "size": 184703,
-      "sourceEvidenceSha256": "dffd2217b22eb3f5c028df8a7e7b4cdecb59b39b8b38ff8b21c046f9431a206d",
-      "sourceEvidenceStorePath": "/nix/store/dp5mfz2nhf195f311q263pngg72zmh7b-overeng-utils-storybook-source-evidence",
+      "sourceEvidenceSha256": "94bfba05d4f55bea10d63813b29e9f13d5998ef9583644ec8af1c8eaf5510bd3",
+      "sourceEvidenceStorePath": "/nix/store/nhw8a8ifqj7z6yp17br0r4vy4h1g695k-overeng-utils-storybook-source-evidence",
       "storePath": "/nix/store/c0xx0p52v8rbrm2qqgp9piz873yzk77g-overeng-utils-storybook-buck2-from-source-0.1.0",
       "version": "0.1.0"
     },
@@ -595,11 +595,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/ai-gateway-edge:ai-gateway-edge-candidate"
       },
-      "recipeIdentity": "ed24233763a730ce6b5872d2634a140e6d26b50029606bdfde16bed111f9d985",
+      "recipeIdentity": "9b8d9a742b75a5ee03dde911385b3eb1d5ac7be2ebc4b6fb110b9ab27a55dd8e",
       "sha256": "3c85c76001638a37207ab1c0ae8228bd8acbf9e90846fc483efe3a898ff636d9",
       "size": 682664,
-      "sourceEvidenceSha256": "2adc2facbb61a92c593c45c1886b55c4777e38101f03837a7ae0872584691bae",
-      "sourceEvidenceStorePath": "/nix/store/5salz0gvsqv8p45qy5qjg0y1k7s5rfqg-ai-gateway-edge-source-evidence",
+      "sourceEvidenceSha256": "c2a70eb4e3cdb3e8dbbfc255a7e632d287b4a5b2dccfbdc609c29d8d8d0db516",
+      "sourceEvidenceStorePath": "/nix/store/0qxnrym137jjvr0xsnps04barr1lfciw-ai-gateway-edge-source-evidence",
       "storePath": "/nix/store/4s0s6yvya9rs5m0cs7dzzy7id7i8sgsw-ai-gateway-edge-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -637,11 +637,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/ci-tools:ci-tools-candidate"
       },
-      "recipeIdentity": "778733adac31c43b4ed153b24ee06d99c81183c18b7548ddc1f799a1ad6527c1",
+      "recipeIdentity": "cc61cd00b0a128bda874d8c3b508bda4dd6d33efa2ce3bf9d29c74ee45c8bb3d",
       "sha256": "6e75c3784388e38d6650372b02e0915f67b4df029d09d12c671a50bbb10f5278",
       "size": 974924,
-      "sourceEvidenceSha256": "177c0030bf7f9ac0525ecc595066f6cb3edc3ccf7b982727cc8ec5c104ecb322",
-      "sourceEvidenceStorePath": "/nix/store/hpn3yd6c86x3gqz4337p9i8rx528bm1j-ci-tools-source-evidence",
+      "sourceEvidenceSha256": "892e19028c3d84c142e24aa379746389531f5492e5f7d547b8a7ceca901d0730",
+      "sourceEvidenceStorePath": "/nix/store/jrg7618635gb3zmal69f6rdlmvyf2g8i-ci-tools-source-evidence",
       "storePath": "/nix/store/sid6z3h7xi0avflfmlkcl3qsx2vl59ic-ci-tools-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -695,11 +695,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/genie:genie-candidate"
       },
-      "recipeIdentity": "d4e5d22751a8d4024c2cf81bbff05e380d889a34d1e8f9c05f4a397e8df4366c",
+      "recipeIdentity": "1429d5b38ad23db07f249095bd48506557acbabae0ef1ee92ef2fe90b88385aa",
       "sha256": "2c9b757f4c1f0beb9173638b61f1fa91625546d255797b6d06be352ee0179630",
       "size": 7119498,
-      "sourceEvidenceSha256": "f891346a1849c9ebc3249bf350eeb13ce9e79dc95844d5047618cb074d8388ad",
-      "sourceEvidenceStorePath": "/nix/store/r9rwwif7fwbar0ygr9w4hzmiqldizshi-genie-source-evidence",
+      "sourceEvidenceSha256": "e850d8427947282d80cf1a0c4d371ed72793bb60e43a27289d9fce3b8a0fe9d5",
+      "sourceEvidenceStorePath": "/nix/store/kpyx4ibhzvqx5p9hnhhycmkbf9zvr8g4-genie-source-evidence",
       "storePath": "/nix/store/l6b58q85gkijag1i0avi5a7fccdi42pw-genie-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -739,11 +739,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/genie:genie-bootstrap-closure-check-candidate"
       },
-      "recipeIdentity": "edde3b82957fb49031ae183a04e49d9d29b5b53c0b016331cfdfe591ad42b602",
+      "recipeIdentity": "ae61b2e7b012ecb3c1d18ced11201c6943b2e2fd401c89ed4e81eda1fe52c909",
       "sha256": "413963af34185706ef207e307b7b94721460a3d06b9dc8a53056b1c40f1c44b9",
       "size": 601891,
-      "sourceEvidenceSha256": "f5cfec4adb82385dd816302bf2387e9f77fd05fe36f7b5c67b98d5f084974376",
-      "sourceEvidenceStorePath": "/nix/store/34i8rblvjv7jq2ixzilm031xjpdjjz0k-genie-bootstrap-closure-check-source-evidence",
+      "sourceEvidenceSha256": "0063ab77c66d36cd6af409edbcad79f0f135d19db7331c131a1ab07acae47960",
+      "sourceEvidenceStorePath": "/nix/store/nvgr91n3mmmrq62lvwp47j4nsg5qbjl9-genie-bootstrap-closure-check-source-evidence",
       "storePath": "/nix/store/9hcbhn1vc6hna9lgln2apclnh8p6n1f0-genie-bootstrap-closure-check-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -785,11 +785,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/gh-ci-utils:gh-ci-utils-candidate"
       },
-      "recipeIdentity": "c62c54fe930be78bbab77631f453dccc4afe2a41828d8b1266f92f9cb19880d3",
+      "recipeIdentity": "f647a537b961c8aeea86349da19eafc3135c4da42ae63a0099d87bacf3d6f958",
       "sha256": "bad0d39d70f228060fbbd7ebc83f1c3cb25c6c5297f778309b21f3123ba5e261",
       "size": 2337028,
-      "sourceEvidenceSha256": "3b4fe12fce1c824b3e768bb57a377cc1d85f7fb95d426928bf402c5373cc318e",
-      "sourceEvidenceStorePath": "/nix/store/mpwx6639hby7sbkk7yx8gzf2rmqlwn0k-gh-ci-utils-source-evidence",
+      "sourceEvidenceSha256": "8b2b317127d74cdc8ac09c9007ee0847c3f46a60cfc940ae120076c20143d3c5",
+      "sourceEvidenceStorePath": "/nix/store/6vi1j9y583c72di2q1nnh2sn2i09gm2h-gh-ci-utils-source-evidence",
       "storePath": "/nix/store/81lb0j86nbcl2502ammyg7z666vkh4iw-gh-ci-utils-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -834,11 +834,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/megarepo:megarepo-candidate"
       },
-      "recipeIdentity": "12bad6955963725ffbb92c757123a213886b35540588e86916b6e3d3eb435849",
+      "recipeIdentity": "7ad4bec009de925ec17346190c0c0a79d2deee58858c7bc4e5e7ea21900e1148",
       "sha256": "8c844bc181e6c578b6c3ecfee1c7abacb8ba321459c771c9170837021c6a635c",
       "size": 3074661,
-      "sourceEvidenceSha256": "9e3f0278db9b07cd331c45ab8281d616820c26005906bb153be038a354ebae45",
-      "sourceEvidenceStorePath": "/nix/store/1lcaf81vjwa4d7c0kg9m0jzq399lx5s2-megarepo-source-evidence",
+      "sourceEvidenceSha256": "79fdf5f51c837223ccd74dcc9e2806496db4afba56a9824d175657f05f53f84f",
+      "sourceEvidenceStorePath": "/nix/store/jbd6alhmzr301b6662nr231wcibqvqfn-megarepo-source-evidence",
       "storePath": "/nix/store/m2jn09mkr7pqd4gr476x16cizmc1ydqr-megarepo-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -876,11 +876,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-cli:notion-cli-candidate"
       },
-      "recipeIdentity": "08495e2429761878e683d6e7e8ba1164b46a4443658c8394b47f42ee6ed2c361",
+      "recipeIdentity": "9a6326e49d6311841d90fd2f7501bc7f263caa4985723ae4ef8fb743fa3662de",
       "sha256": "64a46ee85b2e7d6760fc73dd8d280a2d2053a111569f0f199b8f871da6250f27",
       "size": 3159782,
-      "sourceEvidenceSha256": "2301a7eb6bacff07fa1edd085d95b58ac571929980ebd82b456c1172f77095d6",
-      "sourceEvidenceStorePath": "/nix/store/fr7rkddpwbx6wavld83fismp0za69265-notion-cli-source-evidence",
+      "sourceEvidenceSha256": "a4324aa0b7cbbb32c7e915873614624e1b16b341f215f57a17a8d7f93413731b",
+      "sourceEvidenceStorePath": "/nix/store/2wvag5k7fxrpx7yigymszvbshvjnvnzf-notion-cli-source-evidence",
       "storePath": "/nix/store/9k5dfyqy6y192mdmbp1k0fhp54vpvysj-notion-cli-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -929,11 +929,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-cli:notion-db-candidate"
       },
-      "recipeIdentity": "99e8a1b1315547e18cddb1c2f77c83ca7fdc75d439da2d00d63d57b02f48ee95",
+      "recipeIdentity": "e072ca62b9f707228b27f0d37dca021406bb9637a7fecacab9ff775b38f25853",
       "sha256": "5dd5b47d08ccaf79ad4604e87d3186c149ab41e31c6ca223cb487dac2149862c",
       "size": 5845741,
-      "sourceEvidenceSha256": "ae316200c4d0b355719b41436cac330970f76e4cfc1b9ea3cf83ccbe03c370c2",
-      "sourceEvidenceStorePath": "/nix/store/lgv26fah8vill22f9fq8619plsssdx74-notion-db-runtime-source-evidence",
+      "sourceEvidenceSha256": "7a273851ed43e7be82d96a2af70bf468370fec3bcd0bf27a96b9a2e3ca3a786a",
+      "sourceEvidenceStorePath": "/nix/store/45vd32ym9x29vij4f33i19jvw2dlcm4j-notion-db-runtime-source-evidence",
       "storePath": "/nix/store/wzcbbzq8ii7pm1j71fl5ya0ysis05sha-notion-db-runtime-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -971,11 +971,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/notion-md:notion-md-candidate"
       },
-      "recipeIdentity": "4e2799633e576e615282da7925f7a858b71ffd217fbb73fd2165daf2aaa6ae40",
+      "recipeIdentity": "b3ac67195b0f3fdfed6fb2dd5678b62b5bef62582a9d771f910940581e26d143",
       "sha256": "4f3d6dc908760aa6ebb3bd91adcb1ad63cc0b060b91f75d576f94ac0fbdf2421",
       "size": 1710991,
-      "sourceEvidenceSha256": "29425ef0d047ed5f58859509bf1b5f14001f4df05a2c13cee4aa3b2c0f95ccee",
-      "sourceEvidenceStorePath": "/nix/store/dffybjf8cwanxh2nz5w966mjs5yhcyzm-notion-md-source-evidence",
+      "sourceEvidenceSha256": "0184abdde6c4ed68c69c8f31c0ca34ba41c1a2ae002184d3ccc2f97c3bcd0670",
+      "sourceEvidenceStorePath": "/nix/store/lfybj4b61pjrn21lrj6igh8p96vslwa1-notion-md-source-evidence",
       "storePath": "/nix/store/cpjplhm76aw8dv42qj0qg1vhv0x3id4i-notion-md-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -1015,11 +1015,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/npm-release:npm-release-candidate"
       },
-      "recipeIdentity": "bb5b1741ed9f3c3617a13a881249b2c2ee7c6fd3fd29c1ced0be84af5cdd805b",
+      "recipeIdentity": "4644e0c96a120b9594642a70a2ff25adca3a0edb896f3629ec960ee0fb456d7b",
       "sha256": "310f43230a2d3a74221728f0d17d14df20a581fd1a0e96a36e0a626a6bf2cb57",
       "size": 597501,
-      "sourceEvidenceSha256": "5ab2e434b88dfb05fb5102346079bea37f94c36f79126d31d06d93f432e41314",
-      "sourceEvidenceStorePath": "/nix/store/cffwm3y45x28rjinx08300bz3q7rfxlk-npm-release-source-evidence",
+      "sourceEvidenceSha256": "1feb1531a63f560a0dd12d351f085789bc2154bb18f33fbf2d1ea6e61382009c",
+      "sourceEvidenceStorePath": "/nix/store/zhl29ff16w25pkkk9yx7d1dnfddcm88v-npm-release-source-evidence",
       "storePath": "/nix/store/czz9k1p6by8z3zam1dli239vwj1xkgb3-npm-release-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -1057,11 +1057,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/oxc-config:oxc-config-candidate"
       },
-      "recipeIdentity": "64b1659cadf82ee7f3ef2b0fc3d0775442e129776525cac9f9ea20ff18d9c0d6",
+      "recipeIdentity": "2aa6d7f5288827eda02ee2f204cee17902c7a87b0e28c3a54d244b6a0baf36ec",
       "sha256": "fd5b505b4056d373cd99b4d1264a3f79774381faa9cd06d1b4cb4bcef1ccf03a",
       "size": 64565,
-      "sourceEvidenceSha256": "a7bb8f68c9e9666d42a41d665ff6c7761a2294fb2e84b57cdd3b3b2ff7537577",
-      "sourceEvidenceStorePath": "/nix/store/i104164h4jjmgr90j8k90nprry75v3cb-oxc-config-source-evidence",
+      "sourceEvidenceSha256": "b828b903b6f41f31f7a48d6c03cd5161625ea34c3447cba8a692c6d8cf4c7bdb",
+      "sourceEvidenceStorePath": "/nix/store/fnlraxcyddlmlhjvswavmkqgnx4wv4dg-oxc-config-source-evidence",
       "storePath": "/nix/store/afcmjp27cy3nf2rhl1292qb7w196w1c5-oxc-config-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -1099,11 +1099,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/oxc-config:oxc-config-stylex-upstream-plugin-candidate"
       },
-      "recipeIdentity": "6c7d7482f0cb625050a94afa950df5c928aea0fc75fe3f840da94e960dc55eb5",
+      "recipeIdentity": "4594b0c138fc5e1903b243d049ee931f0c962e7ecafbb3753e9cceef52ae1921",
       "sha256": "d003e6548303491ee6a4e91dbf5a5efa8910cfea6651ccc4a53d0bf73d68d0c2",
       "size": 435255,
-      "sourceEvidenceSha256": "f4eb8299e6b3cd2c88f25cd965ce46236867834e52ecbb41ff6bdfbc69d27432",
-      "sourceEvidenceStorePath": "/nix/store/dl20pb21dqzs0qbkn1g3i364078s7w9l-oxc-config-stylex-upstream-plugin-source-evidence",
+      "sourceEvidenceSha256": "9162e1d183a841329fe01d80599a7489aea35eeb587026ff98eaa9b7ffe6858f",
+      "sourceEvidenceStorePath": "/nix/store/y90cqvpwgwiyca9y5qf24xa8bscv20gf-oxc-config-stylex-upstream-plugin-source-evidence",
       "storePath": "/nix/store/g90rkzk80k7z7pkgbrfk2k5vp3q7bklx-oxc-config-stylex-upstream-plugin-buck2-from-source-0.0.0",
       "version": "0.0.0"
     },
@@ -1141,11 +1141,11 @@
         "schema": "effect-utils/buck-product-provenance/v1",
         "target": "effect_utils//packages/@overeng/tui-stories:tui-stories-candidate"
       },
-      "recipeIdentity": "24f47008bb60a94accd9581e94d074abdf549488c9e4180ae047ca53a90f394b",
+      "recipeIdentity": "7550068d718355669554ae4bcfccb06b218536d9042c4c2273de44541e69c660",
       "sha256": "9bbf843481bc824749d75e49bf3d61217124ded2687b43372825afb9c38c2127",
       "size": 1674887,
-      "sourceEvidenceSha256": "8c1ea0172af19f6d63bd96282121f241527c72c8eb1ef4648822432d59d4325d",
-      "sourceEvidenceStorePath": "/nix/store/j1hc21cblzpxbwqhvm76knlyv1lql66y-tui-stories-source-evidence",
+      "sourceEvidenceSha256": "d07f67b5457f89fdb0ed31e7986546107f32e17f4473dee1c16224f9d4f1911d",
+      "sourceEvidenceStorePath": "/nix/store/n0d5imcvjav27zx7gspagydcn6c9zapa-tui-stories-source-evidence",
       "storePath": "/nix/store/g16fciaf5k0x70adip944z5xkzw1rgyi-tui-stories-buck2-from-source-0.0.0",
       "version": "0.0.0"
     }

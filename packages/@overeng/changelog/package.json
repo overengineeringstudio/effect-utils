@@ -20,16 +20,33 @@
       "types": "./dist/src/node/mod.d.ts",
       "default": "./src/node/mod.ts"
     },
+    "./react": {
+      "types": "./dist/src/react.d.ts",
+      "default": "./src/react.tsx"
+    },
+    "./seen": {
+      "types": "./dist/src/seen.d.ts",
+      "default": "./src/seen.ts"
+    },
     "./vite": {
       "types": "./dist/src/vite.d.ts",
       "default": "./src/vite.ts"
     }
   },
+  "bin": {
+    "changelog": "./src/node/cli-main.ts"
+  },
   "devDependencies": {
     "@effect/platform-node": "4.1.0",
     "@effect/vitest": "4.1.0",
     "@types/node": "26.5.0",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.7",
     "effect": "4.1.0",
+    "happy-dom": "20.14.0",
+    "react": "19.2.8",
+    "react-aria-components": "1.21.1",
+    "react-dom": "19.2.8",
     "typescript": "7.0.2",
     "vite": "8.3.8",
     "vitest": "5.0.3"
@@ -37,10 +54,27 @@
   "peerDependencies": {
     "@effect/platform-node": "^4.1.0",
     "effect": "^4.1.0",
+    "react": "^19.2.8",
+    "react-aria-components": "^1.21.1",
+    "react-dom": "^19.2.8",
     "vite": "^8.3.8"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    },
+    "react-aria-components": {
+      "optional": true
+    }
   },
   "publishConfig": {
     "access": "public",
+    "bin": {
+      "changelog": "./dist/src/node/cli-main.js"
+    },
     "exports": {
       ".": {
         "types": "./dist/src/mod.d.ts",
@@ -53,6 +87,14 @@
       "./vite": {
         "types": "./dist/src/vite.d.ts",
         "default": "./dist/src/vite.js"
+      },
+      "./seen": {
+        "types": "./dist/src/seen.d.ts",
+        "default": "./dist/src/seen.js"
+      },
+      "./react": {
+        "types": "./dist/src/react.d.ts",
+        "default": "./dist/src/react.js"
       }
     }
   }

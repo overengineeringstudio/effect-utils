@@ -213,9 +213,27 @@ importers:
       '@types/node':
         specifier: 26.5.0
         version: 26.5.0
+      '@types/react':
+        specifier: 19.2.18
+        version: 19.2.18
+      '@types/react-dom':
+        specifier: 19.2.7
+        version: 19.2.7(@types/react@19.2.18)
       effect:
         specifier: 4.1.0
         version: 4.1.0(patch_hash=69c00e9aaee14e07e25b19745b344724563c7e17bd744e9e41089b40e7435815)
+      happy-dom:
+        specifier: 20.14.0
+        version: 20.14.0
+      react:
+        specifier: 19.2.8
+        version: 19.2.8
+      react-aria-components:
+        specifier: 1.21.1
+        version: 1.21.1(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      react-dom:
+        specifier: 19.2.8
+        version: 19.2.8(react@19.2.8)
       typescript:
         specifier: 7.0.2
         version: 7.0.2
