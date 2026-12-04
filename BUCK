@@ -4,7 +4,7 @@
 # Projection source: BUCK.genie.ts
 # Projection schema version: 1
 # Projection generator: effect-utils/genie/buck2-root-aggregate-projection
-# Semantic fingerprint: sha256:b746e1aeba9a003d745368b05d587c98b9fadadeef1da4cd35bb81ba78e2e486
+# Semantic fingerprint: sha256:60081b515e3f9bfa49a8375246a81e5d923f4e6a0a765e01c77fd7273dc8d139
 # Regenerate: devenv tasks run genie:run
 load("//buck2:weaver.bzl", "weaver_checks")
 load("//buck2:check_aggregate.bzl", "check_aggregate")
@@ -244,6 +244,7 @@ check_aggregate(
         "//packages/@overeng/scg-authority:typecheck",
         "//packages/@overeng/scg-discord:typecheck",
         "//packages/@overeng/scg-protocol:typecheck",
+        "//packages/@overeng/schema-codegen:typecheck",
         "//packages/@overeng/stylex-tokens:typecheck",
         "//packages/@overeng/tui-core:typecheck",
         "//packages/@overeng/tui-react:typecheck",
@@ -321,6 +322,7 @@ check_aggregate(
         "//packages/@overeng/scg-authority:dist",
         "//packages/@overeng/scg-discord:dist",
         "//packages/@overeng/scg-protocol:dist",
+        "//packages/@overeng/schema-codegen:dist",
         "//packages/@overeng/stylex-tokens:dist",
         "//packages/@overeng/tui-core:dist",
         "//packages/@overeng/tui-react:dist",
@@ -384,6 +386,7 @@ check_aggregate(
         "effect_utils//packages/@overeng/scg-authority:test",
         "effect_utils//packages/@overeng/scg-discord:test",
         "effect_utils//packages/@overeng/scg-protocol:test",
+        "effect_utils//packages/@overeng/schema-codegen:test",
         "effect_utils//packages/@overeng/tui-core:test",
         "effect_utils//packages/@overeng/tui-react:test",
         "effect_utils//packages/@overeng/tui-stories:test",
