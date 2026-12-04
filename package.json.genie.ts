@@ -16,10 +16,9 @@ import effectAiClaudeCliPkg from './packages/@overeng/effect-ai-claude-cli/packa
 import effectAiGatewayPkg from './packages/@overeng/effect-ai-gateway/package.json.genie.ts'
 import effectAutomergePkg from './packages/@overeng/effect-automerge/package.json.genie.ts'
 import effectDistributedLockPkg from './packages/@overeng/effect-distributed-lock/package.json.genie.ts'
-import effectIrohPkg from './packages/@overeng/effect-iroh/package.json.genie.ts'
 import effectIrohAutomergePkg from './packages/@overeng/effect-iroh-automerge/package.json.genie.ts'
 import effectIrohBrowserPkg from './packages/@overeng/effect-iroh-browser/package.json.genie.ts'
-import gameLawsPkg from './packages/@overeng/game-laws/package.json.genie.ts'
+import effectIrohPkg from './packages/@overeng/effect-iroh/package.json.genie.ts'
 import effectPathPkg from './packages/@overeng/effect-path/package.json.genie.ts'
 import effectReactPkg from './packages/@overeng/effect-react/package.json.genie.ts'
 import effectRpcExplorerReactPkg from './packages/@overeng/effect-rpc-explorer-react/package.json.genie.ts'
@@ -31,6 +30,7 @@ import effectRustFixtureConsumerPkg from './packages/@overeng/effect-rust-fixtur
 import effectRustPkg from './packages/@overeng/effect-rust/package.json.genie.ts'
 import effectSchemaFormAriaPkg from './packages/@overeng/effect-schema-form-aria/package.json.genie.ts'
 import effectSchemaFormPkg from './packages/@overeng/effect-schema-form/package.json.genie.ts'
+import gameLawsPkg from './packages/@overeng/game-laws/package.json.genie.ts'
 import genieFractalPkg from './packages/@overeng/genie-fractal/package.json.genie.ts'
 import genieSmalltalkPkg from './packages/@overeng/genie-smalltalk/package.json.genie.ts'
 import geniePkg from './packages/@overeng/genie/package.json.genie.ts'
@@ -59,6 +59,7 @@ import rpcDevtoolsPkg from './packages/@overeng/rpc-devtools/package.json.genie.
 import scgAuthorityPkg from './packages/@overeng/scg-authority/package.json.genie.ts'
 import scgDiscordPkg from './packages/@overeng/scg-discord/package.json.genie.ts'
 import scgProtocolPkg from './packages/@overeng/scg-protocol/package.json.genie.ts'
+import schemaCodegenPkg from './packages/@overeng/schema-codegen/package.json.genie.ts'
 import stylexTokensPkg from './packages/@overeng/stylex-tokens/package.json.genie.ts'
 import tuiCorePkg from './packages/@overeng/tui-core/package.json.genie.ts'
 import tuiReactPkg from './packages/@overeng/tui-react/package.json.genie.ts'
@@ -129,6 +130,7 @@ export const rootWorkspacePackages = [
   scgAuthorityPkg,
   scgDiscordPkg,
   scgProtocolPkg,
+  schemaCodegenPkg,
   stylexTokensPkg,
   tuiCorePkg,
   tuiReactPkg,
