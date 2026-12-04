@@ -347,6 +347,7 @@
       "packagePath": "packages/@overeng/device-pairing",
       "runner": "vitest",
       "selectedTestFiles": [
+        "src/sqlite.unit.test.ts",
         "src/wire.schema.unit.test.ts",
         "src/wire.unit.test.ts",
         "src/wire.vectors.unit.test.ts"
@@ -355,6 +356,7 @@
       "target": "effect_utils//packages/@overeng/device-pairing:test",
       "taskName": "test:device-pairing",
       "testFiles": [
+        "src/sqlite.unit.test.ts",
         "src/wire.schema.unit.test.ts",
         "src/wire.unit.test.ts",
         "src/wire.vectors.unit.test.ts"
