@@ -43,6 +43,7 @@ describe('published package product inventory', () => {
           ...(name === '@overeng/effect-rust' ? [] : ['packages/@overeng/content-address']),
           ...(name === '@overeng/data-graph' ? ['packages/@overeng/data-graph'] : []),
           'packages/@overeng/effect-rust',
+          'packages/@overeng/schema-codegen',
           'packages/@overeng/utils-dev',
           'patches',
           'pnpm-workspace.yaml',
@@ -73,6 +74,7 @@ describe('published package product inventory', () => {
       sourcePaths: [
         'package.json',
         'packages/@overeng/effect-rust',
+        'packages/@overeng/schema-codegen',
         'packages/@overeng/utils-dev',
         'patches',
         'pnpm-workspace.yaml',
