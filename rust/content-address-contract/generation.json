@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "inputFingerprint": "sha256:ebff02ecd8d3b87f9adca77f686e14ce5f0ab73e5a7620919bfb7f767c74a1aa",
-  "generatedAt": "2026-12-04T19:26:37.317Z",
+  "inputFingerprint": "sha256:561ec0dbb4c035ffb5c2fb24cb519dab8800b18842df4a5d8f37845ce5bbf293",
+  "generatedAt": "2026-12-04T19:54:57.492Z",
   "runtime": {
     "name": "bun",
     "version": "1.4.4"
@@ -113,7 +113,7 @@
     },
     {
       "path": "packages/@overeng/schema-codegen/src/ir.ts",
-      "sha256": "6bb78bba55043d10512407f2484f12ba7893880fcf21b1490f74bba5b6375740"
+      "sha256": "f8b7e2d4095d9dcf793830080201f26aba7a41c19ebea26fc9c14424d34cbdee"
     },
     {
       "path": "packages/@overeng/schema-codegen/src/mod.ts",
