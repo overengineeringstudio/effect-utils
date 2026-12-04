@@ -4,7 +4,7 @@
 # Projection source: packages/@overeng/device-pairing/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:a8c7b3c3b223ae73423547418e546cb5f2eba2ccf0837ddfedac19c991821c6f
+# Semantic fingerprint: sha256:965ca00c5a9e0ac6c823fbde7b322c996d938c62f25b2797cc91ea1c46ff9c16
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -129,6 +129,14 @@ package_view(
     name = "test_package_tree",
     dependency_view = "//buck2/dependencies:view_packages_overeng_device_pairing_32bdd0886ae9",
     files = {
+        "conformance/Endpoint.schema.json": "conformance/Endpoint.schema.json",
+        "conformance/FabricEndpoint.schema.json": "conformance/FabricEndpoint.schema.json",
+        "conformance/HttpsEndpoint.schema.json": "conformance/HttpsEndpoint.schema.json",
+        "conformance/Invitation.schema.json": "conformance/Invitation.schema.json",
+        "conformance/IrohEndpoint.schema.json": "conformance/IrohEndpoint.schema.json",
+        "conformance/Redeem.schema.json": "conformance/Redeem.schema.json",
+        "conformance/Redeemed.schema.json": "conformance/Redeemed.schema.json",
+        "conformance/generated-manifest.json": "conformance/generated-manifest.json",
         "conformance/vectors.json": "conformance/vectors.json",
         "package.json": "package.json",
         "src/client.ts": "src/client.ts",

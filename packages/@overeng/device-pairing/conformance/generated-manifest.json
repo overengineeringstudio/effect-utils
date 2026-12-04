@@ -1,0 +1,18 @@
+{
+  "generated": true,
+  "command": "node conformance/generate.mjs --swift-root <ios>",
+  "inputs": [
+    "src/wire.ts",
+    "conformance/generate.mjs",
+    "conformance/vectors.mjs",
+    "conformance/SwiftTests.template.swift"
+  ],
+  "toolchain": "effect@4.1.0; closed-wire-profile-v1",
+  "sha256": "d151e10c1c61870f464fd28daa4e66442721dddd151499e48a12c557d45794be",
+  "outputs": [
+    "*.schema.json",
+    "vectors.json",
+    "<ios>/Sources/Pairing/Generated/Wire.generated.swift",
+    "<ios>/Tests/PairingConformanceTests.swift"
+  ]
+}
