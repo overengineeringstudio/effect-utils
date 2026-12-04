@@ -10,6 +10,7 @@ import { buck2TypeScriptAdmission as ciToolsAdmission } from '../../packages/@ov
 import { buck2TypeScriptAdmission as contentAddressAdmission } from '../../packages/@overeng/content-address/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as dataGraphAdmission } from '../../packages/@overeng/data-graph/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as devbarAdmission } from '../../packages/@overeng/devbar/BUCK.genie.ts'
+import { buck2TypeScriptAdmission as devicePairingAdmission } from '../../packages/@overeng/device-pairing/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectAiClaudeCliAdmission } from '../../packages/@overeng/effect-ai-claude-cli/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectAiGatewayAdmission } from '../../packages/@overeng/effect-ai-gateway/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectAutomergeAdmission } from '../../packages/@overeng/effect-automerge/BUCK.genie.ts'
@@ -114,6 +115,7 @@ export const buck2TypeScriptAdmissions = {
   contentAddress: contentAddressAdmission,
   dataGraph: dataGraphAdmission,
   devbar: devbarAdmission,
+  devicePairing: devicePairingAdmission,
   meters: metersAdmission,
   effectRpcObserver: effectRpcObserverAdmission,
   rpcDevtools: rpcDevtoolsAdmission,

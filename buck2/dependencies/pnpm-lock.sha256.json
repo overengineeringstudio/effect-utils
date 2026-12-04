@@ -1,6 +1,6 @@
 {
   "schema": "effect-utils/buck2-pnpm-sha256/v2",
-  "lockfileFingerprint": "sha256:0ff29de7cd1fdf81a4aab1ab1bb5beab886610891fe51e771cb4bc07d217c4ce",
+  "lockfileFingerprint": "sha256:8bba269d87ec378c39a21086b19872f9a52aee5c233d1ea204ae9960f5d4a6b6",
   "packages": {
     "@adobe/css-tools@4.5.0": {
       "bins": {},
@@ -7257,5 +7257,5 @@
   "source": "pnpm-lock.yaml",
   "generator": "buck2/dependencies/pnpm-lock.sha256.json.genie.ts",
   "regenerate": "devenv tasks run genie:run",
-  "fingerprint": "sha256:1bab6e617899e7fff9f0fd9743dd2e3a69021758df0489f8d6a52f494dd12c08"
+  "fingerprint": "sha256:b04aa6548cc3c659906942682289f22e1c87da19f3163dbcc888340baa10cbcf"
 }
