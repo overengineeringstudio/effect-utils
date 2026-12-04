@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -27,6 +35,22 @@ const runGenerator = (records: readonly RecordFixture[]) => {
   const product = join(root, 'product')
   const output = join(root, 'service')
   mkdirSync(product)
+  const fixtureCompiler = join(root, 'packages/@overeng/effect-rust')
+  mkdirSync(join(root, 'node_modules/@overeng'), { recursive: true })
+  for (const [name, source] of [
+    ['effect-rust', compiler],
+    ['schema-codegen', resolve(import.meta.dir, '../../packages/@overeng/schema-codegen')],
+  ] as const) {
+    const target = join(root, 'packages/@overeng', name)
+    mkdirSync(target, { recursive: true })
+    cpSync(join(source, 'src'), join(target, 'src'), { recursive: true })
+    cpSync(join(source, 'package.json'), join(target, 'package.json'))
+    symlinkSync(target, join(root, 'node_modules/@overeng', name))
+  }
+  symlinkSync(
+    resolve(import.meta.dir, '../../node_modules/effect'),
+    join(root, 'node_modules/effect'),
+  )
   writeFileSync(
     join(product, 'exports.json'),
     JSON.stringify({
@@ -71,7 +95,7 @@ const runGenerator = (records: readonly RecordFixture[]) => {
       '--package',
       '@fixture/service',
       '--compiler',
-      compiler,
+      fixtureCompiler,
       '--napi',
       product,
     ],
@@ -92,12 +116,6 @@ describe('interop service inline contracts', () => {
     ])
     expect(result.stderr.toString()).toBe('')
     expect(result.exitCode).toBe(0)
-    mkdirSync(join(root, 'node_modules', '@overeng'), { recursive: true })
-    symlinkSync(compiler, join(root, 'node_modules', '@overeng', 'effect-rust'))
-    symlinkSync(
-      resolve(import.meta.dir, '../../node_modules/effect'),
-      join(root, 'node_modules', 'effect'),
-    )
     // The generated package lives at a fresh runtime-selected fixture path.
     const { makeFixture } = await import(join(output, 'service.ts'))
     const value = await Effect.runPromise(

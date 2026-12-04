@@ -4,7 +4,7 @@
 # Projection source: packages/@overeng/effect-rust/BUCK.genie.ts
 # Projection schema version: 13
 # Projection generator: effect-utils/genie/buck2-typescript-package-projection
-# Semantic fingerprint: sha256:b769a66261f2afdefdfab363a5ef86fd0b8d2ce7401e1436cd74105a6cd50578
+# Semantic fingerprint: sha256:add588eafa1b041b05a94008af507034e9c41ab5dc48a2bc49e012686fdc05eb
 # Regenerate: devenv tasks run genie:run
 
 load("//buck2:materialization.bzl", "export_materialization_inputs", "package_view")
@@ -27,7 +27,6 @@ export_materialization_inputs([
     "src/compiler/fixtures/vectors.json",
     "src/compiler/import-rust.ts",
     "src/compiler/import-rust.unit.test.ts",
-    "src/compiler/ir.ts",
     "src/compiler/json-schema.ts",
     "src/compiler/lower.ts",
     "src/compiler/mod.ts",
@@ -108,7 +107,6 @@ package_view(
         "src/compiler/fixtures/vectors.json": "src/compiler/fixtures/vectors.json",
         "src/compiler/import-rust.ts": "src/compiler/import-rust.ts",
         "src/compiler/import-rust.unit.test.ts": "src/compiler/import-rust.unit.test.ts",
-        "src/compiler/ir.ts": "src/compiler/ir.ts",
         "src/compiler/json-schema.ts": "src/compiler/json-schema.ts",
         "src/compiler/lower.ts": "src/compiler/lower.ts",
         "src/compiler/mod.ts": "src/compiler/mod.ts",
@@ -145,10 +143,13 @@ package_view(
         "tsconfig.json": "tsconfig.json",
     },
     workspace_dist = {
+        "node_modules/@overeng/schema-codegen/dist": "//packages/@overeng/schema-codegen:dist",
+        "node_modules/@overeng/schema-codegen/package.json": "//packages/@overeng/schema-codegen:package.json",
     },
     generated_dependencies = {
     },
     workspace_dependency_views = {
+        "node_modules/@overeng/schema-codegen/node_modules": "//packages/@overeng/schema-codegen:package_tree",
     },
     strip_project_references = True,
     runtime = "//packages/@overeng/buck2-tools:package_tree_runtime",
@@ -167,7 +168,6 @@ package_view(
         "src/compiler/fixtures/vectors.json": "src/compiler/fixtures/vectors.json",
         "src/compiler/import-rust.ts": "src/compiler/import-rust.ts",
         "src/compiler/import-rust.unit.test.ts": "src/compiler/import-rust.unit.test.ts",
-        "src/compiler/ir.ts": "src/compiler/ir.ts",
         "src/compiler/json-schema.ts": "src/compiler/json-schema.ts",
         "src/compiler/lower.ts": "src/compiler/lower.ts",
         "src/compiler/mod.ts": "src/compiler/mod.ts",
@@ -204,10 +204,12 @@ package_view(
         "tsconfig.json": "tsconfig.json",
     },
     workspace_dist = {
+        "node_modules/@overeng/schema-codegen/package.json": "//packages/@overeng/schema-codegen:package.json",
     },
     generated_dependencies = {
     },
     workspace_dependency_views = {
+        "node_modules/@overeng/schema-codegen/node_modules": "//packages/@overeng/schema-codegen:product_package_tree",
     },
     strip_project_references = True,
     runtime = "//packages/@overeng/buck2-tools:package_tree_runtime",
@@ -226,7 +228,6 @@ package_view(
         "src/compiler/fixtures/vectors.json": "src/compiler/fixtures/vectors.json",
         "src/compiler/import-rust.ts": "src/compiler/import-rust.ts",
         "src/compiler/import-rust.unit.test.ts": "src/compiler/import-rust.unit.test.ts",
-        "src/compiler/ir.ts": "src/compiler/ir.ts",
         "src/compiler/json-schema.ts": "src/compiler/json-schema.ts",
         "src/compiler/lower.ts": "src/compiler/lower.ts",
         "src/compiler/mod.ts": "src/compiler/mod.ts",
@@ -264,10 +265,13 @@ package_view(
         "vitest.config.ts": "vitest.config.ts",
     },
     workspace_dist = {
+        "node_modules/@overeng/schema-codegen/dist": "//packages/@overeng/schema-codegen:dist",
+        "node_modules/@overeng/schema-codegen/package.json": "//packages/@overeng/schema-codegen:package.json",
     },
     generated_dependencies = {
     },
     workspace_dependency_views = {
+        "node_modules/@overeng/schema-codegen/node_modules": "//packages/@overeng/schema-codegen:package_tree",
     },
     strip_project_references = True,
     runtime = "//packages/@overeng/buck2-tools:package_tree_runtime",
@@ -303,6 +307,7 @@ npm_package_archive(
     dist = ":dist",
     typecheck = ":typecheck",
     workspace_manifests = [
+        "//packages/@overeng/schema-codegen:package.json",
     ],
     output = "overeng-effect-rust.tgz",
     visibility = ["PUBLIC"],

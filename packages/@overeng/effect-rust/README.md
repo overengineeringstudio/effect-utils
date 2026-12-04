@@ -544,6 +544,10 @@ strings on JSON boundaries.
 
 `Compiler.compile(contracts, { crateName, vectors, frames })` is a deterministic, in-memory compiler returning `{ ir, files }`: a standalone Rust contract crate, versioned JSON Schema, generated Effect Schema source, optional frame codecs, and shared vector tests. Build/filesystem orchestration belongs to the caller. `./runtime`, `./schema`, and `./compiler` subpaths expose the same boundaries independently.
 
+`@overeng/schema-codegen` owns the named contract IR and structured admission
+diagnostics. Rust lowering and emission consume that shared graph without
+changing the admitted wire profile or generated output.
+
 For an existing Cargo workspace, use the discriminated member mode rather than
 editing a generated manifest:
 

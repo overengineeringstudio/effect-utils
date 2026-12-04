@@ -1,4 +1,10 @@
-import { integerRanges, reject, type ContractIR, type Definition, type Type } from './ir.ts'
+import {
+  integerRanges,
+  reject,
+  type ContractIR,
+  type Definition,
+  type Type,
+} from '@overeng/schema-codegen'
 
 /** Versioned vocabulary: consumers must implement these keywords, not silently ignore them. */
 export const EFFECT_RUST_VOCABULARY = 'https://effect-rust.dev/schema/v1'
