@@ -64,6 +64,8 @@ export const internalPackages = [
   'scg-authority',
   'scg-discord',
   'scg-protocol',
+  'schema-codegen',
+  'schema-codegen-swift',
   'tui-core',
   'tui-react',
   'tui-stories',

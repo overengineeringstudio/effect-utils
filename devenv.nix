@@ -502,6 +502,7 @@ let
   testPublicationPackagePaths = lib.unique (
     editorBootstrapPackagePaths
     ++ lib.optional (selectedTestTask "genie:buck2:test") "."
+    ++ lib.optional (selectedTestTask "buck2:rust:generators:test") "packages/@overeng/effect-rust"
     ++ lib.optional (selectedTestTask "devenv-modules:test") "packages/@overeng/genie"
     ++ lib.optional (
       testPlatform != "darwin"
@@ -760,6 +761,8 @@ let
     "packages/**/.storybook/**"
     "packages/@overeng/buck2-tools/src/**/*.ts"
     "packages/@overeng/megarepo/src/buck2-manifest.ts"
+    "packages/@overeng/schema-codegen/src/**/*.ts"
+    "packages/@overeng/schema-codegen-swift/src/**/*.ts"
     "packages/@overeng/tui-core/src/**/*.ts"
     "packages/@overeng/tui-core/src/**/*.tsx"
     "packages/@overeng/tui-core/src/**/*.cts"
@@ -798,6 +801,8 @@ let
   editorBootstrapPackagePaths = [
     "."
     "packages/@overeng/otel-contract"
+    "packages/@overeng/schema-codegen"
+    "packages/@overeng/schema-codegen-swift"
   ];
   buck2AggregateExec = config.effectUtils.buck2.aggregateExec;
   editorViewExec =
@@ -1698,6 +1703,7 @@ in
       "rust/content-address-contract/**"
       "rust/buck2-tools/core/cargo-buck2-package-projection.ts"
       "genie/buck2/mod.ts"
+      "packages/@overeng/schema-codegen/src/**/*.ts"
       "package.json"
       "pnpm-lock.yaml"
     ];

@@ -61,6 +61,8 @@ import rpcDevtoolsTsconfig from '../packages/@overeng/rpc-devtools/tsconfig.json
 import scgAuthorityTsconfig from '../packages/@overeng/scg-authority/tsconfig.json.genie.ts'
 import scgDiscordTsconfig from '../packages/@overeng/scg-discord/tsconfig.json.genie.ts'
 import scgProtocolTsconfig from '../packages/@overeng/scg-protocol/tsconfig.json.genie.ts'
+import schemaCodegenSwiftTsconfig from '../packages/@overeng/schema-codegen-swift/tsconfig.json.genie.ts'
+import schemaCodegenTsconfig from '../packages/@overeng/schema-codegen/tsconfig.json.genie.ts'
 import stylexTokensTsconfig from '../packages/@overeng/stylex-tokens/tsconfig.json.genie.ts'
 import tuiCoreTsconfig from '../packages/@overeng/tui-core/tsconfig.json.genie.ts'
 import tuiReactTsconfig from '../packages/@overeng/tui-react/tsconfig.json.genie.ts'
@@ -165,6 +167,8 @@ const rootWorkspaceTsconfigProjects = (() => {
     'packages/@overeng/effect-rust-fixture-consumer': {
       tsconfig: effectRustFixtureConsumerTsconfig,
     },
+    'packages/@overeng/schema-codegen': { tsconfig: schemaCodegenTsconfig },
+    'packages/@overeng/schema-codegen-swift': { tsconfig: schemaCodegenSwiftTsconfig },
     'packages/@overeng/effect-schema-form': { tsconfig: effectSchemaFormTsconfig },
     'packages/@overeng/effect-schema-form-aria': { tsconfig: effectSchemaFormAriaTsconfig },
     'packages/@overeng/genie': { tsconfig: genieTsconfig },

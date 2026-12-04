@@ -4,7 +4,7 @@
 # Projection source: BUCK.genie.ts
 # Projection schema version: 1
 # Projection generator: effect-utils/genie/buck2-root-aggregate-projection
-# Semantic fingerprint: sha256:b746e1aeba9a003d745368b05d587c98b9fadadeef1da4cd35bb81ba78e2e486
+# Semantic fingerprint: sha256:67962525ecc6448d53cc951d66635f468827a5cc09c9aa353aaf2cd9064898c5
 # Regenerate: devenv tasks run genie:run
 load("//buck2:weaver.bzl", "weaver_checks")
 load("//buck2:check_aggregate.bzl", "check_aggregate")
@@ -215,6 +215,8 @@ check_aggregate(
         "//packages/@overeng/effect-rpc-tanstack/examples/basic:typecheck",
         "//packages/@overeng/effect-rust:typecheck",
         "//packages/@overeng/effect-rust-fixture-consumer:typecheck",
+        "//packages/@overeng/schema-codegen:typecheck",
+        "//packages/@overeng/schema-codegen-swift:typecheck",
         "//packages/@overeng/effect-schema-form:typecheck",
         "//packages/@overeng/effect-schema-form-aria:typecheck",
         "//packages/@overeng/genie:typecheck",
@@ -293,6 +295,8 @@ check_aggregate(
         "//packages/@overeng/effect-rpc-tanstack:dist",
         "//packages/@overeng/effect-rust:dist",
         "//packages/@overeng/effect-rust-fixture-consumer:dist",
+        "//packages/@overeng/schema-codegen:dist",
+        "//packages/@overeng/schema-codegen-swift:dist",
         "//packages/@overeng/effect-schema-form:dist",
         "//packages/@overeng/effect-schema-form-aria:dist",
         "//packages/@overeng/genie:dist",
@@ -384,6 +388,8 @@ check_aggregate(
         "effect_utils//packages/@overeng/scg-authority:test",
         "effect_utils//packages/@overeng/scg-discord:test",
         "effect_utils//packages/@overeng/scg-protocol:test",
+        "effect_utils//packages/@overeng/schema-codegen-swift:test",
+        "effect_utils//packages/@overeng/schema-codegen:test",
         "effect_utils//packages/@overeng/tui-core:test",
         "effect_utils//packages/@overeng/tui-react:test",
         "effect_utils//packages/@overeng/tui-stories:test",
