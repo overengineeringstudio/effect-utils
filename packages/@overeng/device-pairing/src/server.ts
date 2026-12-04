@@ -3,12 +3,14 @@ import {
   randomBytes,
   randomUUID,
   timingSafeEqual,
+  createCipheriv,
+  createDecipheriv,
 } from 'node:crypto'
 
 import { Data, Effect, Schema } from 'effect'
 
 import type { PairingDatabase, PairingStore } from './sqlite.ts'
-import { Endpoint, strict, validateEndpoint, type Invitation } from './wire.ts'
+import { Endpoint, Redeem, strict, validateEndpoint, type Invitation } from './wire.ts'
 
 /** A uniform authority failure without credential details. */
 export class PairingError extends Data.TaggedError('PairingError')<{
@@ -189,6 +191,119 @@ export class PairingService {
         expiresAt,
         endpoints: [issued],
       }
+    })
+  }
+  redeem({
+    input,
+    expectedEndpoint = this.defaultEndpoint(),
+  }: {
+    input: unknown
+    expectedEndpoint?: Endpoint
+  }) {
+    return Effect.gen({ self: this }, function* () {
+      const request = yield* Schema.decodeUnknownEffect(
+        Redeem,
+        strict,
+      )(input).pipe(Effect.mapError(() => new PairingError({ code: 'invalid_invite' })))
+      return yield* this.operation(({ db, now }) => {
+        const fail = (): never => {
+          throw new PairingError({ code: 'invalid_invite' })
+        }
+        const invitation = db
+          .prepare('SELECT * FROM pairing_invitations WHERE id=?')
+          .get(request.id)
+        if (
+          invitation === undefined ||
+          equal({ a: String(invitation.code_hash), b: hash(request.code) }) === false
+        )
+          return fail()
+        const endpoint = Schema.decodeUnknownSync(
+          Schema.fromJsonString(Endpoint),
+          strict,
+        )(invitation.endpoint)
+        validateEndpoint(endpoint)
+        if (sameEndpoint({ issued: endpoint, carrier: expectedEndpoint }) === false) return fail()
+        const sponsor = db
+          .prepare('SELECT id FROM pairing_devices WHERE id=? AND revoked_at IS NULL')
+          .get(String(invitation.sponsor))
+        if (sponsor === undefined) return fail()
+        const requestHash = hash(
+          JSON.stringify([request.requestId, request.deviceId, request.name]),
+        )
+        if (invitation.redeemed_device !== null) {
+          if (
+            invitation.request_hash !== requestHash ||
+            Number(invitation.receipt_until) <= now ||
+            typeof invitation.receipt !== 'string'
+          )
+            return fail()
+          if (
+            db
+              .prepare('SELECT id FROM pairing_devices WHERE id=? AND revoked_at IS NULL')
+              .get(request.deviceId) === undefined
+          )
+            return fail()
+          try {
+            const data = Buffer.from(invitation.receipt, 'base64url')
+            const cipher = createDecipheriv(
+              'aes-256-gcm',
+              this.options.receiptKey,
+              data.subarray(0, 12),
+            )
+            cipher.setAAD(Buffer.from(request.id))
+            cipher.setAuthTag(data.subarray(12, 28))
+            const token = Buffer.concat([
+              cipher.update(data.subarray(28)),
+              cipher.final(),
+            ]).toString('utf8')
+            const current = db
+              .prepare('SELECT token_hash FROM pairing_devices WHERE id=? AND revoked_at IS NULL')
+              .get(request.deviceId)
+            if (
+              current === undefined ||
+              equal({ a: String(current.token_hash), b: hash(token) }) === false
+            )
+              return fail()
+            return { deviceId: request.deviceId, token, endpoint }
+          } catch {
+            return fail()
+          }
+        }
+        if (Number(invitation.expires_at) <= now) return fail()
+        const token = secret(),
+          nonce = randomBytes(12)
+        const cipher = createCipheriv('aes-256-gcm', this.options.receiptKey, nonce)
+        cipher.setAAD(Buffer.from(request.id))
+        const ciphertext = Buffer.concat([cipher.update(token, 'utf8'), cipher.final()])
+        const receipt = Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]).toString(
+          'base64url',
+        )
+        // A fresh sponsored invitation also recovers a stable install whose receipt/key was lost.
+        db.prepare(`INSERT INTO pairing_devices VALUES (?,?,?,?,?,?,?,NULL)
+          ON CONFLICT(id) DO UPDATE SET name=excluded.name,platform=excluded.platform,token_hash=excluded.token_hash,
+          last_seen_at=excluded.last_seen_at,sponsor=excluded.sponsor,revoked_at=NULL`).run(
+          request.deviceId,
+          request.name,
+          this.options.platform ?? 'unknown',
+          hash(token),
+          now,
+          now,
+          String(invitation.sponsor),
+        )
+        db.prepare('UPDATE pairing_invitations SET receipt=NULL WHERE redeemed_device=?').run(
+          request.deviceId,
+        )
+        db.prepare(
+          'UPDATE pairing_invitations SET redeemed_device=?,request_hash=?,receipt=?,receipt_until=? WHERE id=?',
+        ).run(request.deviceId, requestHash, receipt, now + 600_000, request.id)
+        db.prepare('INSERT INTO pairing_audit(at,actor,action,subject) VALUES (?,?,?,?)').run(
+          now,
+          request.deviceId,
+          'redeem',
+          request.id,
+        )
+        return { deviceId: request.deviceId, token, endpoint }
+      })
     })
   }
   list(actor: string) {
