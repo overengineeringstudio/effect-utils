@@ -34,10 +34,11 @@
  */
 import { Schema } from 'effect'
 
+import { hasNumericFloats, tagFields, type ContractIR } from '@overeng/schema-codegen'
+
 import type { FrameOptions } from '../schema/borsh.ts'
 import { canonicalJson } from '../schema/json.ts'
 import { importRustSchema } from './import-rust.ts'
-import { hasNumericFloats, tagFields, type ContractIR } from './ir.ts'
 import { emitJsonSchema } from './json-schema.ts'
 import { lower } from './lower.ts'
 import { emitRust, type RustOptions } from './rust.ts'
@@ -52,8 +53,8 @@ export type {
   RustVector,
   RustOutput,
 } from './rust.ts'
-export { AdmissionError, tagFields } from './ir.ts'
-export type { ContractIR, Definition, Field, Type, Width } from './ir.ts'
+export { AdmissionError, tagFields } from '@overeng/schema-codegen'
+export type { ContractIR, Definition, Field, Type, Width } from '@overeng/schema-codegen'
 
 /** Shared acceptance vector: `input`/`canonical` are JSON data; decoders see `JSON.stringify(input)`. */
 export interface Vector {

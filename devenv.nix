@@ -1693,6 +1693,7 @@ in
     execIfModified = [
       "buck2/rust/**/*.ts"
       "packages/@overeng/effect-rust/src/**/*.ts"
+      "packages/@overeng/schema-codegen/src/**/*.ts"
       "packages/@overeng/content-address/src/generate-contract.ts"
       "packages/@overeng/content-address/src/schema.ts"
       "rust/content-address-contract/**"

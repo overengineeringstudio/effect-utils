@@ -1,6 +1,5 @@
 import { SchemaRepresentation as R } from 'effect'
 
-import { assertPortablePattern } from '../schema/pattern.ts'
 import {
   integerRanges as ranges,
   reject,
@@ -8,7 +7,9 @@ import {
   type Definition,
   type Type,
   type Width,
-} from './ir.ts'
+} from '@overeng/schema-codegen'
+
+import { assertPortablePattern } from '../schema/pattern.ts'
 import { EFFECT_RUST_VOCABULARY } from './json-schema.ts'
 
 const referencesType = ({ type, name }: { type: Type; name: string }): boolean => {

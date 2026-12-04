@@ -1,9 +1,5 @@
 import { Exit, Schema, SchemaAST } from 'effect'
 
-import { discriminator } from '../schema/discriminator.ts'
-import * as EffectRust from '../schema/effect-rust.ts'
-import { assertPortablePattern } from '../schema/pattern.ts'
-import { isTimestampAST } from '../schema/timestamp.ts'
 import {
   reject,
   integerRanges,
@@ -12,7 +8,12 @@ import {
   type Field,
   type Type,
   type Width,
-} from './ir.ts'
+} from '@overeng/schema-codegen'
+
+import { discriminator } from '../schema/discriminator.ts'
+import * as EffectRust from '../schema/effect-rust.ts'
+import { assertPortablePattern } from '../schema/pattern.ts'
+import { isTimestampAST } from '../schema/timestamp.ts'
 
 /** Lowers live Effect schemas into the portable contract IR, rejecting lossy constructs. */
 // eslint-disable-next-line overeng/named-args -- Preserve the public lower positional SDK signature.

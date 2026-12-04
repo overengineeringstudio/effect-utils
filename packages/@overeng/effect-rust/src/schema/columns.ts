@@ -1,6 +1,7 @@
 import { Schema } from 'effect'
 
-import type { Type, Width } from '../compiler/ir.ts'
+import type { Type, Width } from '@overeng/schema-codegen'
+
 import { lower } from '../compiler/lower.ts'
 import { FrameError } from './borsh.ts'
 
