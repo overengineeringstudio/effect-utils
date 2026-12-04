@@ -84,3 +84,116 @@ export class InvalidInvitation extends Schema.TaggedError<InvalidInvitation>()(
   'InvalidInvitation',
   {},
 ) {}
+
+/** Enforce safe authority and media origins. */
+export const validateEndpoint = (endpoint: Endpoint): void => {
+  if (endpoint.kind === 'fabric') return
+  const endpointUrl = endpoint.kind === 'iroh' ? endpoint.mediaUrl : endpoint.url
+  if (
+    /^(https|http):\/\/[a-z0-9.-]+(?::[0-9]{1,5})?(?:\/[A-Za-z0-9/_-]*)?$/u.test(endpointUrl) ===
+    false
+  )
+    throw new InvalidInvitation({})
+  const url = new URL(endpointUrl)
+  if (
+    url.protocol !== 'https:' &&
+    (url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost')) ===
+      false
+  )
+    throw new InvalidInvitation({})
+  if (url.port !== '' && (Number(url.port) < 1 || Number(url.port) > 65535))
+    throw new InvalidInvitation({})
+}
+
+/** Parse raw JSON or a canonical app-scheme://pair?payload=base64url(JSON) URI. */
+export const parseInvitation = ({
+  input,
+  expectedApp,
+  now,
+  scheme = 'infodiet',
+}: {
+  input: string
+  expectedApp: string
+  now: number
+  scheme?: string
+}): Invitation => {
+  try {
+    let json = input
+    if (input.trimStart().startsWith('{') === false) {
+      if (input.length > 6000) throw new InvalidInvitation({})
+      const uri = new URL(input)
+      const payload = uri.searchParams.get('payload')
+      if (
+        uri.protocol !== `${scheme}:` ||
+        uri.hostname !== 'pair' ||
+        uri.pathname !== '' ||
+        uri.hash !== '' ||
+        uri.username !== '' ||
+        uri.password !== '' ||
+        uri.port !== '' ||
+        [...uri.searchParams.keys()].length !== 1 ||
+        payload === null ||
+        /^[A-Za-z0-9_-]+$/u.test(payload) === false ||
+        payload.length % 4 === 1
+      )
+        throw new InvalidInvitation({})
+      const bytes = Uint8Array.from(atob(payload.replaceAll('-', '+').replaceAll('_', '/')), (c) =>
+        c.charCodeAt(0),
+      )
+      if (
+        btoa(String.fromCharCode(...bytes))
+          .replaceAll('+', '-')
+          .replaceAll('/', '_')
+          .replace(/=+$/u, '') !== payload
+      )
+        throw new InvalidInvitation({})
+      json = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    }
+    if (
+      new TextEncoder().encode(json).length > 4096 ||
+      Number.isSafeInteger(now) === false ||
+      now < 0
+    )
+      throw new InvalidInvitation({})
+    const invitation = Schema.decodeSync(Schema.fromJsonString(Invitation), strict)(json)
+    if (
+      invitation.app !== expectedApp ||
+      invitation.expiresAt <= now ||
+      invitation.expiresAt - now > 300_000
+    )
+      throw new InvalidInvitation({})
+    for (const endpoint of invitation.endpoints) validateEndpoint(endpoint)
+    return invitation
+  } catch {
+    throw new InvalidInvitation({})
+  }
+}
+
+/** Encode a validated invitation into its canonical app URI. */
+export const encodeInvitationUri = ({
+  invitation,
+  scheme = 'infodiet',
+}: {
+  invitation: Invitation
+  scheme?: string
+}): string => {
+  if (/^[a-z][a-z0-9+.-]*$/u.test(scheme) === false) throw new InvalidInvitation({})
+  const checked = Schema.decodeSync(Invitation, strict)(invitation)
+  const bytes = new TextEncoder().encode(JSON.stringify(checked))
+  if (bytes.length > 4096) throw new InvalidInvitation({})
+  const payload = btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/u, '')
+  return `${scheme}://pair?payload=${payload}`
+}
+
+/** Web Crypto keeps public-key hashing available in browsers without Node imports. */
+export const fingerprint = async (rawNodePublicKey: Uint8Array<ArrayBuffer>): Promise<string> => {
+  if (rawNodePublicKey.byteLength !== 32) throw new InvalidInvitation({})
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', rawNodePublicKey))
+  return `sha256:${btoa(String.fromCharCode(...digest))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/u, '')}`
+}

@@ -15,6 +15,10 @@ export default packageJson(
         { types: './dist/src/wire.d.ts', default: './src/wire.ts' },
         { environment: 'isomorphic-es2024' },
       ),
+      './client': exportEntry(
+        { types: './dist/src/client.d.ts', default: './src/client.ts' },
+        { environment: 'isomorphic-es2024' },
+      ),
       './conformance/vectors': './conformance/vectors.json',
     },
   },
