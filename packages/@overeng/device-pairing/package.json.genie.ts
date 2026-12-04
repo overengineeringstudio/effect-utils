@@ -19,6 +19,10 @@ export default packageJson(
         { types: './dist/src/client.d.ts', default: './src/client.ts' },
         { environment: 'isomorphic-es2024' },
       ),
+      './cli': exportEntry(
+        { types: './dist/src/cli.d.ts', default: './src/cli.ts' },
+        { environment: 'node' },
+      ),
       './server': exportEntry(
         { types: './dist/src/server.d.ts', default: './src/server.ts' },
         { environment: 'node' },
@@ -37,6 +41,8 @@ export default packageJson(
     dependencies: {
       external: {
         ...catalog.pick('effect'),
+        'qrcode-terminal': '0.12.0',
+        '@types/qrcode-terminal': '0.12.2',
       },
     },
     devDependencies: {

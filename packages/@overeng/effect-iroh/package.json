@@ -18,7 +18,7 @@
     }
   },
   "dependencies": {
-    "@number0/iroh": "1.1.0",
+    "@number0/iroh": "1.2.0",
     "effect": "4.1.0"
   },
   "devDependencies": {

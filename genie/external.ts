@@ -317,7 +317,7 @@ export const catalog = defineCatalog({
   alchemy: '2.0.0-beta.84',
   '@alchemy.run/github': '2.0.0-beta.84',
   'libsodium-wrappers': '0.8.4',
-  '@number0/iroh': '1.1.0',
+  '@number0/iroh': '1.2.0',
   '@effect/ai-openai-compat': '4.1.0',
   '@effect/ai-typesafe': '4.1.0',
   '@effect/platform-node': '4.1.0',

@@ -15,6 +15,10 @@
       "types": "./dist/src/wire.d.ts",
       "default": "./src/wire.ts"
     },
+    "./cli": {
+      "types": "./dist/src/cli.d.ts",
+      "default": "./src/cli.ts"
+    },
     "./client": {
       "types": "./dist/src/client.d.ts",
       "default": "./src/client.ts"
@@ -38,7 +42,9 @@
     "generate:pairing": "node conformance/generate.mjs"
   },
   "dependencies": {
-    "effect": "4.1.0"
+    "@types/qrcode-terminal": "0.12.2",
+    "effect": "4.1.0",
+    "qrcode-terminal": "0.12.0"
   },
   "devDependencies": {
     "@effect/vitest": "4.1.0",
