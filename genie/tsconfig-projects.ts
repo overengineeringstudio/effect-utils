@@ -16,10 +16,9 @@ import effectAiClaudeCliTsconfig from '../packages/@overeng/effect-ai-claude-cli
 import effectAiGatewayTsconfig from '../packages/@overeng/effect-ai-gateway/tsconfig.json.genie.ts'
 import effectAutomergeTsconfig from '../packages/@overeng/effect-automerge/tsconfig.json.genie.ts'
 import effectDistributedLockTsconfig from '../packages/@overeng/effect-distributed-lock/tsconfig.json.genie.ts'
-import effectIrohTsconfig from '../packages/@overeng/effect-iroh/tsconfig.json.genie.ts'
 import effectIrohAutomergeTsconfig from '../packages/@overeng/effect-iroh-automerge/tsconfig.json.genie.ts'
 import effectIrohBrowserTsconfig from '../packages/@overeng/effect-iroh-browser/tsconfig.json.genie.ts'
-import gameLawsTsconfig from '../packages/@overeng/game-laws/tsconfig.json.genie.ts'
+import effectIrohTsconfig from '../packages/@overeng/effect-iroh/tsconfig.json.genie.ts'
 import effectPathTsconfig from '../packages/@overeng/effect-path/tsconfig.json.genie.ts'
 import effectReactTsconfig from '../packages/@overeng/effect-react/tsconfig.json.genie.ts'
 import effectRpcExplorerReactTsconfig from '../packages/@overeng/effect-rpc-explorer-react/tsconfig.json.genie.ts'
@@ -31,6 +30,7 @@ import effectRustFixtureConsumerTsconfig from '../packages/@overeng/effect-rust-
 import effectRustTsconfig from '../packages/@overeng/effect-rust/tsconfig.json.genie.ts'
 import effectSchemaFormAriaTsconfig from '../packages/@overeng/effect-schema-form-aria/tsconfig.json.genie.ts'
 import effectSchemaFormTsconfig from '../packages/@overeng/effect-schema-form/tsconfig.json.genie.ts'
+import gameLawsTsconfig from '../packages/@overeng/game-laws/tsconfig.json.genie.ts'
 import genieFractalTsconfig from '../packages/@overeng/genie-fractal/tsconfig.json.genie.ts'
 import genieSmalltalkTsconfig from '../packages/@overeng/genie-smalltalk/tsconfig.json.genie.ts'
 import type { GenieOutput, TSConfigArgs } from '../packages/@overeng/genie/src/runtime/mod.ts'
@@ -61,6 +61,7 @@ import rpcDevtoolsTsconfig from '../packages/@overeng/rpc-devtools/tsconfig.json
 import scgAuthorityTsconfig from '../packages/@overeng/scg-authority/tsconfig.json.genie.ts'
 import scgDiscordTsconfig from '../packages/@overeng/scg-discord/tsconfig.json.genie.ts'
 import scgProtocolTsconfig from '../packages/@overeng/scg-protocol/tsconfig.json.genie.ts'
+import schemaCodegenTsconfig from '../packages/@overeng/schema-codegen/tsconfig.json.genie.ts'
 import stylexTokensTsconfig from '../packages/@overeng/stylex-tokens/tsconfig.json.genie.ts'
 import tuiCoreTsconfig from '../packages/@overeng/tui-core/tsconfig.json.genie.ts'
 import tuiReactTsconfig from '../packages/@overeng/tui-react/tsconfig.json.genie.ts'
@@ -132,6 +133,7 @@ const rootWorkspaceTsconfigProjects = (() => {
     'packages/@overeng/scg-authority': { tsconfig: scgAuthorityTsconfig },
     'packages/@overeng/scg-discord': { tsconfig: scgDiscordTsconfig },
     'packages/@overeng/scg-protocol': { tsconfig: scgProtocolTsconfig },
+    'packages/@overeng/schema-codegen': { tsconfig: schemaCodegenTsconfig },
     'packages/@overeng/agent-session-ingest': { tsconfig: agentSessionIngestTsconfig },
     'packages/@overeng/ai-gateway-conformance': { tsconfig: aiGatewayConformanceTsconfig },
     'packages/@overeng/ai-gateway-edge': { tsconfig: aiGatewayEdgeTsconfig },
