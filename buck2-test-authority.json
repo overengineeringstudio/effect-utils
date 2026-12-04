@@ -2268,6 +2268,20 @@
       "unboundedFiles": []
     },
     {
+      "collectionTarget": "effect_utils//packages/@overeng/schema-codegen:test_collect",
+      "excludes": [],
+      "packageName": "schema-codegen",
+      "packagePath": "packages/@overeng/schema-codegen",
+      "runner": "vitest",
+      "selectedTestFiles": ["src/ir.unit.test.ts"],
+      "sourceOwners": {},
+      "target": "effect_utils//packages/@overeng/schema-codegen:test",
+      "taskName": "test:schema-codegen",
+      "testFiles": ["src/ir.unit.test.ts"],
+      "unboundedAfter": [],
+      "unboundedFiles": []
+    },
+    {
       "collectionTarget": "effect_utils//packages/@overeng/tui-core:test_collect",
       "excludes": [],
       "packageName": "tui-core",

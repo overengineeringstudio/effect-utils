@@ -14,10 +14,9 @@ import { buck2TypeScriptAdmission as effectAiClaudeCliAdmission } from '../../pa
 import { buck2TypeScriptAdmission as effectAiGatewayAdmission } from '../../packages/@overeng/effect-ai-gateway/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectAutomergeAdmission } from '../../packages/@overeng/effect-automerge/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectDistributedLockAdmission } from '../../packages/@overeng/effect-distributed-lock/BUCK.genie.ts'
-import { buck2TypeScriptAdmission as effectIrohAdmission } from '../../packages/@overeng/effect-iroh/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectIrohAutomergeAdmission } from '../../packages/@overeng/effect-iroh-automerge/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectIrohBrowserAdmission } from '../../packages/@overeng/effect-iroh-browser/BUCK.genie.ts'
-import { buck2TypeScriptAdmission as gameLawsAdmission } from '../../packages/@overeng/game-laws/BUCK.genie.ts'
+import { buck2TypeScriptAdmission as effectIrohAdmission } from '../../packages/@overeng/effect-iroh/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectPathAdmission } from '../../packages/@overeng/effect-path/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectReactAdmission } from '../../packages/@overeng/effect-react/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectRpcExplorerReactAdmission } from '../../packages/@overeng/effect-rpc-explorer-react/BUCK.genie.ts'
@@ -29,6 +28,7 @@ import { buck2TypeScriptAdmission as effectRustFixtureConsumerAdmission } from '
 import { buck2TypeScriptAdmission as effectRustAdmission } from '../../packages/@overeng/effect-rust/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectSchemaFormAriaAdmission } from '../../packages/@overeng/effect-schema-form-aria/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as effectSchemaFormAdmission } from '../../packages/@overeng/effect-schema-form/BUCK.genie.ts'
+import { buck2TypeScriptAdmission as gameLawsAdmission } from '../../packages/@overeng/game-laws/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as genieFractalAdmission } from '../../packages/@overeng/genie-fractal/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as genieSmalltalkAdmission } from '../../packages/@overeng/genie-smalltalk/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as genieAdmission } from '../../packages/@overeng/genie/BUCK.genie.ts'
@@ -57,6 +57,7 @@ import { buck2TypeScriptAdmission as rpcDevtoolsAdmission } from '../../packages
 import { buck2TypeScriptAdmission as scgAuthorityAdmission } from '../../packages/@overeng/scg-authority/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as scgDiscordAdmission } from '../../packages/@overeng/scg-discord/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as scgProtocolAdmission } from '../../packages/@overeng/scg-protocol/BUCK.genie.ts'
+import { buck2TypeScriptAdmission as schemaCodegenAdmission } from '../../packages/@overeng/schema-codegen/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as stylexTokensAdmission } from '../../packages/@overeng/stylex-tokens/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as tuiCoreAdmission } from '../../packages/@overeng/tui-core/BUCK.genie.ts'
 import { buck2TypeScriptAdmission as tuiReactAdmission } from '../../packages/@overeng/tui-react/BUCK.genie.ts'
@@ -161,6 +162,7 @@ export const buck2TypeScriptAdmissions = {
   scgAuthority: scgAuthorityAdmission,
   scgDiscord: scgDiscordAdmission,
   scgProtocol: scgProtocolAdmission,
+  schemaCodegen: schemaCodegenAdmission,
   stylexTokens: stylexTokensAdmission,
   tuiCore: tuiCoreAdmission,
   tuiReact: tuiReactAdmission,

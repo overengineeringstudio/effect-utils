@@ -115,6 +115,11 @@ this part-1 inventory guard does not replace that consumer proof.
 
 ## Packages
 
+### Schema compiler IR
+
+`@overeng/schema-codegen` provides compiler-neutral named schema IR and structured
+admission diagnostics. Its IR contains no language-specific emission logic.
+
 ### SCG Discord signer
 
 `@overeng/scg-discord` is a Bun/Effect adapter for the shared `@overeng/scg-protocol`

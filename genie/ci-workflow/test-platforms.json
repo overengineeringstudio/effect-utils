@@ -248,6 +248,10 @@
         "rationale": "effect-rust bounded parsing, schema, API, rendering or build-contract assertions; no Darwin-specific host lifecycle regression. Host-sensitive source complements are classified independently."
       },
       {
+        "task": "test:schema-codegen",
+        "rationale": "Shared named IR and admission diagnostics are platform-neutral; no host lifecycle or native toolchain work."
+      },
+      {
         "task": "test:effect-schema-form-aria",
         "rationale": "effect-schema-form-aria bounded parsing, schema, API, rendering or build-contract assertions; no Darwin-specific host lifecycle regression. Host-sensitive source complements are classified independently."
       },

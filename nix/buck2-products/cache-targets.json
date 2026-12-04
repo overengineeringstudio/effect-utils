@@ -833,6 +833,32 @@
       ],
       "kind": "package",
       "linuxBuildCapabilities": ["bubblewrap"],
+      "name": "@overeng/schema-codegen",
+      "outputName": "overeng-schema-codegen.tgz",
+      "packagePath": "packages/@overeng/schema-codegen",
+      "packageTreePath": "packages/@overeng/schema-codegen",
+      "sourcePaths": [
+        "package.json",
+        "packages/@overeng/schema-codegen",
+        "packages/@overeng/utils-dev",
+        "patches",
+        "pnpm-workspace.yaml"
+      ],
+      "target": "effect_utils//packages/@overeng/schema-codegen:dist-package",
+      "version": "0.1.0"
+    },
+    {
+      "buildCapabilities": [
+        "action-env",
+        "archive-tool",
+        "buck2-fingerprint",
+        "bun",
+        "effect-tsgo",
+        "product",
+        "rust-shell"
+      ],
+      "kind": "package",
+      "linuxBuildCapabilities": ["bubblewrap"],
       "name": "@overeng/stylex-tokens",
       "outputName": "overeng-stylex-tokens.tgz",
       "packagePath": "packages/@overeng/stylex-tokens",
