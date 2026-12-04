@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "inputFingerprint": "sha256:7d650bac3e9da052dfd7d1ea501871973b99a6dcc7c1f923aeead7219223a552",
-  "generatedAt": "2026-12-03T21:07:55.057Z",
+  "inputFingerprint": "sha256:a94f32d92110321a6f2326969afd63d55dd842327cdb23f210621005a470fe02",
+  "generatedAt": "2026-12-04T17:53:39.820Z",
   "runtime": {
     "name": "bun",
     "version": "1.4.4"
@@ -121,7 +121,7 @@
     },
     {
       "path": "pnpm-lock.yaml",
-      "sha256": "7f18b3c791a8759edc2345c47f4df5f98a6df7b61d490182d9d2af9beaf91791"
+      "sha256": "a7bd1ca25ce0f86b3a508d8fbce09d78bf757bec062b4ea9670659e0b85d9dc1"
     },
     {
       "path": "rust/Cargo.lock",
