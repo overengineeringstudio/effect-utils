@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "inputFingerprint": "sha256:da34095205f0b57de28d9511b1fa1830fdb4117ba31ff8ba0fbacbe22f60774a",
-  "generatedAt": "2026-12-04T18:56:07.463Z",
+  "inputFingerprint": "sha256:561ec0dbb4c035ffb5c2fb24cb519dab8800b18842df4a5d8f37845ce5bbf293",
+  "generatedAt": "2026-12-04T19:54:57.492Z",
   "runtime": {
     "name": "bun",
     "version": "1.4.4"
@@ -17,7 +17,7 @@
     },
     {
       "path": "packages/@overeng/content-address/src/generate-contract.ts",
-      "sha256": "a63f3e32c01050bb8d66a47b34a8f833c3365cf646fad56bba333411ba8926db"
+      "sha256": "b4b70933c449ada00d8137c3a8d8b586d3f552f92302d9d8b57cc7d9a0af4825"
     },
     {
       "path": "packages/@overeng/content-address/src/schema.ts",
@@ -33,35 +33,31 @@
     },
     {
       "path": "packages/@overeng/effect-rust/src/compiler/import-rust.ts",
-      "sha256": "d337679cce0ffedae0457fab14ab67f430df9825147976e3a2921a7a24c988b6"
-    },
-    {
-      "path": "packages/@overeng/effect-rust/src/compiler/ir.ts",
-      "sha256": "6bb78bba55043d10512407f2484f12ba7893880fcf21b1490f74bba5b6375740"
+      "sha256": "ccaac98ddbdeb2087ced42d68c192adb6c288053d0e66149db6c199d2a5c5b98"
     },
     {
       "path": "packages/@overeng/effect-rust/src/compiler/json-schema.ts",
-      "sha256": "8786526f1bc75596f3a5f43d5df45fcaf3b21fea5ebcaa15c401a0b8eed5e7d8"
+      "sha256": "164aabf516e7e0776f4c558ce96a6fbc4264eb3031222e2142ef0975db79b64e"
     },
     {
       "path": "packages/@overeng/effect-rust/src/compiler/lower.ts",
-      "sha256": "a2c442a0e73f85e5c73570bf24f8597faafc11b1bc4616be28512946029c2cbc"
+      "sha256": "6e6b40691e446d2e1ed53e6b9bb8f8ed2551df5b2908b0dfb223ecf5175c9aa3"
     },
     {
       "path": "packages/@overeng/effect-rust/src/compiler/mod.ts",
-      "sha256": "1b9086dccbcc437a3e2c2d04df0315b25217ceb4fed7096fd337df3d0ab10721"
+      "sha256": "d1169bc09545017ad55250b2a986aceb0b1ce911c831dd417008729fe07074c2"
     },
     {
       "path": "packages/@overeng/effect-rust/src/compiler/rust-metadata.ts",
-      "sha256": "1d42eeeb19f245993e620d79ffd4914c0ab185cdcacd63619c023c38daaf462e"
+      "sha256": "423fde7b1ed30410e256fc0823e8de83b4a56358dce233b9d27df4c27cfe1623"
     },
     {
       "path": "packages/@overeng/effect-rust/src/compiler/rust-template.ts",
-      "sha256": "b8497d5f42be2a236052e1365d879d2c000597dceb8a6eeb85391ee3f49dd956"
+      "sha256": "f17bed360b19087e61d1f1b00d9b2bb2d827e60ae83a1c117433055644c40fa7"
     },
     {
       "path": "packages/@overeng/effect-rust/src/compiler/rust.ts",
-      "sha256": "0be5233285ea60ccfc39b18ee788e6c8bb5f948efdb8237cda667c9a31c166ea"
+      "sha256": "efed9b5b3f4e41e4380606a62f4d95bfa7fbed994954b57aee52d72b0a71ad46"
     },
     {
       "path": "packages/@overeng/effect-rust/src/mod.ts",
@@ -69,11 +65,11 @@
     },
     {
       "path": "packages/@overeng/effect-rust/src/schema/borsh.ts",
-      "sha256": "e535b9552757d92ceddc1da7f3c41e8057c1de75ad90d970e56169c45fdadbf8"
+      "sha256": "25cd6f9b3d0c6ffb0292705adf617764a9257282849756714f9c884cb89727a3"
     },
     {
       "path": "packages/@overeng/effect-rust/src/schema/columns.ts",
-      "sha256": "c8a525da681864e19372c45936bbe41901f0b14238dc6b5292b189164c84afb0"
+      "sha256": "08309105760d89239cedec1a681ebf1f80d6914c45e73a1bb6a7802e1362d9dd"
     },
     {
       "path": "packages/@overeng/effect-rust/src/schema/contract-json.ts",
@@ -101,7 +97,7 @@
     },
     {
       "path": "packages/@overeng/effect-rust/src/schema/pattern.ts",
-      "sha256": "6b88966da3f1ebab3862974317c018a527ab8f66f154ae18ae131cf8e733569e"
+      "sha256": "c266c01a248aeb3b563365f83c1a9a9d36c9af74fdc802b8a2a77053cc5fdb2f"
     },
     {
       "path": "packages/@overeng/effect-rust/src/schema/timestamp.ts",
@@ -116,8 +112,16 @@
       "sha256": "ff439384b010fa0450c881bb034c69a9411d9f0f665870c8b38f3df6a0ae8a0a"
     },
     {
+      "path": "packages/@overeng/schema-codegen/src/ir.ts",
+      "sha256": "f8b7e2d4095d9dcf793830080201f26aba7a41c19ebea26fc9c14424d34cbdee"
+    },
+    {
+      "path": "packages/@overeng/schema-codegen/src/mod.ts",
+      "sha256": "4935f99e81e3de6f8777095160a2722cfedf764fcd95f056fc171c2028d732a8"
+    },
+    {
       "path": "pnpm-lock.yaml",
-      "sha256": "2316721c54e364135ff4a7b02c9af97b1bd05bcbe450415a28df51839f9f40fe"
+      "sha256": "ed76dd3279e2d38270f9542956791991304b62c69ca04eaacaef89c097b9b17c"
     },
     {
       "path": "rust/Cargo.lock",

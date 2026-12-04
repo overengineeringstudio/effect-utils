@@ -1,12 +1,17 @@
 import { describe, it } from '@effect/vitest'
 import { expect } from 'vitest'
 
+import { AdmissionError, type ContractIR } from '@overeng/schema-codegen'
+
 import { importRustSchema } from './import-rust.ts'
-import { AdmissionError } from './ir.ts'
-import type { ContractIR } from './ir.ts'
 import { emitJsonSchema } from './json-schema.ts'
+import { AdmissionError as RustAdmissionError } from './mod.ts'
 
 describe('Rust-owned JSON Schema admission', () => {
+  it('shares the public admission error identity with the canonical graph owner', () => {
+    expect(RustAdmissionError).toBe(AdmissionError)
+  })
+
   it('preserves recursive wire semantics across JSON export and import', () => {
     const ir: ContractIR = {
       irVersion: 1,

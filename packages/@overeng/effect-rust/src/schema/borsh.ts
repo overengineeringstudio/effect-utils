@@ -1,6 +1,7 @@
 import { DateTime, type Schema } from 'effect'
 
-import type { ContractIR, Definition, Type, Width } from '../compiler/ir.ts'
+import type { ContractIR, Definition, Type, Width } from '@overeng/schema-codegen'
+
 import { lower } from '../compiler/lower.ts'
 import { valueCodec } from './contract-json.ts'
 import { scalarString } from './json.ts'

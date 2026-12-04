@@ -46,6 +46,8 @@ const makeFixture = (): string => {
     'packages/@overeng/genie/src/runtime',
     'packages/@overeng/effect-rust/src',
     'packages/@overeng/effect-rust/package.json',
+    'packages/@overeng/schema-codegen/src',
+    'packages/@overeng/schema-codegen/package.json',
     generator,
     'packages/@overeng/content-address/src/schema.ts',
     'packages/@overeng/work-storage/protocol.schema.json',
@@ -61,10 +63,8 @@ const makeFixture = (): string => {
   mkdirSync(join(root, 'node_modules/@effect'), { recursive: true })
   for (const name of ['effect', '@effect/platform-node'])
     symlinkSync(join(repoRoot, 'node_modules', name), join(root, 'node_modules', name))
-  symlinkSync(
-    join(root, 'packages/@overeng/effect-rust'),
-    join(root, 'node_modules/@overeng/effect-rust'),
-  )
+  for (const name of ['effect-rust', 'schema-codegen'])
+    symlinkSync(join(root, 'packages/@overeng', name), join(root, 'node_modules/@overeng', name))
   return root
 }
 

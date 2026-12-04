@@ -1,5 +1,3 @@
-import { canonicalJson } from '../schema/json.ts'
-import { assertPortablePattern } from '../schema/pattern.ts'
 import {
   integerRanges,
   reject,
@@ -9,7 +7,10 @@ import {
   type Field,
   type Type,
   type Width,
-} from './ir.ts'
+} from '@overeng/schema-codegen'
+
+import { canonicalJson } from '../schema/json.ts'
+import { assertPortablePattern } from '../schema/pattern.ts'
 import { emitRustMetadata } from './rust-metadata.ts'
 import { rustSupport } from './rust-template.ts'
 

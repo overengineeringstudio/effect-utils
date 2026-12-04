@@ -899,6 +899,9 @@ importers:
 
   packages/@overeng/effect-rust:
     dependencies:
+      '@overeng/schema-codegen':
+        specifier: workspace:^
+        version: link:../schema-codegen
       effect:
         specifier: 4.1.0
         version: 4.1.0(patch_hash=69c00e9aaee14e07e25b19745b344724563c7e17bd744e9e41089b40e7435815)
@@ -4028,6 +4031,9 @@ packages:
     resolution: {directory: packages/@overeng/otel-contract, type: directory}
     peerDependencies:
       effect: ^4.1.0
+
+  '@overeng/schema-codegen@file:packages/@overeng/schema-codegen':
+    resolution: {directory: packages/@overeng/schema-codegen, type: directory}
 
   '@overeng/utils@file:packages/@overeng/utils':
     resolution: {directory: packages/@overeng/utils, type: directory}
@@ -7852,6 +7858,7 @@ snapshots:
 
   '@overeng/effect-rust@file:packages/@overeng/effect-rust':
     dependencies:
+      '@overeng/schema-codegen': file:packages/@overeng/schema-codegen
       effect: 4.1.0(patch_hash=69c00e9aaee14e07e25b19745b344724563c7e17bd744e9e41089b40e7435815)
 
   '@overeng/otel-contract@file:packages/@overeng/otel-contract(effect@4.1.0(patch_hash=69c00e9aaee14e07e25b19745b344724563c7e17bd744e9e41089b40e7435815))(redis@6.2.1(@opentelemetry/api@1.9.1))':
@@ -7862,6 +7869,8 @@ snapshots:
       - bufferutil
       - redis
       - utf-8-validate
+
+  '@overeng/schema-codegen@file:packages/@overeng/schema-codegen': {}
 
   '@overeng/utils@file:packages/@overeng/utils(6411f41649ed340368a6a2d823eec2e6)':
     dependencies:
