@@ -14,6 +14,7 @@ packages:
   - packages/@overeng/content-address
   - packages/@overeng/data-graph
   - packages/@overeng/devbar
+  - packages/@overeng/device-pairing
   - packages/@overeng/effect-ai-claude-cli
   - packages/@overeng/effect-ai-gateway
   - packages/@overeng/effect-automerge

@@ -208,6 +208,10 @@
         "rationale": "devbar bounded parsing, schema, API, rendering or build-contract assertions; no Darwin-specific host lifecycle regression. Host-sensitive source complements are classified independently."
       },
       {
+        "task": "test:device-pairing",
+        "rationale": "Platform-neutral pairing wire conformance and transactional SQLite token, invite, endpoint-binding and receipt contracts on Node."
+      },
+      {
         "task": "test:effect-ai-claude-cli",
         "rationale": "effect-ai-claude-cli bounded parsing, schema, API, rendering or build-contract assertions; no Darwin-specific host lifecycle regression. Host-sensitive source complements are classified independently."
       },
