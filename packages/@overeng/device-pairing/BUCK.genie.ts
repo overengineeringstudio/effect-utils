@@ -7,11 +7,14 @@ export const buck2TypeScriptAdmission = {
   packagePath: 'packages/@overeng/device-pairing',
   projectionSource: 'packages/@overeng/device-pairing/BUCK.genie.ts',
   sourceRoots: ['src'],
+  // Wire tests import the shared conformance vectors that native clients also consume.
+  testDataRoots: [{ root: 'conformance', extensions: ['.json'] }],
   workspaceSiblings: [],
   authorities: [
     {
       declarationEntrypoint: 'src/wire.d.ts',
       projectFile: 'tsconfig.json',
+      projectInputs: ['conformance/vectors.json'],
     },
   ],
   tests: [{ name: 'test', runner: 'vitest' }],
