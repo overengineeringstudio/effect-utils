@@ -110,14 +110,15 @@ export const parseInvitation = ({
   input,
   expectedApp,
   now,
-  scheme = 'infodiet',
+  scheme,
 }: {
   input: string
   expectedApp: string
   now: number
-  scheme?: string
+  scheme: string
 }): Invitation => {
   try {
+    if (typeof scheme !== 'string') throw new InvalidInvitation({})
     let json = input
     if (input.trimStart().startsWith('{') === false) {
       if (input.length > 6000) throw new InvalidInvitation({})
@@ -172,12 +173,13 @@ export const parseInvitation = ({
 /** Encode a validated invitation into its canonical app URI. */
 export const encodeInvitationUri = ({
   invitation,
-  scheme = 'infodiet',
+  scheme,
 }: {
   invitation: Invitation
-  scheme?: string
+  scheme: string
 }): string => {
-  if (/^[a-z][a-z0-9+.-]*$/u.test(scheme) === false) throw new InvalidInvitation({})
+  if (typeof scheme !== 'string' || /^[a-z][a-z0-9+.-]*$/u.test(scheme) === false)
+    throw new InvalidInvitation({})
   const checked = Schema.decodeSync(Invitation, strict)(invitation)
   const bytes = new TextEncoder().encode(JSON.stringify(checked))
   if (bytes.length > 4096) throw new InvalidInvitation({})
