@@ -1,4 +1,4 @@
-/** Integer widths admitted without loss at the Rust boundary. */
+/** Integer widths represented by the shared contract IR. */
 export type Width = 'u8' | 'u16' | 'u32' | 'i8' | 'i16' | 'i32' | 'u64' | 'i64'
 /** Numeric JSON ranges: 64-bit storage must still enforce JavaScript's safe-integer bounds. */
 export const integerRanges: Readonly<Record<Width, readonly [number, number]>> = {
@@ -61,7 +61,7 @@ export interface ContractIR {
   readonly contract: string
   readonly defs: Readonly<Record<string, Definition>>
 }
-/** Sorted discriminator keys used by canonical encoders in both languages. */
+/** Sorted discriminator keys used by canonical encoders across target runtimes. */
 export const tagFields = (ir: ContractIR): readonly string[] =>
   [
     ...new Set(
