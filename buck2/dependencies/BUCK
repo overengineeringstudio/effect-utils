@@ -3,7 +3,7 @@
 
 # Generated file - DO NOT EDIT
 # Source: pnpm-lock.yaml
-# Store fingerprint: sha256:5673959bc645781ad4b1d9a0e4e854134571025b0a2b015fd4ac77d22aea3631
+# Store fingerprint: sha256:b7fcfd56034d54718966d0f1e690f456cc5508ab7c16336cac1ab4d756197d01
 
 load("//buck2:materialization.bzl", "export_materialization_inputs")
 load("//buck2:static_checks.bzl", "static_source_set")
@@ -53856,8 +53856,10 @@ pnpm_store_view(
         "vitest": "vitest@5.0.3_@opentelemetry+api@1.9.1_@types+node@26.5.0_@vitest+browser-playwright@5.0.3_@vitest+ui@5._94c3d47349836366\tvitest.mjs",
     },
     workspace_trees = {
+        "workspace_packages_overeng_schema_codegen_c840075e2b52": "//packages/@overeng/schema-codegen:package_tree",
     },
     workspace_dependencies = {
+        "@overeng/schema-codegen": "workspace_packages_overeng_schema_codegen_c840075e2b52",
     },
     visibility = ["PUBLIC"],
 )
@@ -54168,8 +54170,10 @@ pnpm_store_view(
         "vitest": "vitest@5.0.3_@opentelemetry+api@1.9.1_@types+node@26.5.0_@vitest+browser-playwright@5.0.3_@vitest+ui@5._94c3d47349836366\tvitest.mjs",
     },
     workspace_trees = {
+        "workspace_packages_overeng_schema_codegen_c840075e2b52": "//packages/@overeng/schema-codegen:product_package_tree",
     },
     workspace_dependencies = {
+        "@overeng/schema-codegen": "workspace_packages_overeng_schema_codegen_c840075e2b52",
     },
     visibility = ["PUBLIC"],
 )
